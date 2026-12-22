@@ -37,7 +37,7 @@ This part updates by itself: when a Fable patch comes out, FableExt's patch-day 
 | Start-up safety | Built (offline-verified) | Start without mods (`Start-FableExt-SafeMode.cmd`, `[boot] safe_mode`), automatic boot-loop guard, `proxy_boot.txt` and `last_boot.json` read by `fablex doctor`, missing-DLL checks for native plugins. |
 | Saves | Built (mock-verified) | Failed game saves leave the previous co-save untouched; `fablex save show/diff/verify/park`; save-boundary hooks on both runtimes. |
 | Crash reports | Built (offline-verified) | `causal.json` ranks the mods most likely involved, on both runtimes; release builds ship PDB symbols and the commit hash. |
-| Sledgehammer runtime | Wired, not default | Every part runs on Sledgehammer with `[core] runtime = "sledgehammer"`. It becomes the default after the in-game self-test passes on the test games. |
+| Sledgehammer runtime | Default (not yet verified in a game) | The proxy, boot, hooks, crash handling and file loading run on Sledgehammer. FableExt's own runtime stays available as a fallback with `[core] runtime = "fablex"`. |
 
 ## Notices
 

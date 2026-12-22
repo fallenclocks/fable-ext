@@ -54,7 +54,8 @@ waived.
   `sdk-types/fablex_sdk.h` is generated from that crate: run
   `cargo run -p fablex-cli -- codegen` and never edit the header by hand (CI runs it with
   `--check`). The C++ wrapper `sdk-types/fablex.hpp` is written by hand.
-- **There are two runtimes** behind `[core] runtime` (`crates/fablex-stage/src/core_runtime.rs`).
+- **There are two runtimes** behind `[core] runtime` (`crates/fablex-stage/src/core_runtime.rs`):
+  Sledgehammer, the default, and FableExt's own as the fallback.
   A change to boot, hooks, crash handling or shutdown has to hold on both.
 - **Sledgehammer is pinned** to one revision, in the workspace `Cargo.toml` and in
   `SLEDGEHAMMER_REV`. Read its code at that revision, and move both together.

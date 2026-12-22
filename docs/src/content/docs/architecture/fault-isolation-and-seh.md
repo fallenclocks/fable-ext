@@ -16,7 +16,7 @@ FableExt separates recoverable scripting faults from non-recoverable native hard
 
 ## 2. Static `ArcSwap` Hook Multiplexers & Rollback (`FX-E407`)
 
-Inline engine detours (MinHook on the `fablex` runtime, `sledgehammer-hook` with `[core] runtime = "sledgehammer"`) are installed **once** at startup and dispatch through lock-free `arc-swap::ArcSwap` callback chains. Hot-reload, quarantine, and transactional boot rollback (`FX-E407`) atomically swap the dispatch slice—never unpatching live machine code or calling `FreeLibrary` on active threads.
+Inline engine detours (`sledgehammer-hook` by default, MinHook directly with `[core] runtime = "fablex"`) are installed **once** at startup and dispatch through lock-free `arc-swap::ArcSwap` callback chains. Hot-reload, quarantine, and transactional boot rollback (`FX-E407`) atomically swap the dispatch slice—never unpatching live machine code or calling `FreeLibrary` on active threads.
 
 ## 3. Tier 3 C SEH Attribution & Crash Bundles (`FX-E405`)
 
@@ -34,6 +34,6 @@ Every FFI call from `fablex-stage` into a Tier 3 DLL executes through a compact 
   - `load_order.json`, `mod_graph.json`, `domains.json`, `environment.json`
   - `recent_logs.jsonl` (last 250 structured log events)
 
-  With `[core] runtime = "sledgehammer"`, Sledgehammer's crash watcher packs the bundle and calls FableExt's hook first (or triggers the same allocation-free in-process fallback when `fablex-crashwatch.exe` is absent). The MO2 plugin's diagnose view, `fablex doctor`, and the web log reader handle both runtimes' and both capture modes' `crash_report_*.zip` bundles seamlessly.
+  On the default runtime, Sledgehammer's crash watcher packs the bundle and calls FableExt's hook first (or triggers the same allocation-free in-process fallback when `fablex-crashwatch.exe` is absent). The MO2 plugin's diagnose view, `fablex doctor`, and the web log reader handle both runtimes' and both capture modes' `crash_report_*.zip` bundles seamlessly.
 
   When `crash.dmp` is present (out-of-process mode), it holds parts of the game's memory. See [What is in a crash report?](/getting-started/faq/#what-is-in-a-crash-report) for what players should know before sharing it.

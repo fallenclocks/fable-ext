@@ -1,5 +1,5 @@
 FableExt self-test (Cyberpunk 2077 stand-in, RDR2 and Forza Horizon 6 for the
-Sledgehammer gate, and Fable from Early Access)
+Sledgehammer checks, and Fable from Early Access)
 =================================================================================
 
 Until Fable is out, the test game is Cyberpunk 2077: use Run-SelfTest.cmd and
@@ -171,22 +171,21 @@ the firewall rule, then reconnect. Never start FH6 online with the proxy install
 The self-test refuses -KeepInstalled for FH6 for the same reason.
 
 
-The Sledgehammer path (the gate runs, Jan 11-17)
-------------------------------------------------
-FableExt can boot on its own plumbing (today's default) or on Sledgehammer
-(`[core] runtime = "sledgehammer"`). The Sledgehammer gate needs the self-test and the
-overlay check to pass on the Sledgehammer path in each gate game, and on the normal
-path too so the two can be compared. The *-Sledgehammer.cmd files run the same checks
-on the Sledgehammer path:
-  Run-SelfTest-Sledgehammer.cmd        Run-OverlayCheck-Sledgehammer.cmd        Cyberpunk 2077
-  Run-SelfTest-RDR2-Sledgehammer.cmd   Run-OverlayCheck-RDR2-Sledgehammer.cmd   RDR2
-  Run-SelfTest-FH6-Sledgehammer.cmd    Run-OverlayCheck-FH6-Sledgehammer.cmd    FH6 (offline only)
-They install Sledgehammer's proxy (bin\sledgehammer\version.dll) instead of FableExt's
-and write the runtime switch into the scratch config. Setup and clean-up are the same
-as above, including every FH6 precaution. Each scenario adds one check,
-runtime.sledgehammer, which fails if FableExt fell back to its own plumbing (FX-W004),
-and the report names the game as "<game> on the Sledgehammer runtime". From
-PowerShell, add -Runtime sledgehammer to any selftest.ps1 command.
+The two runtimes (Sledgehammer and FableExt's own)
+--------------------------------------------------
+FableExt boots on Sledgehammer, the runtime that ships. Every .cmd above tests that one:
+it installs bin\version.dll and adds one check to each scenario, runtime.sledgehammer,
+which fails if FableExt booted on its own plumbing instead.
+
+FableExt's own plumbing stays in the build as a fallback (`[core] runtime = "fablex"`).
+If something fails, run the same check on it to see whether Sledgehammer is the cause:
+  Run-SelfTest-OwnRuntime.cmd        Run-OverlayCheck-OwnRuntime.cmd        Cyberpunk 2077
+  Run-SelfTest-RDR2-OwnRuntime.cmd   Run-OverlayCheck-RDR2-OwnRuntime.cmd   RDR2
+  Run-SelfTest-FH6-OwnRuntime.cmd    Run-OverlayCheck-FH6-OwnRuntime.cmd    FH6 (offline only)
+They install FableExt's own proxy (bin\fablex\version.dll) and write the runtime switch
+into the scratch config. Setup and clean-up are the same as above, including every FH6
+precaution. The report names the game as "<game> on FableExt's own runtime". From
+PowerShell, add -Runtime fablex to any selftest.ps1 command.
 
 Run Sledgehammer's own standalone self-test (its README) before these. For Cyberpunk
 2077 and RDR2 that is its own Run-SelfTest*.cmd. Fable and FH6 are FableExt's games, so

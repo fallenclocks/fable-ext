@@ -32,7 +32,7 @@ fn run() {
     .unwrap();
 
     let _ = shutdown_runtime();
-    assert_eq!(active(), CoreRuntime::Fablex);
+    assert_eq!(active(), CoreRuntime::default());
     boot_stage0(Some(&mods_dir)).unwrap();
     assert_eq!(active(), CoreRuntime::Sledgehammer);
 

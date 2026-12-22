@@ -16,7 +16,7 @@ Nothing from the game goes into the repository or into CI output: no EXE, no gam
 - [ ] Set the **runner's environment** (on the PC, never in the repository): `FABLE_GAME_DIR` = the install folder, for example `D:\SteamLibrary\steamapps\common\Fable`; `FABLE_EXE_NAME` is set on day one.
 - [ ] Set the **repository variable** `FABLE_STEAM_APP_ID` = `2769570` (Settings > Secrets and variables > Actions > Variables).
 - [ ] Set the **`ADDRLIB_PR_TOKEN` secret** (fine-grained token with contents and pull-request write on this repository), so CI runs on the regeneration pull requests.
-- [ ] **Decide the runtime** at the Sledgehammer go or no-go (#237, Jan 25): whether `[core] runtime` defaults to `sledgehammer` at launch. Run the day-one self-test on the runtime that ships (`-Runtime sledgehammer`, or the `*-Sledgehammer.cmd` files, for the Sledgehammer one).
+- [ ] **Confirm the runtime** at the Sledgehammer go or no-go (#237, Jan 25). `[core] runtime` defaults to `sledgehammer`; on no-go, set the default back to `fablex` and ship `fablex-proxy`. The day-one self-test runs on the default; the `*-OwnRuntime.cmd` files (`-Runtime fablex`) run it on FableExt's own.
 - [ ] Download the newest **self-test bundle** (`fable-ext-selftest-win64` from the latest *Self-test bundle* run on `main`) and extract it, as in `README.txt`.
 
 ## On Feb 18, in order

@@ -103,18 +103,19 @@ jobs:
           $ErrorActionPreference = "Stop"
           cargo build --release --locked -p fablex-proxy -p fablex-proxy-sledgehammer -p fablex-stage -p fablex-cli -p fablex-selftest-native -p dummy-dx12-host
           if ($LASTEXITCODE -ne 0) { throw "release build failed" }
-          Copy-Item target/release/fablex_proxy.dll target/release/version.dll -Force
+          # version.dll is the proxy that ships (Sledgehammer's); FableExt's own goes to bin/fablex.
+          Copy-Item target/release/fablex_proxy_sledgehammer.dll target/release/version.dll -Force
 
       - name: Verify static VC runtime imports & matching PDBs (#275, #278)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path _symbols/version, _symbols/sledgehammer | Out-Null
-          Copy-Item target/release/fablex_proxy.pdb _symbols/version/fablex_proxy.pdb -Force
-          Copy-Item target/release/fablex_proxy_sledgehammer.pdb _symbols/sledgehammer/fablex_proxy_sledgehammer.pdb -Force
+          New-Item -ItemType Directory -Force -Path _symbols/version, _symbols/fablex | Out-Null
+          Copy-Item target/release/fablex_proxy_sledgehammer.pdb _symbols/version/fablex_proxy_sledgehammer.pdb -Force
+          Copy-Item target/release/fablex_proxy.pdb _symbols/fablex/fablex_proxy.pdb -Force
           Copy-Item target/release/fablex_core.pdb, target/release/fablex_crashwatch.pdb, target/release/fablex.pdb, target/release/fablex_selftest_native.pdb _symbols/ -Force
           python scripts/release/check_pe_imports.py --require-pdb --pdb-dir _symbols `
-            target/release/version.dll target/release/fablex_proxy_sledgehammer.dll `
+            target/release/version.dll target/release/fablex_proxy.dll `
             target/release/fablex_core.dll target/release/fablex-crashwatch.exe `
             target/release/fablex.exe target/release/fablex_selftest_native.dll
           if ($LASTEXITCODE -ne 0) { throw "PE import / PDB guard failed for self-test binaries" }
@@ -130,7 +131,7 @@ jobs:
             $mods = Join-Path $root "FableExtMods"
             New-Item -ItemType Directory -Force -Path "$mods/_bin", "$mods/_config", "$mods/_selftest" | Out-Null
             Copy-Item target/release/dummy-dx12-host.exe $root -Force
-            $proxy = if ($runtime -eq "sledgehammer") { "target/release/fablex_proxy_sledgehammer.dll" } else { "target/release/version.dll" }
+            $proxy = if ($runtime -eq "fablex") { "target/release/fablex_proxy.dll" } else { "target/release/version.dll" }
             Copy-Item $proxy (Join-Path $root "version.dll") -Force
             Copy-Item target/release/fablex_core.dll, target/release/fablex-crashwatch.exe "$mods/_bin" -Force
             Copy-Item tests/selftest/mods/* $mods -Recurse -Force
@@ -262,13 +263,13 @@ jobs:
           $b = "_bundle/fable-ext-selftest"
           New-Item -ItemType Directory -Force -Path "$b/bin", "$b/mods" | Out-Null
           Copy-Item target/release/version.dll, target/release/fablex_core.dll, target/release/fablex-crashwatch.exe, target/release/fablex.exe "$b/bin" -Force
-          New-Item -ItemType Directory -Force -Path "$b/bin/sledgehammer" | Out-Null
-          Copy-Item target/release/fablex_proxy_sledgehammer.dll "$b/bin/sledgehammer/version.dll" -Force
+          New-Item -ItemType Directory -Force -Path "$b/bin/fablex" | Out-Null
+          Copy-Item target/release/fablex_proxy.dll "$b/bin/fablex/version.dll" -Force
           Copy-Item tests/selftest/mods/* "$b/mods" -Recurse -Force
           New-Item -ItemType Directory -Force -Path "$b/mods/fablex_selftest_native/plugins" | Out-Null
           Copy-Item target/release/fablex_selftest_native.dll "$b/mods/fablex_selftest_native/plugins" -Force
           Copy-Item scripts/selftest/selftest.ps1, scripts/selftest/recon.ps1, scripts/selftest/Run-Recon-Fable.cmd, scripts/selftest/Run-ReconDrill.cmd, scripts/selftest/ingame-report.ps1, scripts/selftest/Run-SelfTest.cmd, scripts/selftest/Run-OverlayCheck.cmd, scripts/selftest/Run-SelfTest-Fable.cmd, scripts/selftest/Run-OverlayCheck-Fable.cmd, scripts/selftest/Run-SelfTest-RDR2.cmd, scripts/selftest/Run-OverlayCheck-RDR2.cmd, scripts/selftest/Run-SelfTest-FH6.cmd, scripts/selftest/Run-OverlayCheck-FH6.cmd, scripts/selftest/README.txt $b -Force
-          Copy-Item scripts/selftest/*-Sledgehammer.cmd $b -Force
+          Copy-Item scripts/selftest/*-OwnRuntime.cmd $b -Force
           # Sledgehammer's own harness with this repository's Fable and FH6 profiles.
           Copy-Item scripts/selftest/Run-SledgehammerHarness-*.cmd $b -Force
           New-Item -ItemType Directory -Force -Path "$b/games" | Out-Null
@@ -375,7 +376,7 @@ jobs:
           It holds test mods and a test plugin that crash the game on purpose, and it is only
           meant for running the in-game self-test and overlay check in Cyberpunk 2077,
           Red Dead Redemption 2 (Story Mode) and Forza Horizon 6 (offline only), on
-          FableExt's own runtime or on Sledgehammer (the \`*-Sledgehammer.cmd\` files).
+          Sledgehammer (the default) or on FableExt's own runtime (the \`*-OwnRuntime.cmd\` files).
 
           Built by CI from \`main\` at ${GITHUB_SHA} and replaced on every push to main.
           To test a pull request, use the bundle linked on that pull request instead.

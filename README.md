@@ -24,8 +24,8 @@ FableExt strictly separates cross-platform core logic from Windows x64 / DirectX
 | :--- | :--- | :--- | :--- |
 | **T0** | `crates/fablex-abi` | Pure `#[repr(C)]` C ABI, `query_domain`, 6 `0.x-experimental` domain vtables, `cbindgen` header (`#![deny(missing_docs)]`) | Cross-platform |
 | **T0** | `crates/forzatech-formats` | Zero-`unsafe` ForzaTech binary parsers/inspectors (`.modelbin`, `.swatchbin`/`.pb`, `.materialbin`, `.shaderbin`, `.bxml` read/write, `.str`, `.zip`/`.minizip`, `.slt`/SQLite) | Cross-platform |
-| **T0** | `crates/fablex-proxy` | `version.dll` / `winhttp.dll` fallback proxy with deferred post-loader-lock IAT bootstrap | Windows x64 (`cfg(windows)`) |
-| **T0** | `crates/fablex-proxy-sledgehammer` | The same proxy built on Sledgehammer's `sledgehammer-proxy`; ships once it passes in-game testing | Windows x64 (`cfg(windows)`) |
+| **T0** | `crates/fablex-proxy` | FableExt's own `version.dll` / `winhttp.dll` proxy, for CI and self-test comparison runs; deferred post-loader-lock IAT bootstrap | Windows x64 (`cfg(windows)`) |
+| **T0** | `crates/fablex-proxy-sledgehammer` | The `version.dll` / `winhttp.dll` proxy that ships, built on Sledgehammer's `sledgehammer-proxy` | Windows x64 (`cfg(windows)`) |
 | **T0** | `tests/dummy-dx12-host` | Headless WARP DX12 + proxy + HDR resize + Lua hot-reload + SEH crash CI harness | Windows x64 (`cfg(windows)`) |
 | **T1** | `crates/fablex-sdk` | Safe Rust wrappers, `export_fablex_plugin!`, layered TOML config, `<save_slot>.fablex` co-save API (`#![deny(missing_docs)]`) | Cross-platform |
 | **T1** | `tests/dummy-dx12-host/faulty-plugin` | Deliberate Tier 3 SEH fault fixture for crash-attribution CI verification | Cross-platform / Windows SEH |
@@ -38,7 +38,7 @@ FableExt strictly separates cross-platform core logic from Windows x64 / DirectX
 | **T4** | `crates/fablex-bxml` | Shared `.bxml` ↔ `DataDocument` adapter with lossless typed view, used by the CLI and the runtime | Cross-platform |
 | **T5** | `crates/fablex-settings-menu` | Optional in-game mod settings menu (MCM-style) built from each mod's `config.ui.toml`; overlay window now, native pause-menu adapter later | Cross-platform |
 | **T5** | `crates/fablex-cli` | Unified `fablex` CLI (`new`, `run`, `dev`, `check --json`, `inspect --trace`, `pack --fomod`, `doctor`, `addrlib`, `save`, `codegen`; full list at [fablex.dev/reference/cli](https://fablex.dev/reference/cli/)) | Cross-platform |
-| **T5** | `crates/fablex-stage` | `fablex_core.dll` runtime orchestrator, MSVC C SEH attribution shim, `fablex-crashwatch.exe`, USVFS-safe `PollWatcher`; runs on its own plumbing or on Sledgehammer's (`[core] runtime`) | Windows x64 (`cfg(windows)`) |
+| **T5** | `crates/fablex-stage` | `fablex_core.dll` runtime orchestrator, MSVC C SEH attribution shim, `fablex-crashwatch.exe`, USVFS-safe `PollWatcher`; runs on Sledgehammer, with its own plumbing as a fallback (`[core] runtime`) | Windows x64 (`cfg(windows)`) |
 
 ## Three-Tier Mod Authoring Model
 

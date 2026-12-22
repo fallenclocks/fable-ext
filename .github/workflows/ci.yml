@@ -530,9 +530,11 @@ jobs:
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path _ci_stage/FableExtMods/_bin | Out-Null
 
+          # _ci_stage/version.dll and winhttp.dll are the proxies that ship (Sledgehammer's);
+          # version_fablex.dll is FableExt's own, for the runs on the fallback runtime.
           cargo build -p fablex-proxy -p fablex-proxy-sledgehammer --no-default-features --features proxy-winhttp
           if ($LASTEXITCODE -ne 0) { throw "winhttp proxy build failed" }
-          Copy-Item target/debug/fablex_proxy.dll _ci_stage/winhttp.dll -Force
+          Copy-Item target/debug/fablex_proxy_sledgehammer.dll _ci_stage/winhttp.dll -Force
           $winhttpExports = (dumpbin /exports _ci_stage/winhttp.dll | Out-String)
           if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for winhttp.dll" }
           foreach ($sym in @("WinHttpOpen", "WinHttpConnect", "WinHttpSendRequest", "WinHttpCloseHandle")) {
@@ -540,17 +542,17 @@ jobs:
               throw "Missing expected winhttp.dll export: $sym"
             }
           }
-          $shWinhttp = (dumpbin /exports target/debug/fablex_proxy_sledgehammer.dll | Out-String)
-          if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for the Sledgehammer winhttp.dll" }
+          $ownWinhttp = (dumpbin /exports target/debug/fablex_proxy.dll | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for FableExt's own winhttp.dll" }
           foreach ($sym in @("WinHttpOpen", "WinHttpConnect", "WinHttpSendRequest", "WinHttpCloseHandle")) {
-            if ($shWinhttp -notmatch "\b$sym\b") {
-              throw "Missing expected export in the Sledgehammer winhttp.dll: $sym"
+            if ($ownWinhttp -notmatch "\b$sym\b") {
+              throw "Missing expected export in FableExt's own winhttp.dll: $sym"
             }
           }
 
           cargo build -p fablex-proxy -p fablex-proxy-sledgehammer
           if ($LASTEXITCODE -ne 0) { throw "version proxy build failed" }
-          Copy-Item target/debug/fablex_proxy.dll _ci_stage/version.dll -Force
+          Copy-Item target/debug/fablex_proxy_sledgehammer.dll _ci_stage/version.dll -Force
           $versionExports = (dumpbin /exports _ci_stage/version.dll | Out-String)
           if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for version.dll" }
           foreach ($sym in @("GetFileVersionInfoA", "GetFileVersionInfoW", "GetFileVersionInfoSizeW", "VerQueryValueW")) {
@@ -558,12 +560,12 @@ jobs:
               throw "Missing expected version.dll export: $sym"
             }
           }
-          Copy-Item target/debug/fablex_proxy_sledgehammer.dll _ci_stage/version_sledgehammer.dll -Force
-          $shVersion = (dumpbin /exports _ci_stage/version_sledgehammer.dll | Out-String)
-          if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for the Sledgehammer version.dll" }
+          Copy-Item target/debug/fablex_proxy.dll _ci_stage/version_fablex.dll -Force
+          $ownVersion = (dumpbin /exports _ci_stage/version_fablex.dll | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for FableExt's own version.dll" }
           foreach ($sym in @("GetFileVersionInfoA", "GetFileVersionInfoW", "GetFileVersionInfoSizeW", "VerQueryValueW")) {
-            if ($shVersion -notmatch "\b$sym\b") {
-              throw "Missing expected export in the Sledgehammer version.dll: $sym"
+            if ($ownVersion -notmatch "\b$sym\b") {
+              throw "Missing expected export in FableExt's own version.dll: $sym"
             }
           }
 
@@ -585,7 +587,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           python scripts/release/check_pe_imports.py --require-versioninfo `
-            _ci_stage/version.dll _ci_stage/winhttp.dll _ci_stage/version_sledgehammer.dll `
+            _ci_stage/version.dll _ci_stage/winhttp.dll _ci_stage/version_fablex.dll `
             _ci_stage/FableExtMods/_bin/fablex_core.dll _ci_stage/FableExtMods/_bin/fablex-crashwatch.exe
           if ($LASTEXITCODE -ne 0) { throw "Dynamic VC++ runtime / VERSIONINFO guard failed" }
           python scripts/release/check_pe_imports.py _ci_stage/dummy-dx12-host.exe
@@ -619,10 +621,9 @@ jobs:
               Pop-Location
             }
             if ($mode -eq "hdr-resize") {
-              # Overlay must bind to the swapchain's creation queue and hook Present from the
-              # game's own swapchain vtable (no probe device).
+              # Overlay must bind to the creation queue of the game's own swapchain.
               $reconText = (Get-ChildItem "$modsDir/_runtime/logs" -File | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"
-              foreach ($needle in @("overlay queue bound", "swapchain vtable hooked from game swapchain")) {
+              foreach ($needle in @("overlay queue bound", "swapchain created (sledgehammer-io)")) {
                 if ($reconText -notmatch [regex]::Escape($needle)) {
                   throw "hdr-resize recon logs missing '$needle'"
                 }
@@ -686,37 +687,49 @@ jobs:
             Pop-Location
           }
 
-          # `[core] runtime = "sledgehammer"` through the Sledgehammer proxy: Stage 0 from the
-          # proxy (IAT hook, then the forced fallback thread), Sledgehammer's gate and staged
-          # boot, Stage 1 at the first Present, and the same FableExt log lines.
-          foreach ($shCase in @("iat", "fallback")) {
-            $shRun = Join-Path $stageRoot "run_sledgehammer-$shCase"
-            $shMods = Join-Path $shRun "FableExtMods"
-            New-Item -ItemType Directory -Force -Path "$shMods/_bin", "$shMods/_config", "$shMods/_runtime/crash_reports", "$shMods/_runtime/logs" | Out-Null
-            Copy-Item "$stageRoot/dummy-dx12-host.exe" "$shRun/dummy-dx12-host.exe" -Force
-            Copy-Item "$stageRoot/version_sledgehammer.dll" "$shRun/version.dll" -Force
-            Copy-Item "$stageRoot/FableExtMods/_bin/*" "$shMods/_bin/" -Force
-            Set-Content -Encoding UTF8 "$shMods/_config/fablex.toml" "[core]`nruntime = `"sledgehammer`"`n[ui]`noverlay_enabled = true`n[fablex]`nrecon = true`n"
-            Push-Location $shRun
-            try {
-              if ($shCase -eq "fallback") { $env:FABLEX_PROXY_FORCE_FALLBACK = "1" }
-              & "$shRun/dummy-dx12-host.exe" --mode hdr-resize --mods-dir $shMods
-              if ($LASTEXITCODE -ne 0) {
-                Get-Content "$shMods/_runtime/logs/fablex.jsonl" -ErrorAction SilentlyContinue
-                throw "dummy-dx12-host on the Sledgehammer runtime ($shCase) failed with exit code $LASTEXITCODE"
+          # Once per runtime, each through its own proxy: Stage 0 from the proxy (IAT hook, then
+          # the forced fallback thread), the safety gate, Stage 1 at the first Present, and the
+          # same FableExt log lines. The Sledgehammer runs have no `[core] runtime`, so they
+          # also check that it is the default.
+          foreach ($runtime in @("sledgehammer", "fablex")) {
+            $proxy = if ($runtime -eq "fablex") { "version_fablex.dll" } else { "version.dll" }
+            $core = if ($runtime -eq "fablex") { "[core]`nruntime = `"fablex`"`n" } else { "" }
+            foreach ($bootCase in @("iat", "fallback")) {
+              $rtRun = Join-Path $stageRoot "run_$runtime-$bootCase"
+              $rtMods = Join-Path $rtRun "FableExtMods"
+              New-Item -ItemType Directory -Force -Path "$rtMods/_bin", "$rtMods/_config", "$rtMods/_runtime/crash_reports", "$rtMods/_runtime/logs" | Out-Null
+              Copy-Item "$stageRoot/dummy-dx12-host.exe" "$rtRun/dummy-dx12-host.exe" -Force
+              Copy-Item "$stageRoot/$proxy" "$rtRun/version.dll" -Force
+              Copy-Item "$stageRoot/FableExtMods/_bin/*" "$rtMods/_bin/" -Force
+              Set-Content -Encoding UTF8 "$rtMods/_config/fablex.toml" "$core[ui]`noverlay_enabled = true`n[fablex]`nrecon = true`n"
+              Push-Location $rtRun
+              try {
+                if ($bootCase -eq "fallback") { $env:FABLEX_PROXY_FORCE_FALLBACK = "1" }
+                & "$rtRun/dummy-dx12-host.exe" --mode hdr-resize --mods-dir $rtMods
+                if ($LASTEXITCODE -ne 0) {
+                  Get-Content "$rtMods/_runtime/logs/fablex.jsonl" -ErrorAction SilentlyContinue
+                  throw "dummy-dx12-host on the $runtime runtime ($bootCase) failed with exit code $LASTEXITCODE"
+                }
+              } finally {
+                Remove-Item Env:FABLEX_PROXY_FORCE_FALLBACK -ErrorAction SilentlyContinue
+                Pop-Location
               }
-            } finally {
-              Remove-Item Env:FABLEX_PROXY_FORCE_FALLBACK -ErrorAction SilentlyContinue
-              Pop-Location
-            }
-            $shLog = Get-Content "$shMods/_runtime/logs/fablex.jsonl" -Raw
-            foreach ($needle in @('"code":"FX-I001"', '"runtime":"sledgehammer"', '"code":"FX-I003"', '"trigger":"present"')) {
-              if ($shLog -notmatch [regex]::Escape($needle)) {
-                throw "Sledgehammer runtime ($shCase) log missing $needle"
+              $rtLog = Get-Content "$rtMods/_runtime/logs/fablex.jsonl" -Raw
+              foreach ($needle in @('"code":"FX-I001"', "`"runtime`":`"$runtime`"", '"code":"FX-I003"', '"trigger":"present"')) {
+                if ($rtLog -notmatch [regex]::Escape($needle)) {
+                  throw "$runtime runtime ($bootCase) log missing $needle"
+                }
               }
-            }
-            if ($shLog -match [regex]::Escape('"code":"FX-W004"')) {
-              throw "Sledgehammer runtime ($shCase) fell back to fablex (FX-W004)"
+              if ($rtLog -match [regex]::Escape('"code":"FX-W004"')) {
+                throw "$runtime runtime ($bootCase) did not follow the runtime setting (FX-W004)"
+              }
+              if ($runtime -eq "fablex") {
+                # FableExt's own detours hook Present from the game's swapchain vtable (no probe device).
+                $rtRecon = (Get-ChildItem "$rtMods/_runtime/logs" -File | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"
+                if ($rtRecon -notmatch [regex]::Escape("swapchain vtable hooked from game swapchain")) {
+                  throw "fablex runtime ($bootCase) did not hook the game's swapchain vtable"
+                }
+              }
             }
           }
 

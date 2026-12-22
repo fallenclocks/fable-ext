@@ -72,10 +72,10 @@ jobs:
           $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$($PWD.Path)=/fable-ext --remap-path-prefix=$cargoHome=/cargo"
           New-Item -ItemType Directory -Force -Path _stage_win64/bin, _stage_win64/symbols/version, _stage_win64/symbols/fallback-winhttp | Out-Null
 
-          cargo build --release --locked -p fablex-proxy --no-default-features --features proxy-winhttp
-          if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-proxy (proxy-winhttp) failed" }
-          Copy-Item target/release/fablex_proxy.dll _stage_win64/bin/winhttp.dll -Force
-          Copy-Item target/release/fablex_proxy.pdb _stage_win64/symbols/fallback-winhttp/fablex_proxy.pdb -Force
+          cargo build --release --locked -p fablex-proxy-sledgehammer --no-default-features --features proxy-winhttp
+          if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-proxy-sledgehammer (proxy-winhttp) failed" }
+          Copy-Item target/release/fablex_proxy_sledgehammer.dll _stage_win64/bin/winhttp.dll -Force
+          Copy-Item target/release/fablex_proxy_sledgehammer.pdb _stage_win64/symbols/fallback-winhttp/fablex_proxy_sledgehammer.pdb -Force
           $winhttpExports = (dumpbin /exports _stage_win64/bin/winhttp.dll | Out-String)
           if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for winhttp.dll" }
           foreach ($sym in @("WinHttpOpen", "WinHttpConnect", "WinHttpSendRequest", "WinHttpCloseHandle")) {
@@ -84,10 +84,10 @@ jobs:
             }
           }
 
-          cargo build --release --locked -p fablex-proxy
-          if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-proxy (version.dll) failed" }
-          Copy-Item target/release/fablex_proxy.dll _stage_win64/bin/version.dll -Force
-          Copy-Item target/release/fablex_proxy.pdb _stage_win64/symbols/version/fablex_proxy.pdb -Force
+          cargo build --release --locked -p fablex-proxy-sledgehammer
+          if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-proxy-sledgehammer (version.dll) failed" }
+          Copy-Item target/release/fablex_proxy_sledgehammer.dll _stage_win64/bin/version.dll -Force
+          Copy-Item target/release/fablex_proxy_sledgehammer.pdb _stage_win64/symbols/version/fablex_proxy_sledgehammer.pdb -Force
           $versionExports = (dumpbin /exports _stage_win64/bin/version.dll | Out-String)
           if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for version.dll" }
           foreach ($sym in @("GetFileVersionInfoA", "GetFileVersionInfoW", "GetFileVersionInfoSizeW", "VerQueryValueW")) {

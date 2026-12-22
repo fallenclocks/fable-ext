@@ -84,8 +84,8 @@ A maintainer can add the **in-game test waived** label when a change on a listed
 ## Symbolizing a player crash dump (maintainers)
 
 Every release publishes a separate `win64-symbols.zip` archive (self-test bundle runs upload their
-own symbols artifact) containing the line-table PDBs for every shipped DLL and EXE (`version/fablex_proxy.pdb`,
-`fallback-winhttp/fablex_proxy.pdb`, `fablex_core.pdb`, `fablex_crashwatch.pdb`, `fablex.pdb`,
+own symbols artifact) containing the line-table PDBs for every shipped DLL and EXE (`version/fablex_proxy_sledgehammer.pdb`,
+`fallback-winhttp/fablex_proxy_sledgehammer.pdb`, `fablex_core.pdb`, `fablex_crashwatch.pdb`, `fablex.pdb`,
 `fablex_mock.pdb`).
 
 1. Read `fablex_version` and `fablex_commit` from `environment.json`, `last_boot.json`, or the
