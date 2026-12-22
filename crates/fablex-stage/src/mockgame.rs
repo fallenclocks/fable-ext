@@ -7,7 +7,8 @@
 //! as it happens, so authors see their mod run in seconds without the game.
 //!
 //! With `watch`, the loop keeps running at about 60 frames a second and hot-reloads Lua and
-//! config files on save, exactly like `[dev] hot_reload = true` in the game.
+//! config files on save, exactly like `[dev] hot_reload = true` in the game. Such a session has no
+//! end to report on, so its output is only printed and nothing of it is kept.
 //!
 //! Nothing here touches a game process, game files or Win32 hooks; it runs the same on Linux,
 //! macOS and Windows.
@@ -23,7 +24,7 @@ use fablex_scene::{
     CallbackMultiplexer, Diagnostic, LoadOrderSolver, ModCandidate, ModManifest, ResolvedMod,
     Severity, SolveOptions,
 };
-use fablex_script::{ScriptHost, ScriptHostOptions};
+use fablex_script::{clip_text, BoundedHistory, ScriptHost, ScriptHostOptions, TextWeight};
 use fablex_sdk::CoSaveStore;
 
 use crate::hot_reload::{HotReloader, WatchedModRoot};
@@ -76,7 +77,9 @@ pub struct MockOptions {
     pub dt_seconds: f32,
     /// Keep running and hot-reload Lua and config files until the process is stopped.
     pub watch: bool,
-    /// Text that must appear in at least one log line for the run to pass.
+    /// Ends a `watch` session after this many frames, for callers that cannot stop the process.
+    pub watch_frames: Option<u64>,
+    /// Text that must appear in at least one log line for the run to pass. Not with `watch`.
     pub expect: Vec<String>,
     /// Folder for players' config overrides (`<mod_id>.toml`); defaults to `_config/` next
     /// to the mods.
@@ -105,6 +108,9 @@ pub struct MockOptions {
     pub profile: bool,
     /// Enforce real frame budgets/throttling and fail if any mod overruns or exceeds slow-mod budget.
     pub enforce_budget: bool,
+    /// Leave out the RPG domains, gameplay functions, actuators and actors, as in a game build
+    /// whose functions FableExt has not mapped yet. Not with recording, replay or canary runs.
+    pub no_gameplay: bool,
 }
 
 impl Default for MockOptions {
@@ -115,6 +121,7 @@ impl Default for MockOptions {
             world_ready_frame: 1,
             dt_seconds: 1.0 / 60.0,
             watch: false,
+            watch_frames: None,
             expect: Vec::new(),
             config_dir: None,
             verbose: false,
@@ -128,6 +135,7 @@ impl Default for MockOptions {
             exe_sha256: None,
             profile: false,
             enforce_budget: false,
+            no_gameplay: false,
         }
     }
 }
@@ -192,8 +200,13 @@ pub struct MockReport {
     pub quest_graphs: Vec<String>,
     /// Validated world spatial delta regions loaded into the mock `SpatialDeltaRegistry`.
     pub spatial_regions: Vec<String>,
-    /// Every mod log line, in order.
+    /// Every mod log line, in order. Empty after a `watch` session, which only prints them.
     pub logs: Vec<MockLogLine>,
+    /// Mod log lines printed, also in a `watch` session.
+    pub log_lines: u64,
+    /// Log lines and diagnostics that were dropped before they could be read, because more came
+    /// at once than the mock game keeps. A finite session that lost any does not pass.
+    pub lost_lines: u64,
     /// Problems found: load-order errors, quarantined scripts, plugins that failed to load.
     pub errors: Vec<String>,
     /// `expect` strings that never appeared.
@@ -233,6 +246,7 @@ impl MockReport {
             "spatial_regions": self.spatial_regions,
             "errors": self.errors,
             "missing_expectations": self.missing_expectations,
+            "lost_log_lines": self.lost_lines,
             "logs": self.logs,
         });
         if let Some(ref prof) = self.profile {
@@ -247,10 +261,55 @@ impl MockReport {
     }
 }
 
-/// Native plugin log lines captured from the `tracing` events of `native_loader`.
-#[derive(Clone, Default)]
+/// Most native plugin log lines kept between two drains (once per frame).
+const MAX_NATIVE_LINES: usize = fablex_script::MAX_CONSOLE_LOG_LINES;
+
+/// Errors a `watch` session keeps for its result; all of them are printed.
+const MAX_WATCH_ERRORS: usize = 32;
+
+/// One log line of a native plugin.
+#[derive(Clone)]
+struct NativeLine {
+    mod_id: String,
+    level: String,
+    message: String,
+}
+
+impl TextWeight for NativeLine {
+    fn text_bytes(&self) -> usize {
+        self.mod_id.len() + self.message.len()
+    }
+}
+
+/// Native plugin log lines captured from the `tracing` events of `native_loader`. One buffer
+/// serves every session of the process, so each session reads from where it started.
 struct NativeLogSink {
-    lines: Arc<Mutex<Vec<(String, String, String)>>>,
+    lines: Mutex<BoundedHistory<NativeLine>>,
+}
+
+impl Default for NativeLogSink {
+    fn default() -> Self {
+        Self {
+            lines: Mutex::new(BoundedHistory::new(
+                MAX_NATIVE_LINES,
+                fablex_script::MAX_CONSOLE_LOG_BYTES,
+            )),
+        }
+    }
+}
+
+impl NativeLogSink {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BoundedHistory<NativeLine>> {
+        self.lines.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn push(&self, mod_id: String, level: String, message: &str) {
+        self.lock().push(NativeLine {
+            mod_id,
+            level,
+            message: clip_text(message, fablex_script::MAX_LOG_MESSAGE_BYTES).into_owned(),
+        });
+    }
 }
 
 impl std::fmt::Debug for NativeLogSink {
@@ -326,11 +385,7 @@ impl tracing::Subscriber for MockTracing {
         let message = grab.message.unwrap_or_default();
         if meta.target() == "fablex_native_mod_log" || meta.target().contains("native_loader") {
             if let Some(mod_id) = grab.mod_id {
-                native_sink()
-                    .lines
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push((mod_id, level, message));
+                native_sink().push(mod_id, level, &message);
                 return;
             }
         }
@@ -507,19 +562,22 @@ fn discover_default_id_table() -> Option<PathBuf> {
     None
 }
 
-/// Prints lines as they arrive and keeps them for the report.
+/// Prints lines as they arrive and, unless it only streams, keeps them for the report.
 struct Printer {
-    script_cursor: usize,
-    native_cursor: usize,
+    script_cursor: u64,
+    native_cursor: u64,
     diag_seq: u64,
     width: usize,
+    /// A `watch` session: keep nothing.
+    stream: bool,
 }
 
 impl Printer {
     fn drain(&mut self, host: &ScriptHost, frame: u64, report: &mut MockReport) {
-        let (lua, next) = host.logs_since(self.script_cursor);
-        self.script_cursor = next;
-        for entry in lua {
+        let lua = host.logs_batch(self.script_cursor);
+        self.script_cursor = lua.next;
+        self.gap(report, frame, lua.missed, "log line(s) of scripts");
+        for entry in lua.entries {
             self.emit(
                 report,
                 MockLogLine {
@@ -530,16 +588,20 @@ impl Printer {
                 },
             );
         }
-        let native: Vec<(String, String, String)> = {
-            let lines = native_sink()
-                .lines
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let out = lines.get(self.native_cursor..).unwrap_or_default().to_vec();
-            self.native_cursor = lines.len();
-            out
-        };
-        for (mod_id, level, message) in native {
+        let native = native_sink().lock().since(self.native_cursor);
+        self.native_cursor = native.next;
+        self.gap(
+            report,
+            frame,
+            native.missed,
+            "log line(s) of native plugins",
+        );
+        for line in native.entries {
+            let NativeLine {
+                mod_id,
+                level,
+                message,
+            } = line;
             if !report.loaded.iter().any(|id| id == &mod_id) {
                 continue;
             }
@@ -553,12 +615,37 @@ impl Printer {
                 },
             );
         }
-        let (diags, seq) = host.diagnostics_since(self.diag_seq);
-        self.diag_seq = seq;
-        for d in diags.iter().filter(|d| d.severity == Severity::Error) {
-            let line = format_diag(d);
-            eprintln!("  error  {line}");
+        let diags = host.diagnostics_batch(self.diag_seq);
+        self.diag_seq = diags.next;
+        self.gap(report, frame, diags.missed, "diagnostic(s)");
+        for d in &diags.entries {
+            if d.severity == Severity::Error {
+                self.error(report, format_diag(d));
+            }
+        }
+    }
+
+    fn error(&self, report: &mut MockReport, line: String) {
+        eprintln!("  error  {line}");
+        if !self.stream || report.errors.len() < MAX_WATCH_ERRORS {
             report.errors.push(line);
+        }
+    }
+
+    /// Says where lines are missing. A finite session cannot vouch for what it did not see, so
+    /// there it is an error.
+    fn gap(&self, report: &mut MockReport, frame: u64, missed: u64, what: &str) {
+        if missed == 0 {
+            return;
+        }
+        report.lost_lines += missed;
+        let line = format!(
+            "{missed} {what} were lost before frame {frame} ended, because too many came at once"
+        );
+        if self.stream {
+            say!("  gap    {line}");
+        } else {
+            self.error(report, format!("{line}. This run is incomplete."));
         }
     }
 
@@ -571,7 +658,10 @@ impl Printer {
             line.message,
             width = self.width
         );
-        report.logs.push(line);
+        report.log_lines += 1;
+        if !self.stream {
+            report.logs.push(line);
+        }
     }
 }
 
@@ -587,6 +677,18 @@ pub fn run(options: &MockOptions) -> MockReport {
         verbose: options.verbose,
     });
 
+    let needs_an_end = !options.expect.is_empty()
+        || options.repro.is_some()
+        || options.record_repro.is_some()
+        || options.canary_out.is_some();
+    if options.watch && needs_an_end {
+        let msg = "A watch session has no end and keeps no history, so it cannot check expected lines, record, replay or write a canary report. Run that separately, without watch.";
+        eprintln!("  error  {msg}");
+        return MockReport {
+            errors: vec![msg.to_owned()],
+            ..MockReport::default()
+        };
+    }
     if let Some(perm_count) = options.permute.filter(|&n| n > 0) {
         return run_permuted(options, perm_count);
     }
@@ -624,11 +726,16 @@ fn run_permuted(options: &MockOptions, perm_count: usize) -> MockReport {
     report.loaded = baseline.loaded.clone();
     report.frames = baseline.frames;
     report.final_cosave_bytes = baseline.final_cosave_bytes.clone();
+    report.log_lines = baseline.log_lines;
+    report.lost_lines = baseline.lost_lines;
     report.errors.extend(baseline.errors.iter().cloned());
     report
         .missing_expectations
         .extend(baseline.missing_expectations.iter().cloned());
 
+    // One archive and one canary report hold one session: the first order's.
+    single_opts.record_repro = None;
+    single_opts.canary_out = None;
     for (idx, order) in orders.iter().enumerate().skip(1) {
         let cur_ids: Vec<String> = order.iter().map(|m| m.mod_id.clone()).collect();
         let res = run_with_mods(&single_opts, order.clone(), Vec::new());
@@ -646,6 +753,21 @@ fn run_permuted(options: &MockOptions, perm_count: usize) -> MockReport {
             );
             eprintln!("  error  {msg}");
             report.errors.push(msg);
+        }
+        report.log_lines += res.log_lines;
+        report.lost_lines += res.lost_lines;
+        for want in res.missing_expectations {
+            if baseline.missing_expectations.contains(&want) {
+                continue;
+            }
+            let msg = format!(
+                "load-order permutation #{idx} ({cur_ids:?}) never logged {want:?}, which {baseline_ids:?} did"
+            );
+            eprintln!("  error  {msg}");
+            report.errors.push(msg);
+            if !report.missing_expectations.contains(&want) {
+                report.missing_expectations.push(want);
+            }
         }
     }
     if report.passed() {
@@ -696,6 +818,17 @@ fn mock_fixture() -> Arc<MockEngineBridge> {
         );
     }
     mb
+}
+
+/// The bridge of a game build whose functions are not mapped: files, events, timers, config and
+/// co-saves work, everything that reaches into the game is unavailable.
+fn unmapped_fixture() -> Arc<MockEngineBridge> {
+    Arc::new(
+        MockEngineBridge::new()
+            .with_rpg_bridge_available(false)
+            .with_mock_content()
+            .with_cosave_isolation(),
+    )
 }
 
 fn run_with_mods(
@@ -771,6 +904,16 @@ fn run_with_mods(
         report.errors.push(msg.into());
         return report;
     }
+    if options.no_gameplay
+        && (loaded_repro.is_some()
+            || options.record_repro.is_some()
+            || options.canary_out.is_some())
+    {
+        let msg = "A session without gameplay cannot be recorded, replayed or used as canary evidence. Run it separately.";
+        eprintln!("  error  {msg}");
+        report.errors.push(msg.into());
+        return report;
+    }
     let mut mock_replay = None;
     let mut replay_content = None;
     let mock_bridge: Option<Arc<MockEngineBridge>>;
@@ -817,7 +960,11 @@ fn run_with_mods(
         recording_sink = None;
         recording_bridge = None;
     } else {
-        let mb = mock_fixture();
+        let mb = if options.no_gameplay {
+            unmapped_fixture()
+        } else {
+            mock_fixture()
+        };
         if options.record_repro.is_some() {
             let sink = Arc::new(fablex_bridge_api::MemoryRecordSink::new());
             let rec = Arc::new(fablex_bridge_api::RecordingBridge::new(
@@ -882,10 +1029,11 @@ fn run_with_mods(
     host.set_session_seed(session_seed);
 
     // Tap all emitted events so recorded and replayed sessions can be compared deterministically.
+    // A watch session has nothing to compare and must not keep them.
     let current_frame_num = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let event_log_buf: Arc<Mutex<Vec<(u64, String, serde_json::Value)>>> =
         Arc::new(Mutex::new(Vec::new()));
-    {
+    if !options.watch {
         let f_ref = Arc::clone(&current_frame_num);
         let ev_buf = Arc::clone(&event_log_buf);
         host.event_bus()
@@ -1039,13 +1187,10 @@ fn run_with_mods(
         .max(8);
     let mut printer = Printer {
         script_cursor: 0,
-        native_cursor: native_sink()
-            .lines
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .len(),
+        native_cursor: native_sink().lock().next_seq(),
         diag_seq: 0,
         width,
+        stream: options.watch,
     };
 
     say!(
@@ -1055,10 +1200,17 @@ fn run_with_mods(
             "mock fixture replay"
         } else if replay_bridge.is_some() {
             "recorded bridge replay"
+        } else if options.no_gameplay {
+            "mock bridge without gameplay, like a game build that is not mapped yet"
         } else {
             "mock bridge with every domain and gameplay enabled"
         }
     );
+    if replay_bridge.is_none() && !options.no_gameplay {
+        say!(
+            "  note   gameplay calls change made-up values here; a game build may not have them yet (--no-gameplay shows that)"
+        );
+    }
     for m in &mods {
         say!("  load   {} {}", m.mod_id, m.manifest.version);
         report.loaded.push(m.mod_id.clone());
@@ -1292,7 +1444,12 @@ fn run_with_mods(
 
         let frame_time = Duration::from_secs_f32(options.dt_seconds.max(0.001));
         loop {
-            if !options.watch && frame >= u64::from(options.frames) {
+            let last = if options.watch {
+                options.watch_frames
+            } else {
+                Some(u64::from(options.frames))
+            };
+            if last.is_some_and(|last| frame >= last) {
                 break;
             }
             frame += 1;
@@ -1326,7 +1483,7 @@ fn run_with_mods(
                 rec.record_frame(frame, options.dt_seconds);
             }
             let fr = host.run_frame(options.dt_seconds);
-            for ev in &fr.events {
+            for ev in fr.events.iter().filter(|_| !options.watch) {
                 if let Some(line) = format_frame_event(frame, ev) {
                     report.supervisor_events.push(line);
                 }
@@ -1375,7 +1532,11 @@ fn run_with_mods(
         }
     }
 
-    if let (Some(ref out_repro), Some(ref sink)) = (&options.record_repro, &recording_sink) {
+    if report.lost_lines > 0 && options.record_repro.is_some() {
+        let msg = "No replay archive written: this run lost log lines, so a replay could not be checked against it.";
+        eprintln!("  error  {msg}");
+        report.errors.push(msg.into());
+    } else if let (Some(ref out_repro), Some(ref sink)) = (&options.record_repro, &recording_sink) {
         let mut load_order = Vec::with_capacity(mods.len());
         for m in &mods {
             let digest = m
@@ -1496,7 +1657,8 @@ fn run_with_mods(
                 .is_some_and(|h| mb.mounted_overrides().iter().any(|m| m.handle == h))
         });
 
-        let all_passed = ids_ok && hero_health_ok && gold_ok && vfs_ok;
+        let complete = report.lost_lines == 0;
+        let all_passed = complete && ids_ok && hero_health_ok && gold_ok && vfs_ok;
         let canary_json = serde_json::json!({
             "schema": "fablex.canary-report/1",
             "origin": "mock",
@@ -1676,7 +1838,7 @@ fn run_with_mods(
     say!(
         "fablex mock game: {} frame(s), {} log line(s), {} error(s)",
         report.frames,
-        report.logs.len(),
+        report.log_lines,
         report.errors.len()
     );
     for missing in &report.missing_expectations {
@@ -1798,6 +1960,27 @@ mod tests {
             .find(|l| l.message == "potions=3")
             .unwrap();
         assert_eq!(ready.frame, 1, "world ready fires on frame 1 by default");
+    }
+
+    #[test]
+    fn tutorial_mod_warns_and_changes_nothing_without_gameplay() {
+        let example =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/first-lua-mod");
+        let mapped = run(&opts(vec![example.clone()], &["God mode on, damage x2.0"]));
+        assert!(mapped.passed(), "{mapped:?}");
+
+        let warning = "Gameplay functions are not mapped for this game build yet";
+        let mut o = opts(vec![example], &["Hero Boost loaded", warning]);
+        o.no_gameplay = true;
+        o.frames = 400; // past the five-second timer, which must stay quiet too
+        let report = run(&o);
+        assert!(report.passed(), "{report:?}");
+        assert_eq!(report.logs.len(), 2, "{:?}", report.logs);
+        assert_eq!(report.logs[1].level, "warn");
+
+        o.canary_out = Some(PathBuf::from("never-written.json"));
+        assert!(!run(&o).passed());
+        assert!(!Path::new("never-written.json").exists());
     }
 
     #[test]
@@ -2459,6 +2642,197 @@ mod tests {
         });
         assert!(!bad.passed(), "expected permutation divergence failure");
         assert!(bad.errors.iter().any(|e| e.contains("diverged")), "{bad:?}");
+    }
+
+    #[test]
+    fn a_watch_session_streams_without_keeping_a_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = lua_mod(
+            tmp.path(),
+            "chatty",
+            r#"
+            local n = 0
+            function on_tick()
+              n = n + 1
+              fablex.log.info("tick " .. n)
+              fablex.events.emit("chatty:tick", { n = n })
+              fablex.cosave.set("ticks", n)
+              if n == 20 then
+                for i = 1, 5000 do fablex.log.info("burst " .. i) end
+              end
+            end
+            "#,
+        );
+        let mut o = opts(vec![dir], &[]);
+        o.watch = true;
+        o.watch_frames = Some(100);
+        o.dt_seconds = 0.001;
+        let report = run(&o);
+        // It ran and printed everything it could, reported the gap, and kept nothing.
+        assert_eq!(report.frames, 100);
+        assert!(report.passed(), "{report:?}");
+        let kept = fablex_script::MAX_CONSOLE_LOG_LINES as u64;
+        assert_eq!(report.log_lines + report.lost_lines, 5100);
+        assert_eq!(report.log_lines, 99 + kept);
+        assert!(report.logs.is_empty());
+        assert!(report.event_log.is_empty());
+        assert!(report.supervisor_events.is_empty());
+        let store = CoSaveStore::from_bytes(&report.final_cosave_bytes).unwrap();
+        let mine = store.scoped("chatty").unwrap();
+        assert_eq!(mine.get_json::<u32>("ticks").unwrap(), Some(100));
+    }
+
+    #[test]
+    fn a_watch_session_refuses_what_needs_an_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = lua_mod(tmp.path(), "demo", r#"fablex.log.info("hello")"#);
+        let archive = tmp.path().join("watch.fablex-repro");
+        let mut o = opts(vec![dir], &["hello"]);
+        o.watch = true;
+        o.watch_frames = Some(1);
+        assert!(!run(&o).passed());
+        o.expect.clear();
+        assert!(run(&o).passed());
+        o.record_repro = Some(archive.clone());
+        assert!(!run(&o).passed());
+        assert!(!archive.exists());
+    }
+
+    #[test]
+    fn an_incomplete_run_fails_and_writes_no_evidence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canary_mod = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/canary-mod");
+        let dir = lua_mod(
+            tmp.path(),
+            "burst",
+            r#"
+            fablex.log.info("needle")
+            for i = 1, 5000 do fablex.log.info("line " .. i) end
+            "#,
+        );
+        let archive = tmp.path().join("burst.fablex-repro");
+        let canary = tmp.path().join("canary.json");
+        let mut o = opts(vec![dir, canary_mod], &["line 5000"]);
+        o.frames = 10;
+        o.record_repro = Some(archive.clone());
+        o.canary_out = Some(canary.clone());
+        let report = run(&o);
+        assert!(report.missing_expectations.is_empty(), "{report:?}");
+        assert!(report.lost_lines > 0);
+        assert!(!report.passed());
+        assert!(report.errors[0].contains("log line(s) of scripts were lost"));
+        assert_eq!(report.to_json()["passed"], false);
+        assert_eq!(report.to_json()["lost_log_lines"], report.lost_lines);
+        assert!(!archive.exists());
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&canary).unwrap()).unwrap();
+        assert_eq!(written["passed"], false);
+        assert!(written["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["passed"] == true));
+    }
+
+    #[test]
+    fn a_replay_that_loses_lines_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let quiet = r#"fablex.log.info("quiet")"#;
+        let dir = lua_mod(tmp.path(), "burst", quiet);
+        let archive = tmp.path().join("quiet.fablex-repro");
+        let recorded = record_mock(std::slice::from_ref(&dir), &archive, 3);
+        assert_eq!(recorded.lost_lines, 0);
+        lua_mod(
+            tmp.path(),
+            "burst",
+            r#"
+            for i = 1, 5000 do fablex.log.info("line " .. i) end
+            fablex.log.info("quiet")
+            "#,
+        );
+        let replayed = replay_mock(&[dir], &archive);
+        assert!(replayed.lost_lines > 0);
+        assert!(!replayed.passed());
+    }
+
+    #[test]
+    fn native_lines_are_bounded_and_stay_in_their_session() {
+        let push = |mod_id: &str, text: &str| {
+            native_sink().push(mod_id.to_owned(), "info".to_owned(), text);
+        };
+        // Lines an earlier session left behind do not reach the next one.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = lua_mod(tmp.path(), "native_demo", r#"fablex.log.info("script")"#);
+        push("native_demo", "from an earlier session");
+        let report = run(&opts(vec![dir], &["script"]));
+        assert!(report.passed(), "{report:?}");
+        assert_eq!(report.logs.len(), 1);
+
+        let _runtime_guard = crate::RUNTIME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let host = ScriptHost::new(ScriptHostOptions {
+            engine_bridge: mock_fixture(),
+            multiplexer: Arc::new(CallbackMultiplexer::new()),
+            cosave: Arc::new(Mutex::new(CoSaveStore::new())),
+            config_override_dir: None,
+        });
+        let mut printer = Printer {
+            script_cursor: 0,
+            native_cursor: native_sink().lock().next_seq(),
+            diag_seq: 0,
+            width: 8,
+            stream: false,
+        };
+        let mut report = MockReport {
+            loaded: vec!["native_demo".to_owned()],
+            ..MockReport::default()
+        };
+        push("native_demo", &"x".repeat(1024 * 1024));
+        printer.drain(&host, 1, &mut report);
+        printer.drain(&host, 1, &mut report);
+        assert_eq!(report.logs.len(), 1, "a second drain repeats nothing");
+        assert!(report.logs[0].message.len() <= fablex_script::MAX_LOG_MESSAGE_BYTES);
+        assert_eq!(report.lost_lines, 0);
+
+        for i in 0..MAX_NATIVE_LINES + 3 {
+            push("native_demo", &format!("line {i}"));
+        }
+        printer.drain(&host, 2, &mut report);
+        printer.drain(&host, 2, &mut report);
+        assert_eq!(report.lost_lines, 3);
+        assert_eq!(report.errors.len(), 1, "one gap is reported once");
+        assert!(report.errors[0].contains("3 log line(s) of native plugins"));
+        assert_eq!(report.logs[1].message, "line 3");
+        assert_eq!(report.logs.len(), 1 + MAX_NATIVE_LINES);
+    }
+
+    #[test]
+    fn a_line_missing_in_only_one_load_order_fails_the_permuted_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        lua_mod(
+            tmp.path(),
+            "a_listener",
+            r#"fablex.events.on("b_speaker:hi", function() fablex.log.info("heard it") end)"#,
+        );
+        lua_mod(
+            tmp.path(),
+            "b_speaker",
+            r#"fablex.events.emit("b_speaker:hi", {})"#,
+        );
+        let archive = tmp.path().join("first-order.fablex-repro");
+        let mut o = opts(vec![tmp.path().to_path_buf()], &["heard it"]);
+        o.permute = Some(2);
+        o.record_repro = Some(archive.clone());
+        let report = run(&o);
+        assert!(!report.passed());
+        assert_eq!(report.missing_expectations, ["heard it"]);
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert!(report.errors[0].contains("never logged \"heard it\""));
+
+        // The archive is the first order's, not overwritten by a later one.
+        let kept = crate::flight_recorder::load_repro_zip(&archive).unwrap();
+        assert_eq!(kept.manifest.load_order[0].mod_id, "a_listener");
     }
 
     #[test]

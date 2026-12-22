@@ -862,6 +862,12 @@ impl AddressingHost {
         self.table.clone()
     }
 
+    /// File the ID table was read from (where one would be, if none is installed).
+    #[must_use]
+    pub fn table_path(&self) -> &Path {
+        &self.table_path
+    }
+
     /// Load base of the game image.
     #[must_use]
     pub const fn load_base(&self) -> u64 {

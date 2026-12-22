@@ -45,6 +45,7 @@ The runner appends flushed JSON lines to `FableExtMods/_runtime/selftest/results
 | `crash` | The native test plugin raises an access violation on its 30th tick (`fault_on_tick = true` in its config). | The game dies, a `crash_report_*.zip` with all seven files and a non-empty `crash.dmp` is written, and it blames `fablex_selftest_native`. |
 | `overlay` | Overlay on; the runner shows a small panel with a frame counter. The automated launch also runs the console cases: `console.window` (window registered, game window hooked), `console.lua` (`return 6*7` typed into the console prints `42`) and `console.capture` (the runner opens the console, checks keyboard and mouse are captured while it draws, closes it and checks input is released). The script then asks the tester yes/no questions with frame generation off and on, including opening the console, typing, history, mouse and closing it. | The tester answers yes. In the other scenarios the overlay is off and the console cases `SKIP`. |
 | `gamepass` | Runs alone. Finds the Microsoft Store / Game Pass install from the profile's package pattern or `<drive>:\XboxGames\<folder>\Content` (or `-GameDir`), and starts it through the Xbox app when the package is known. | `FX-E502` is logged and the runtime stays off. |
+| `gameplay` | Loads the [gameplay test mods](/architecture/gameplay-tests/) instead of the self-test mods. Run on its own with `Run-GameplayTests*.cmd`. | Nothing fails or is unstable, and nothing stopped working since the last good run in that game. |
 
 ## Safety rules the orchestrator enforces
 

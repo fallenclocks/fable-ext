@@ -46,6 +46,7 @@ pub(super) fn check_id_table(
     mods_dir: &Path,
     identity: Option<&ExeIdentity>,
     no_hash: bool,
+    exe: ExeEvidence,
 ) -> DoctorCheck {
     use fablex_addrlib::{TableSource, BUNDLED_ID_TABLE_FILE, ID_TABLE_FILE};
 
@@ -161,6 +162,8 @@ pub(super) fn check_id_table(
         );
         if no_hash {
             c = c.detail("Skipped because of --no-hash.");
+        } else if exe == ExeEvidence::NotAProgram {
+            c = c.detail("The game's .exe is not a working program (see above).");
         }
         return finish(c);
     };
@@ -184,7 +187,11 @@ pub(super) fn check_id_table(
     let mut c = DoctorCheck::new(
         "id_table",
         Status::Warn,
-        "Your game version is newer (or older) than FableExt's game-code table knows about",
+        if exe == ExeEvidence::Unconfirmed {
+            "FableExt's game-code table does not know this program (it may not be the game, see above)"
+        } else {
+            "Your game version is newer (or older) than FableExt's game-code table knows about"
+        },
     )
     .detail("FableExt will search for the game code it needs. Most mods keep working; any that need code it cannot find are switched off, and the log says which.")
     .fix("Install the newest ID table for your game version (a small separate download on Nexus and GitHub; it overrides the one bundled with FableExt), or update FableExt. See https://fablex.dev/getting-started/game-updates/")

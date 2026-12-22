@@ -17,12 +17,12 @@ pub mod schemas;
 use std::process::ExitCode;
 
 pub use cli::{
-    AddrlibArgs, AddrlibCommand, ApiArgs, BisectArgs, BisectCommand, CheckArgs, Cli, CodegenArgs,
-    Commands, ConflictsArgs, DoctorArgs, ExplainArgs, InspectArgs, InstallArgs, LockArgs,
-    LockCommand, McpArgs, MeshArgs, MeshCommand, ModManager, ModTier, ModsArgs, ModsCommand,
-    NewArgs, ObservationsArgs, ObservationsCommand, PackArgs, PatchGenArgs, PatchNumericMode,
-    ReconArgs, SaveArgs, SaveCommand, SyncPreviewArgs, SyncSdkArgs, TestArgs, TextureArgs,
-    TextureCommand, TextureContainerArg, UninstallArgs, UpdateArgs,
+    AddrlibArgs, AddrlibCommand, ApiArgs, BenchArgs, BenchCommand, BisectArgs, BisectCommand,
+    CheckArgs, Cli, CodegenArgs, Commands, ConflictsArgs, DoctorArgs, ExplainArgs, InspectArgs,
+    InstallArgs, LockArgs, LockCommand, McpArgs, MeshArgs, MeshCommand, ModManager, ModTier,
+    ModsArgs, ModsCommand, NewArgs, ObservationsArgs, ObservationsCommand, PackArgs, PatchGenArgs,
+    PatchNumericMode, ReconArgs, SaveArgs, SaveCommand, SyncPreviewArgs, SyncSdkArgs, TestArgs,
+    TextureArgs, TextureCommand, TextureContainerArg, UninstallArgs, UpdateArgs,
 };
 
 /// Canonical workspace crate name for `fablex-cli`.
@@ -159,6 +159,14 @@ pub fn run(cli: Cli) -> ExitCode {
         },
         #[cfg(feature = "full-dev")]
         Commands::Addrlib(args) => match commands::addrlib::execute(&args) {
+            Ok(code) => code,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        #[cfg(feature = "full-dev")]
+        Commands::Bench(args) => match commands::bench::execute(&args) {
             Ok(code) => code,
             Err(err) => {
                 eprintln!("error: {err}");

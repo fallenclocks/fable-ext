@@ -15,6 +15,8 @@
     # {0} is the save name given with -Save.
     SaveArg       = '-save={0}'
     SaveHint      = 'Saved Games\CD Projekt Red\Cyberpunk 2077'
+    # Copied by the gameplay tests before a check may change a save.
+    SaveDir       = '%USERPROFILE%\Saved Games\CD Projekt Red\Cyberpunk 2077'
 
     # Files and folders other mod frameworks drop into the game. Any of them can hook
     # DX12 or the loader and would make results meaningless.

@@ -32,6 +32,8 @@ pub(super) fn parse_hex_sha256(hex: Option<&str>) -> [u8; 32] {
 
 struct CoSaveHashJob {
     path: PathBuf,
+    #[cfg(test)]
+    delay: Duration,
     reply: std::sync::mpsc::Sender<Option<SaveHash>>,
 }
 
@@ -50,6 +52,8 @@ impl CoSaveWorker {
                 .name("fablex-cosave-worker".to_owned())
                 .spawn(move || {
                     while let Ok(job) = rx.recv() {
+                        #[cfg(test)]
+                        std::thread::sleep(job.delay);
                         let hash = hash_file_sha256(&job.path).ok();
                         let _ = job.reply.send(hash);
                     }
@@ -59,6 +63,8 @@ impl CoSaveWorker {
     }
 
     fn submit_hash(&self, path: PathBuf) -> std::sync::mpsc::Receiver<Option<SaveHash>> {
+        #[cfg(test)]
+        SAVE_WORK.with_borrow_mut(|work| work.hashes += 1);
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         let sent = self
             .tx
@@ -66,6 +72,8 @@ impl CoSaveWorker {
             .unwrap_or_else(|e| e.into_inner())
             .send(CoSaveHashJob {
                 path: path.clone(),
+                #[cfg(test)]
+                delay: HASH_DELAY.get(),
                 reply: reply_tx.clone(),
             })
             .is_ok();
@@ -84,7 +92,14 @@ pub(super) fn submit_hash_on_worker(path: PathBuf) -> std::sync::mpsc::Receiver<
 /// Computes a save file's SHA-256 digest on the persistent co-save worker thread so large saves
 /// never blow the caller's stack or spawn a fresh OS thread per save.
 pub(super) fn hash_file_on_worker(path: PathBuf) -> Option<SaveHash> {
-    submit_hash_on_worker(path).recv().ok().flatten()
+    let reply = submit_hash_on_worker(path);
+    #[cfg(test)]
+    if let Some(during) = DURING_SAVE_HASH.take() {
+        let hash = reply.recv().ok().flatten();
+        during();
+        return hash;
+    }
+    reply.recv().ok().flatten()
 }
 
 /// Derives `<sidecar>.bak.<index>` (for example `slot1.fablex.bak.1`).
@@ -373,6 +388,25 @@ pub(super) fn verify_pending_bytes(path: &Path, expected: &[u8]) -> std::io::Res
         ));
     }
     Ok(())
+}
+
+/// The files a completion decides about: the game's save and another session's snapshot of it.
+#[derive(PartialEq, Eq)]
+struct DiskSnapshot {
+    save: (u64, std::time::SystemTime),
+    pending: (u64, std::time::SystemTime),
+    header: CoSaveHeader,
+}
+
+impl DiskSnapshot {
+    fn look(save_path: &Path) -> Option<Self> {
+        let pending_path = pending_cosave_path_for_save(save_path);
+        Some(Self {
+            pending: file_stat_key(&pending_path)?,
+            header: CoSaveStore::read_header_from_file(&pending_path).ok()?,
+            save: file_stat_key(save_path)?,
+        })
+    }
 }
 
 impl PendingSaveRecord {
@@ -755,16 +789,14 @@ pub(super) fn resolve_settled_snapshot(
     }
     if let Finalize::Bind(hash) = outcome {
         if rec.generation.is_none() {
-            let siblings = scan_sibling_cosave_headers(&rec.save_path, &rec.sidecar_path);
-            if decide_pairing(
+            let (decision, _) = decide_pairing(
                 rt,
                 &rec.save_path,
                 hash,
                 rec.previous_sidecar,
                 Some(&rec.pending_path),
-                &siblings,
-            ) != Pairing::AdoptPending
-            {
+            );
+            if decision != Pairing::AdoptPending {
                 return Ok(false);
             }
         }
@@ -1160,6 +1192,14 @@ pub(super) fn game_saved_locked_with_hash(
         None => None,
     };
 
+    // A snapshot of another session may be waiting on disk. Look at it and at the save before
+    // the hash, so the hash can still count if neither changed meanwhile.
+    let disk_snapshot = if pending_record.is_none() && precomputed_hash.is_none() {
+        DiskSnapshot::look(save_path)
+    } else {
+        None
+    };
+
     // Hash the game's save file on the persistent worker thread before deciding whether to bind,
     // discard, or wait (Rule 4 / `pairing::finalize`).
     let now_hash = match precomputed_hash {
@@ -1231,9 +1271,12 @@ pub(super) fn game_saved_locked_with_hash(
             record_skipped_save(rt, save_path, key.clone(), now_hash);
             e.to_string()
         })?;
-        // This snapshot may have appeared during the first hash. Only a
-        // digest obtained after reading its header can authorize binding.
-        finish_pending_snapshot(rt, record)?;
+        // This snapshot may have appeared or changed during the first hash, and so may the
+        // save. Only a digest obtained after reading the header can authorize binding.
+        let still_valid = disk_snapshot.is_some_and(|seen| {
+            now_hash.is_some() && DiskSnapshot::look(save_path).as_ref() == Some(&seen)
+        });
+        finish_pending_snapshot_with_hash(rt, record, still_valid.then_some(now_hash))?;
         return Ok(sidecar);
     }
     if pending_record.is_none() {
@@ -1466,14 +1509,20 @@ pub(super) fn game_saved_locked_with_hash(
 /// A disk-only snapshot has no generation proof. Use the same pairing rules at
 /// boot, after a late notification and on load. Never replace an unrelated or
 /// newer destination, even when the game file falls within the adoption window.
+///
+/// Also returns the other co-saves of the folder, which [`Pairing::Repaired`] points into. An
+/// exactly paired slot wins over all of them, so for one they are not read at all.
 pub(super) fn decide_pairing(
     rt: &mut StageRuntime,
     save_path: &Path,
     save_hash: SaveHash,
     finalized: Option<CoSaveHeader>,
     pending_path: Option<&Path>,
-    siblings: &[(PathBuf, CoSaveHeader)],
-) -> Pairing {
+) -> (Pairing, Vec<(PathBuf, CoSaveHeader)>) {
+    if finalized.is_some_and(|own| own.save_hash == Some(save_hash)) {
+        return (Pairing::Paired, Vec::new());
+    }
+    let siblings = scan_sibling_cosave_headers(save_path, &cosave_path_for_save(save_path));
     let modified = file_modified_unix_ms(save_path).ok();
     let pending = pending_path.and_then(|path| {
         modified?;
@@ -1538,7 +1587,7 @@ pub(super) fn decide_pairing(
                     crate::notices::NoticeSeverity::Error,
                     msg,
                 );
-                return decide(None);
+                return (decide(None), siblings);
             }
         }
         // Detect a damaged payload early so we can fall back to stale policy
@@ -1546,11 +1595,11 @@ pub(super) fn decide_pairing(
         if let Some(path) = pending_path {
             if let Err(err) = CoSaveStore::load_from_file(path) {
                 warn!(code = "FX-E403", "Ignoring damaged pending co-save: {err}");
-                return decide(None);
+                return (decide(None), siblings);
             }
         }
     }
-    decision
+    (decision, siblings)
 }
 
 /// Scans sibling `*.fablex` headers in `save_path`'s folder (excluding `own_sidecar`), sorted
@@ -1559,6 +1608,8 @@ pub(super) fn scan_sibling_cosave_headers(
     save_path: &Path,
     own_sidecar: &Path,
 ) -> Vec<(PathBuf, CoSaveHeader)> {
+    #[cfg(test)]
+    SAVE_WORK.with_borrow_mut(|work| work.scans += 1);
     let Some(dir) = save_path.parent() else {
         return Vec::new();
     };
@@ -1580,6 +1631,8 @@ pub(super) fn scan_sibling_cosave_headers(
     paths.sort();
     let mut out = Vec::with_capacity(paths.len());
     for path in paths {
+        #[cfg(test)]
+        SAVE_WORK.with_borrow_mut(|work| work.sibling_reads += 1);
         if let Ok(hdr) = CoSaveStore::read_header_from_file(&path) {
             out.push((path, hdr));
         }
@@ -1837,7 +1890,6 @@ pub(super) fn game_loaded_locked(rt: &mut StageRuntime, path: Option<&Path>) -> 
             rt.recovery_backups
                 .insert(path_key(&sidecar), "fablex.corrupt");
         }
-        let siblings = scan_sibling_cosave_headers(save_path, &sidecar);
         let eligible = interrupted.as_ref().is_some_and(|record| {
             if sidecar_io_err.is_some()
                 || sidecar_corrupt_err.is_some()
@@ -1860,13 +1912,12 @@ pub(super) fn game_loaded_locked(rt: &mut StageRuntime, path: Option<&Path>) -> 
             }
             true
         });
-        let decision = decide_pairing(
+        let (decision, siblings) = decide_pairing(
             rt,
             save_path,
             save_hash,
             finalized_header,
             eligible.then_some(pending_path.as_path()),
-            &siblings,
         );
 
         if matches!(decision, Pairing::Paired | Pairing::Stale { .. }) {
@@ -2443,8 +2494,23 @@ pub(super) fn log_lifecycle_error(
     );
 }
 
+/// What the calling thread asked the disk for, so tests can hold the save path to it.
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SaveWork {
+    /// Whole-file hashes of game saves.
+    pub hashes: usize,
+    /// Folder scans for other co-saves.
+    pub scans: usize,
+    /// Headers read by those scans.
+    pub sibling_reads: usize,
+}
+
 #[cfg(test)]
 thread_local! {
+    pub(crate) static SAVE_WORK: std::cell::RefCell<SaveWork> = std::cell::RefCell::default();
+    pub(crate) static HASH_DELAY: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    pub(crate) static DURING_SAVE_HASH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static AFTER_PENDING_SYNC: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     pub(crate) static FAIL_NEXT_BACKUP_LINK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static BEFORE_BODY_RETRY: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };

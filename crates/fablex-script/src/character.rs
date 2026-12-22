@@ -7,7 +7,7 @@
 //! Then the events are queued for Lua and delivered within the frame budget: never dropped,
 //! late if needed, in order, with `actor.equipment_changed` coalesced per actor per frame.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -86,8 +86,8 @@ struct Inner {
     actors: HashMap<PersistentActorId, ActorState>,
     pool: VariantPool,
     pending: PendingActorWrites<PendingWrite>,
-    /// Runtime `FX-W610` pairs already reported.
-    reported_pairs: BTreeSet<(String, String)>,
+    /// Runtime `FX-W610` pairs already reported: losing rules by winning rule.
+    reported_pairs: HashMap<String, HashSet<String>>,
     /// `(actor, code)` already logged, so per-actor notices appear once a session.
     reported_actor_codes: BTreeSet<(PersistentActorId, &'static str)>,
     stats: CharacterStats,
@@ -328,26 +328,29 @@ impl CharacterRuntime {
         }
         // Runtime FX-W610: two mods' rules both matched this actor. Once per pair of rules.
         if let (Some(win_mod), Some(win_rule)) = (&d.source_mod, &d.rule_id) {
-            for l in &d.losers {
-                let Some(lose_rule) = &l.rule_id else {
+            // Most pairs were reported long ago, so look before copying any names.
+            let mut reported = inner.reported_pairs.remove(win_rule).unwrap_or_default();
+            for l in d.losers.iter() {
+                let Some(lose_rule) = l.rule_id() else {
                     continue;
                 };
-                if &l.mod_id == win_mod {
+                if l.mod_id() == win_mod {
                     continue;
                 }
-                if inner
-                    .reported_pairs
-                    .insert((win_rule.clone(), lose_rule.clone()))
-                {
+                if !reported.contains(lose_rule) {
+                    reported.insert(lose_rule.to_owned());
                     logs.push((
                         win_mod.clone(),
                         "warn",
                         format!(
                             "FX-W610: body rules {win_rule} ({win_mod}) and {lose_rule} ({}) both match actor {id} ({}); {} Neither mod is disabled.",
-                            l.mod_id, ctx.facts.template_id, l.why
+                            l.mod_id(), ctx.facts.template_id, l.why()
                         ),
                     ));
                 }
+            }
+            if !reported.is_empty() {
+                inner.reported_pairs.insert(win_rule.clone(), reported);
             }
         }
     }

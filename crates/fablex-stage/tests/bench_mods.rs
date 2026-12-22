@@ -1,0 +1,452 @@
+//! Tests the gameplay tests (`tests/bench-mods/`): the shipped test mods pass in a healthy
+//! mock game, and every broken mock game listed for a check (`caught_by`) fails it.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use fablex_bridge_api::{
+    BridgeResult, BytePattern, CallbackFn, CallbackHandle, EngineBridge, FableRpgBridge,
+    GameBuildInfo, GameplayBridge, GameplayOp, HookPoint, InMemoryGameplayBridge, MockEngineBridge,
+    OverrideHandle, OverrideSource, VPath,
+};
+use fablex_core::bench::{
+    Answer, BenchRunner, BuildFacts, Catalogue, Options, Outcome, Tick, FILES_MOD_ID, RESULT_TOPIC,
+    RUNTIME_MOD, RUN_TOPIC,
+};
+use fablex_scene::{ModManifest, ResolvedMod};
+use fablex_script::{ModVmStatus, ScriptHost, ScriptHostOptions};
+
+const GOLD: &str = "fable:gold";
+
+fn bench_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/bench-mods")
+}
+
+fn catalogue() -> Catalogue {
+    Catalogue::parse(&fs::read_to_string(bench_dir().join("catalogue.toml")).unwrap()).unwrap()
+}
+
+/// How the mock game is broken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    None,
+    /// Every second write is ignored, so checks pass sometimes.
+    Flaky,
+    HealthNotANumber,
+    HealthZero,
+    HealthAboveMax,
+    WritesIgnored,
+    OffByOne,
+    AppliedTwice,
+    WriteLostNextFrame,
+    IdUnresolved,
+    FileNotOpened,
+}
+
+impl Fault {
+    fn named(name: &str) -> Self {
+        match name {
+            "health_not_a_number" => Self::HealthNotANumber,
+            "health_zero" => Self::HealthZero,
+            "health_above_max" => Self::HealthAboveMax,
+            "writes_ignored" => Self::WritesIgnored,
+            "off_by_one" => Self::OffByOne,
+            "applied_twice" => Self::AppliedTwice,
+            "write_lost_next_frame" => Self::WriteLostNextFrame,
+            "id_unresolved" => Self::IdUnresolved,
+            "file_not_opened" => Self::FileNotOpened,
+            other => panic!("the catalogue names an unknown broken version '{other}'"),
+        }
+    }
+}
+
+/// The mock game's gameplay surface with one [`Fault`].
+struct FaultyGameplay {
+    state: InMemoryGameplayBridge,
+    fault: Fault,
+    mapped: bool,
+    writes: Mutex<u32>,
+    /// Health and gold before this frame's writes.
+    undo: Mutex<Option<(f64, u32)>>,
+}
+
+impl FaultyGameplay {
+    fn new(fault: Fault, mapped: bool) -> Self {
+        let state = InMemoryGameplayBridge::new();
+        state.add_item(GOLD, 25).unwrap();
+        Self {
+            state,
+            fault,
+            mapped,
+            writes: Mutex::new(0),
+            undo: Mutex::new(None),
+        }
+    }
+
+    fn values(&self) -> (f64, u32) {
+        (
+            self.state.player_health().unwrap(),
+            self.state.item_count(GOLD).unwrap(),
+        )
+    }
+
+    fn next_frame(&self) {
+        let Some((health, gold)) = self.undo.lock().unwrap().take() else {
+            return;
+        };
+        self.state.set_player_health(health).unwrap();
+        let now = self.state.item_count(GOLD).unwrap();
+        if now > gold {
+            self.state.remove_item(GOLD, now - gold).unwrap();
+        } else if now < gold {
+            self.state.add_item(GOLD, gold - now).unwrap();
+        }
+    }
+
+    /// Whether this write reaches the game.
+    fn accept_write(&self) -> bool {
+        let mut writes = self.writes.lock().unwrap();
+        *writes += 1;
+        if self.fault == Fault::WriteLostNextFrame {
+            self.undo.lock().unwrap().get_or_insert(self.values());
+        }
+        match self.fault {
+            Fault::WritesIgnored => false,
+            // Two writes per attempt: attempt 1 works, attempt 2 does not.
+            Fault::Flaky => (*writes - 1) % 4 < 2,
+            _ => true,
+        }
+    }
+
+    fn amount(&self, count: u32) -> u32 {
+        match self.fault {
+            Fault::OffByOne => count + 1,
+            Fault::AppliedTwice => count * 2,
+            _ => count,
+        }
+    }
+}
+
+impl GameplayBridge for FaultyGameplay {
+    fn supports(&self, _op: GameplayOp) -> bool {
+        self.mapped
+    }
+    fn player_health(&self) -> BridgeResult<f64> {
+        match self.fault {
+            Fault::HealthNotANumber => Ok(f64::NAN),
+            Fault::HealthZero => Ok(0.0),
+            Fault::HealthAboveMax => Ok(self.state.player_max_health()? * 40.0),
+            _ => self.state.player_health(),
+        }
+    }
+    fn set_player_health(&self, health: f64) -> BridgeResult<f64> {
+        if !self.accept_write() {
+            return Ok(health);
+        }
+        let off = f64::from(u8::from(self.fault == Fault::OffByOne));
+        self.state.set_player_health(health + off)
+    }
+    fn player_max_health(&self) -> BridgeResult<f64> {
+        self.state.player_max_health()
+    }
+    fn set_player_max_health(&self, max_health: f64) -> BridgeResult<()> {
+        self.state.set_player_max_health(max_health)
+    }
+    fn damage_multiplier(&self) -> BridgeResult<f64> {
+        self.state.damage_multiplier()
+    }
+    fn set_damage_multiplier(&self, multiplier: f64) -> BridgeResult<()> {
+        self.state.set_damage_multiplier(multiplier)
+    }
+    fn god_mode(&self) -> BridgeResult<bool> {
+        self.state.god_mode()
+    }
+    fn set_god_mode(&self, enabled: bool) -> BridgeResult<()> {
+        self.state.set_god_mode(enabled)
+    }
+    fn add_item(&self, item_id: &str, count: u32) -> BridgeResult<u32> {
+        if !self.accept_write() {
+            return Ok(self.state.item_count(item_id)? + count);
+        }
+        self.state.add_item(item_id, self.amount(count))
+    }
+    fn remove_item(&self, item_id: &str, count: u32) -> BridgeResult<u32> {
+        if !self.accept_write() {
+            return Ok(self.state.item_count(item_id)?.saturating_sub(count));
+        }
+        self.state.remove_item(item_id, count)
+    }
+    fn item_count(&self, item_id: &str) -> BridgeResult<u32> {
+        self.state.item_count(item_id)
+    }
+    fn known_item_ids(&self) -> Vec<String> {
+        self.state.known_item_ids()
+    }
+    fn stat(&self, stat_id: &str) -> BridgeResult<f64> {
+        self.state.stat(stat_id)
+    }
+    fn set_stat(&self, stat_id: &str, value: f64) -> BridgeResult<()> {
+        self.state.set_stat(stat_id, value)
+    }
+    fn known_stat_ids(&self) -> Vec<String> {
+        self.state.known_stat_ids()
+    }
+}
+
+struct FaultyGame {
+    inner: MockEngineBridge,
+    gameplay: FaultyGameplay,
+}
+
+impl EngineBridge for FaultyGame {
+    fn build_info(&self) -> GameBuildInfo {
+        self.inner.build_info()
+    }
+    fn mount_virtual_override(
+        &self,
+        vpath: &VPath,
+        source: OverrideSource,
+    ) -> BridgeResult<OverrideHandle> {
+        self.inner.mount_virtual_override(vpath, source)
+    }
+    fn unmount_virtual_override(&self, handle: OverrideHandle) -> BridgeResult<()> {
+        self.inner.unmount_virtual_override(handle)
+    }
+    fn resolve_signature(&self, pattern: &BytePattern) -> BridgeResult<usize> {
+        self.inner.resolve_signature(pattern)
+    }
+    fn register_callback(
+        &self,
+        hook_point: HookPoint,
+        priority: i32,
+        cb: CallbackFn,
+    ) -> BridgeResult<CallbackHandle> {
+        self.inner.register_callback(hook_point, priority, cb)
+    }
+    fn unregister_callback(&self, handle: CallbackHandle) -> BridgeResult<()> {
+        self.inner.unregister_callback(handle)
+    }
+    fn query_rpg_domain(&self) -> Option<&dyn FableRpgBridge> {
+        self.inner.query_rpg_domain()
+    }
+    fn query_gameplay(&self) -> Option<&dyn GameplayBridge> {
+        Some(&self.gameplay)
+    }
+}
+
+fn test_mods() -> Vec<ResolvedMod> {
+    let mut dirs: Vec<PathBuf> = fs::read_dir(bench_dir())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.join("manifest.json").is_file())
+        .collect();
+    dirs.sort();
+    dirs.into_iter()
+        .zip(1..)
+        .map(|(dir, priority)| {
+            let manifest = ModManifest::from_file(&dir.join("manifest.json"), None)
+                .unwrap_or_else(|d| panic!("{}: {}", dir.display(), d.why));
+            ResolvedMod {
+                mod_id: manifest.mod_id.clone(),
+                priority,
+                manifest,
+                mod_dir: Some(dir),
+                real_path: None,
+                source_mod_name: None,
+            }
+        })
+        .collect()
+}
+
+struct Run {
+    runner: BenchRunner,
+    before: (f64, u32),
+    after: (f64, u32),
+}
+
+impl Run {
+    fn outcomes(&self) -> BTreeMap<String, Outcome> {
+        catalogue()
+            .checks
+            .iter()
+            .filter_map(|c| Some((c.id.clone(), self.runner.result(&c.id)?.0)))
+            .collect()
+    }
+}
+
+fn mapped_build(fault: Fault) -> BuildFacts {
+    BuildFacts {
+        exe: "MockGame.exe".to_owned(),
+        exe_sha256: "ab".repeat(32),
+        table_game: Some("fable".to_owned()),
+        table_digest: Some(format!("sha256:{}", "cd".repeat(32))),
+        known_build: true,
+        ids_total: 4,
+        ids_resolved: if fault == Fault::IdUnresolved { 3 } else { 4 },
+        ..BuildFacts::default()
+    }
+}
+
+/// Runs the whole list in a mock game with `fault`.
+fn run(fault: Fault, mapped: bool, options: Options) -> Run {
+    let game = Arc::new(FaultyGame {
+        inner: MockEngineBridge::new(),
+        gameplay: FaultyGameplay::new(fault, mapped),
+    });
+    let host = ScriptHost::new(ScriptHostOptions {
+        engine_bridge: Arc::clone(&game) as Arc<dyn EngineBridge>,
+        multiplexer: Arc::new(fablex_scene::CallbackMultiplexer::new()),
+        cosave: Arc::new(Mutex::new(fablex_sdk::CoSaveStore::new())),
+        config_override_dir: None,
+    });
+    host.load_resolved_mods(&test_mods(), None);
+    let inbox = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&inbox);
+    host.event_bus()
+        .subscribe(
+            "test_runner",
+            RESULT_TOPIC,
+            Arc::new(move |_topic, payload| {
+                sink.lock().unwrap().push(Answer::from_payload(payload));
+            }),
+        )
+        .unwrap();
+
+    let facts = if mapped {
+        mapped_build(fault)
+    } else {
+        BuildFacts::default()
+    };
+    let before = game.gameplay.values();
+    let mut runner = BenchRunner::new(catalogue(), options, facts);
+    for frame in 1..20_000 {
+        game.gameplay.next_frame();
+        host.run_frame(1.0 / 60.0);
+        for answer in std::mem::take(&mut *inbox.lock().unwrap()) {
+            runner.on_answer(&answer, frame);
+        }
+        let request = runner.step(
+            &Tick {
+                frame,
+                presented: frame,
+                world_ready: frame > 10,
+                files_served: mapped.then_some((usize::from(fault != Fault::FileNotOpened), 1)),
+                supports: &|op| game.gameplay.supports(op),
+                id_resolved: &|_| mapped,
+                knows_item: &|item| game.gameplay.known_item_ids().iter().any(|i| i == item),
+                mod_active: &|id| host.mod_status(id) == Some(ModVmStatus::Active),
+            },
+            frame * 16,
+        );
+        if let Some(request) = request {
+            host.event_bus()
+                .emit(RUN_TOPIC, &request.payload())
+                .unwrap();
+        }
+        if runner.is_done() {
+            return Run {
+                runner,
+                before,
+                after: game.gameplay.values(),
+            };
+        }
+    }
+    panic!("the run with {fault:?} never finished");
+}
+
+fn throwaway() -> Options {
+    Options {
+        throwaway_save: true,
+        ..Options::default()
+    }
+}
+
+#[test]
+fn healthy_game_passes_and_is_left_as_it_was() {
+    let run = run(Fault::None, true, throwaway());
+    for check in catalogue().checks.iter().filter(|c| c.automatic) {
+        let (outcome, detail) = run.runner.result(&check.id).unwrap();
+        assert_eq!(outcome, Outcome::Pass, "{}: {detail}", check.id);
+    }
+    assert_eq!(run.before, run.after);
+}
+
+#[test]
+fn every_check_fails_on_the_broken_games_it_lists() {
+    let mut wanted: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for check in catalogue().checks {
+        for fault in check.caught_by {
+            wanted.entry(fault).or_default().push(check.id.clone());
+        }
+    }
+    for (name, checks) in wanted {
+        let run = run(Fault::named(&name), true, throwaway());
+        for id in checks {
+            let (outcome, detail) = run.runner.result(&id).unwrap();
+            assert_eq!(outcome, Outcome::Fail, "{id} missed '{name}': {detail}");
+            // A script error would fail it whatever the fault, and so prove nothing.
+            assert!(
+                !detail.starts_with("error:"),
+                "{id} with '{name}': {detail}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mixed_results_are_unstable_not_a_pass() {
+    let run = run(Fault::Flaky, true, throwaway());
+    let outcomes = run.outcomes();
+    assert_eq!(outcomes["health.round_trip"], Outcome::Unstable);
+    let canary = run.runner.canary_report();
+    assert_eq!(canary["passed"], false);
+}
+
+#[test]
+fn unmapped_game_reports_not_mapped_without_errors() {
+    let run = run(Fault::None, false, throwaway());
+    for (id, outcome) in run.outcomes() {
+        assert_eq!(outcome, Outcome::NotMapped, "{id}");
+    }
+    assert_eq!(run.runner.canary_report()["passed"], false);
+}
+
+#[test]
+fn checks_that_change_the_save_need_a_throwaway_save() {
+    let run = run(Fault::None, true, Options::default());
+    for check in catalogue().checks.iter().filter(|c| c.changes_save) {
+        assert_eq!(run.outcomes()[&check.id], Outcome::Skip, "{}", check.id);
+    }
+    assert_eq!(run.before, run.after);
+}
+
+#[test]
+fn every_check_belongs_to_a_test_mod_and_every_mod_to_a_check() {
+    let mods = test_mods();
+    let list = catalogue();
+    for check in list.checks.iter().filter(|c| c.mod_id != RUNTIME_MOD) {
+        assert!(
+            mods.iter().any(|m| m.mod_id == check.mod_id),
+            "{} names no test mod",
+            check.id
+        );
+    }
+    let helper = fs::read_to_string(bench_dir().join("bench_vitals/scripts/bench.lua")).unwrap();
+    // The orchestrator fills `bench_files`; the runtime checks it.
+    for m in mods.iter().filter(|m| m.mod_id != FILES_MOD_ID) {
+        assert!(
+            list.checks.iter().any(|c| c.mod_id == m.mod_id),
+            "{} has no check",
+            m.mod_id
+        );
+        let copy = m.mod_dir.as_ref().unwrap().join("scripts/bench.lua");
+        assert_eq!(
+            fs::read_to_string(copy).unwrap(),
+            helper,
+            "{}: scripts/bench.lua differs from the other copies",
+            m.mod_id
+        );
+    }
+}

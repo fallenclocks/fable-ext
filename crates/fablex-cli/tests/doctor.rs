@@ -8,12 +8,30 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use fablex_cli::commands::doctor::{
-    inspect_install, run_doctor, DoctorOptions, DoctorReport, Status,
+    inspect_install, run_doctor, BuildSupport, DoctorOptions, DoctorReport, ExeEvidence, Platform,
+    Status,
 };
 use fablex_cli::{codes, ModManager};
 use sha2::{Digest, Sha256};
 
-const GAME_EXE: &[u8] = b"MZ not really a game, just bytes for hashing";
+/// Just enough of a Windows program for the doctor: a DOS header that leads to a PE header.
+const fn program(tag: &[u8]) -> [u8; 128] {
+    let mut out = [0u8; 128];
+    out[0] = b'M';
+    out[1] = b'Z';
+    out[60] = 64;
+    out[64] = b'P';
+    out[65] = b'E';
+    let mut i = 0;
+    while i < tag.len() {
+        out[68 + i] = tag[i];
+        i += 1;
+    }
+    out
+}
+
+const GAME_EXE: &[u8] = &program(b"not really a game, just bytes for hashing");
+const PATCHED_EXE: &[u8] = &program(b"a patched game");
 
 fn write(path: &Path, bytes: &[u8]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -137,6 +155,107 @@ fn healthy_install_passes() {
     assert_eq!(check(&r, "mods").status, Status::Ok);
     assert_eq!(check(&r, "logs").status, Status::Ok);
     assert!(r.game_exe.as_deref().unwrap().ends_with("Fable.exe"));
+}
+
+/// The three claims about the install, apart from the pass/fail counts.
+fn install(r: &DoctorReport) -> (ExeEvidence, Platform, BuildSupport) {
+    (r.install.exe, r.install.platform, r.install.build)
+}
+
+#[test]
+fn a_listed_build_is_the_only_verified_game() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(&tmp.path().join("steamapps/common"));
+    let r = doctor(&game);
+    assert_eq!(
+        install(&r),
+        (ExeEvidence::Verified, Platform::Steam, BuildSupport::Listed)
+    );
+    assert!(check(&r, "game_dir").title.starts_with("Found the game"));
+    assert_eq!(check(&r, "store_build").status, Status::Ok);
+
+    write(&game.join("Fable.exe"), PATCHED_EXE);
+    let r = doctor(&game);
+    assert_eq!(
+        install(&r),
+        (ExeEvidence::Likely, Platform::Steam, BuildSupport::Unlisted)
+    );
+    assert_eq!(check(&r, "game_dir").status, Status::Ok);
+    assert!(!check(&r, "game_dir").title.contains("Found the game"));
+}
+
+#[test]
+fn a_text_file_named_exe_is_not_a_game_or_a_steam_install() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    fs::remove_file(game.join("Fable.exe")).unwrap();
+    for bytes in [&b"just some notes"[..], b"", b"MZ", &[0x4d; 64]] {
+        write(&game.join("Utility.exe"), bytes);
+        let r = doctor(&game);
+        assert_eq!(
+            install(&r),
+            (
+                ExeEvidence::NotAProgram,
+                Platform::Unknown,
+                BuildSupport::NotChecked
+            )
+        );
+        assert_eq!(check(&r, "game_dir").status, Status::Fail);
+        assert_eq!(check(&r, "store_build").status, Status::Info);
+        assert_eq!(check(&r, "id_table").status, Status::Info);
+        assert!(!r.ok);
+    }
+    // A working program next to it wins, whatever its size.
+    write(&game.join("Utility.exe"), &[b' '; 4096]);
+    write(&game.join("Fable.exe"), GAME_EXE);
+    assert_eq!(doctor(&game).install.exe, ExeEvidence::Verified);
+}
+
+#[test]
+fn several_unnamed_programs_ask_which_one_is_the_game() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    fs::remove_file(game.join("Fable.exe")).unwrap();
+    write(&game.join("One.exe"), PATCHED_EXE);
+    write(&game.join("Two.exe"), &[PATCHED_EXE, b"larger"].concat());
+    let r = doctor(&game);
+    assert_eq!(r.install.exe, ExeEvidence::Unconfirmed);
+    assert_eq!(r.install.other_candidates, vec!["One.exe".to_owned()]);
+    let c = check(&r, "game_dir");
+    assert_eq!(c.status, Status::Warn);
+    assert!(text(c).contains("Two.exe") && text(c).contains("One.exe"));
+    assert!(text(c).contains("--exe"));
+
+    let named = run_doctor(&DoctorOptions {
+        game_dir: Some(game.clone()),
+        exe: Some("One.exe".to_owned()),
+        ..DoctorOptions::default()
+    });
+    assert_eq!(named.install.exe, ExeEvidence::Likely);
+
+    // The table settles it when it knows the file.
+    write(&game.join("Two.exe"), b"notes");
+    write(&game.join("One.exe"), GAME_EXE);
+    let r = doctor(&game);
+    assert_eq!(r.install.exe, ExeEvidence::Verified);
+    assert!(r.install.other_candidates.is_empty());
+}
+
+#[test]
+fn a_missing_game_is_reported_as_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    fs::remove_file(game.join("Fable.exe")).unwrap();
+    let r = doctor(&game);
+    assert_eq!(
+        install(&r),
+        (
+            ExeEvidence::Missing,
+            Platform::Unknown,
+            BuildSupport::NotChecked
+        )
+    );
+    assert_eq!(check(&r, "game_dir").status, Status::Fail);
 }
 
 #[test]
@@ -283,10 +402,31 @@ fn kill_switch_file_fails_with_code() {
 }
 
 #[test]
+fn config_kill_switch_is_reported_like_the_runtime_reads_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let config = game.join("FableExtMods/_config/fablex.toml");
+    for text in [
+        "[safety]\nkill_switch = true\nallow_store_build = \"yes\"\n",
+        "[ui]\noverlay_enabled = tru\n[safety]\nkill_switch = true\n",
+    ] {
+        write(&config, text.as_bytes());
+        let c = check(&doctor(&game), "config").clone();
+        assert_eq!(c.status, Status::Fail, "{text}");
+        assert_eq!(c.codes, vec!["FX-E501".to_owned()], "{text}");
+    }
+    write(&config, b"[safety]\nkill_switch = \"true\"\n");
+    let c = check(&doctor(&game), "config").clone();
+    assert_eq!(c.status, Status::Warn);
+    assert!(c.codes.is_empty());
+    assert!(text(&c).contains("does not switch FableExt off"));
+}
+
+#[test]
 fn allowed_exes_that_skips_the_game_fails() {
     let tmp = tempfile::tempdir().unwrap();
     let game = healthy_install(tmp.path());
-    write(&game.join("Other.exe"), b"MZ");
+    write(&game.join("Other.exe"), &program(b"other"));
     write(
         &game.join("FableExtMods/_config/fablex.toml"),
         b"[boot]\nallowed_exes = [\"Fable2.exe\"]\n",
@@ -303,7 +443,7 @@ fn allowed_exes_that_skips_the_game_fails() {
 fn unknown_game_build_warns() {
     let tmp = tempfile::tempdir().unwrap();
     let game = healthy_install(tmp.path());
-    write(&game.join("Fable.exe"), b"MZ a patched game");
+    write(&game.join("Fable.exe"), PATCHED_EXE);
     let c = check(&doctor(&game), "id_table").clone();
     assert_eq!(c.status, Status::Warn);
     assert!(c.codes.contains(&"FX-E304".to_owned()));
@@ -391,7 +531,7 @@ fn stale_separate_table_is_ignored_and_named() {
 fn unknown_build_points_at_the_separate_table() {
     let tmp = tempfile::tempdir().unwrap();
     let game = healthy_install(tmp.path());
-    write(&game.join("Fable.exe"), b"MZ a patched game");
+    write(&game.join("Fable.exe"), PATCHED_EXE);
     let c = check(&doctor(&game), "id_table").clone();
     assert_eq!(c.status, Status::Warn);
     assert!(text(&c).contains("newest ID table"), "{}", text(&c));

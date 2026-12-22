@@ -126,7 +126,7 @@ struct LiveRuntime {
     /// Monotonic sequence cursor into `script_host.diagnostics_since(...)` (`#268`).
     script_diag_seq: u64,
     /// Monotonic cursor into `script_host.logs_since(...)` (`#268`).
-    script_log_cursor: usize,
+    script_log_cursor: u64,
 }
 
 /// A direct capture precedes the write. A folder observer may have seen
@@ -2129,12 +2129,13 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         rt.log(&startup_step_line("Lua scripts", Some(mod_id), took));
     });
     rt.log_startup_step("Stage 1: Lua VMs", lua_t0.elapsed());
-    let (boot_diags, script_diag_seq) = script_host.diagnostics_since(0);
-    for diag in boot_diags {
+    let boot_diags = script_host.diagnostics_batch(0);
+    for diag in boot_diags.entries {
         rt.log(&script_diagnostic_log_line(&diag));
     }
-    let (boot_logs, script_log_cursor) = script_host.logs_since(0);
-    for entry in boot_logs {
+    let boot_logs = script_host.logs_batch(0);
+    crate::runtime_log::note_dropped(boot_diags.missed + boot_logs.missed);
+    for entry in boot_logs.entries {
         crate::runtime_log::enqueue_mod_log("lua", &entry.mod_id, entry.level, &entry.message);
     }
 
@@ -2165,8 +2166,8 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         hot_reloader,
         flight_writer,
         recording_bridge: recording_bridge.clone(),
-        script_diag_seq,
-        script_log_cursor,
+        script_diag_seq: boot_diags.next,
+        script_log_cursor: boot_logs.next,
     });
     update_crashwatch_snapshots(rt);
 
@@ -2572,6 +2573,7 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
                 "mod_id": ev.mod_id,
                 "kind": format!("{:?}", ev.kind),
                 "reloaded": ev.ok,
+                "running": ev.running.as_str(),
                 "message": msg,
             })
             .to_string();
@@ -2738,6 +2740,9 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
     if crate::selftest::is_active() {
         selftest_tick_locked(rt, dt_seconds);
     }
+    if crate::bench::is_active() {
+        bench_tick_locked(rt);
+    }
 }
 
 fn script_diagnostic_log_line(diag: &fablex_scene::Diagnostic) -> String {
@@ -2757,9 +2762,9 @@ fn drain_script_logs_and_diagnostics_locked(rt: &mut StageRuntime) {
     let Some(live) = rt.live.as_mut() else {
         return;
     };
-    let (new_diags, next_diag_seq) = live.script_host.diagnostics_since(live.script_diag_seq);
-    live.script_diag_seq = next_diag_seq;
-    for diag in new_diags {
+    let diags = live.script_host.diagnostics_batch(live.script_diag_seq);
+    live.script_diag_seq = diags.next;
+    for diag in diags.entries {
         emit_log(
             &rt.mods_dir,
             rt.crashwatch.as_ref(),
@@ -2767,9 +2772,10 @@ fn drain_script_logs_and_diagnostics_locked(rt: &mut StageRuntime) {
         );
     }
 
-    let (new_logs, next_log_cursor) = live.script_host.logs_since(live.script_log_cursor);
-    live.script_log_cursor = next_log_cursor;
-    for entry in new_logs {
+    let logs = live.script_host.logs_batch(live.script_log_cursor);
+    live.script_log_cursor = logs.next;
+    crate::runtime_log::note_dropped(diags.missed + logs.missed);
+    for entry in logs.entries {
         crate::runtime_log::enqueue_mod_log("lua", &entry.mod_id, entry.level, &entry.message);
     }
 }
@@ -2821,6 +2827,91 @@ fn selftest_boot_facts(
         }),
         proxy_boot_path: std::env::var("FABLEX_PROXY_BOOT").ok(),
         safety_codes: rt.safety.reasons.iter().map(|r| r.code.clone()).collect(),
+        // Players' games never need this: it reads the ID table file again.
+        build: if crate::selftest::SelfTestConfig::load(&rt.mods_dir).enabled {
+            bench_build_facts(rt, addressing.as_deref())
+        } else {
+            crate::bench::BuildFacts::default()
+        },
+    }
+}
+
+/// The running program and its ID table, for the gameplay test reports.
+fn bench_build_facts(
+    rt: &StageRuntime,
+    addressing: Option<&crate::addressing::AddressingHost>,
+) -> crate::bench::BuildFacts {
+    use fablex_addrlib::Addressing as _;
+    let info = &rt.identity.info;
+    let exe_sha256 = info.exe_sha256.clone().unwrap_or_default();
+    let mut facts = crate::bench::BuildFacts {
+        exe: current_exe_file_name(),
+        steam_app_id: info.steam_app_id,
+        // Zero unless the EXE is in a Steam library with an app manifest.
+        steam_build_id: info.steam_build_id,
+        ..Default::default()
+    };
+    if let Some((host, table)) = addressing.and_then(|a| Some((a, a.table()?))) {
+        let build = table.builds.get(&exe_sha256);
+        let active = table
+            .ids
+            .keys()
+            .filter(|id| !build.is_some_and(|b| b.held.contains(*id)));
+        for id in active {
+            facts.ids_total += 1;
+            facts.ids_resolved += usize::from(host.is_resolved(id).is_ok());
+        }
+        facts.known_build = build.is_some();
+        facts.table_digest = crate::addressing::file_sha256(host.table_path())
+            .ok()
+            .map(|hex| format!("sha256:{hex}"));
+        facts.table_game = Some(table.game.clone());
+    }
+    facts.exe_sha256 = exe_sha256;
+    facts
+}
+
+/// Feeds one tick to the gameplay tests and passes on what they ask for (runtime lock held).
+fn bench_tick_locked(rt: &StageRuntime) {
+    use fablex_addrlib::Addressing as _;
+    use fablex_bridge_api::EngineBridge as _;
+    let Some(live) = rt.live.as_ref() else {
+        return;
+    };
+    let gameplay = rt.bridge.query_gameplay();
+    let addressing = crate::addressing::active();
+    let replaced = rt
+        .resolved_mods
+        .iter()
+        .find(|m| m.mod_id == crate::bench::FILES_MOD_ID)
+        .and_then(|m| m.mod_dir.as_deref())
+        .map(crate::bench::replaced_files)
+        .unwrap_or_default();
+    let served = replaced
+        .iter()
+        .filter(|path| rt.bridge.vfs().hit_count(path) > 0)
+        .count();
+    let request = crate::bench::tick(&crate::bench::Tick {
+        frame: rt.frames_ticked,
+        presented: frame::frames_presented(),
+        world_ready: rt.world_ready_count > 0,
+        files_served: (!replaced.is_empty()).then_some((served, replaced.len())),
+        supports: &|op| gameplay.is_some_and(|g| g.supports(op)),
+        id_resolved: &|id| {
+            addressing
+                .as_ref()
+                .is_some_and(|a| a.is_resolved(id).is_ok())
+        },
+        knows_item: &|item| {
+            gameplay.is_some_and(|g| g.known_item_ids().iter().any(|known| known == item))
+        },
+        mod_active: &|id| {
+            live.script_host.mod_status(id) == Some(fablex_script::ModVmStatus::Active)
+        },
+    });
+    if let Some(request) = request {
+        let bus = live.script_host.event_bus();
+        let _ = bus.emit(crate::bench::RUN_TOPIC, &request.payload());
     }
 }
 
@@ -3100,7 +3191,8 @@ pub use cosave::{
 };
 #[cfg(test)]
 pub(crate) use cosave::{
-    AFTER_PENDING_SYNC, BEFORE_BODY_RETRY, FAILED_BODY_READS, FAIL_NEXT_BACKUP_LINK,
+    SaveWork, AFTER_PENDING_SYNC, BEFORE_BODY_RETRY, DURING_SAVE_HASH, FAILED_BODY_READS,
+    FAIL_NEXT_BACKUP_LINK, HASH_DELAY, SAVE_WORK,
 };
 
 /// Number of runtime ticks since Stage 1 (Present-driven or manual).
@@ -3148,16 +3240,17 @@ pub(crate) fn shutdown_runtime_locked() -> FablexStatus {
                     .dispatch_lifecycle_global("on_shutdown", None);
             }
             live.script_host.flush_config_writes();
-            let (diags, _) = live.script_host.diagnostics_since(live.script_diag_seq);
-            for diag in diags {
+            let diags = live.script_host.diagnostics_batch(live.script_diag_seq);
+            for diag in diags.entries {
                 emit_log(
                     &rt.mods_dir,
                     rt.crashwatch.as_ref(),
                     &script_diagnostic_log_line(&diag),
                 );
             }
-            let (logs, _) = live.script_host.logs_since(live.script_log_cursor);
-            for entry in logs {
+            let logs = live.script_host.logs_batch(live.script_log_cursor);
+            crate::runtime_log::note_dropped(diags.missed + logs.missed);
+            for entry in logs.entries {
                 crate::runtime_log::enqueue_mod_log(
                     "lua",
                     &entry.mod_id,

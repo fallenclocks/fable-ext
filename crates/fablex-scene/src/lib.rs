@@ -26,6 +26,7 @@ pub mod pipeline;
 pub mod quest;
 pub mod required_ids;
 pub mod rollback;
+pub mod safety_config;
 pub mod selector;
 pub mod solver;
 pub mod spatial;

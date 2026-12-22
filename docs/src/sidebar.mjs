@@ -115,6 +115,7 @@ export const sidebar = [
       { label: 'Release-Day Runbook', slug: 'architecture/release-day-runbook' },
       { label: 'Patch-Day Runbook', slug: 'architecture/patch-day-runbook' },
       { label: 'In-Game Self-Test', slug: 'architecture/in-game-self-test' },
+      { label: 'Gameplay Tests', slug: 'architecture/gameplay-tests' },
     ],
   },
   {

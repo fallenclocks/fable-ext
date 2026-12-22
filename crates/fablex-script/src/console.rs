@@ -55,6 +55,7 @@ use fablex_scene::{Diagnostic, Severity};
 use serde_json::Value as JsonValue;
 
 use crate::action_marks::ActionMarkController;
+use crate::history::{clip_string, TextWeight};
 use crate::host::ScriptHost;
 use crate::runtime::ModVmStatus;
 
@@ -62,6 +63,10 @@ use crate::runtime::ModVmStatus;
 pub const CONSOLE_MOD_ID: &str = "fablex-console";
 /// Default ring buffer capacity in lines.
 pub const DEFAULT_LINE_CAPACITY: usize = 2000;
+/// Longest console line kept, in bytes; the rest is cut.
+pub const MAX_CONSOLE_LINE_BYTES: usize = 32 * 1024;
+/// Maximum text the console keeps over all its lines, in bytes.
+pub const MAX_CONSOLE_TEXT_BYTES: usize = 2 * 1024 * 1024;
 /// Default command history capacity.
 pub const DEFAULT_HISTORY_CAPACITY: usize = 100;
 /// Maximum accepted input length in bytes; longer input is rejected.
@@ -197,6 +202,12 @@ pub struct ConsoleLine {
     pub text: String,
 }
 
+impl TextWeight for ConsoleLine {
+    fn text_bytes(&self) -> usize {
+        self.source.len() + self.text.len()
+    }
+}
+
 impl ConsoleLine {
     fn rendered(&self) -> String {
         if self.source.is_empty() {
@@ -290,11 +301,12 @@ pub struct Console {
     native_perf: Option<NativePerfSource>,
     action_marks: Option<Arc<Mutex<ActionMarkController>>>,
     lines: VecDeque<ConsoleLine>,
+    line_bytes: usize,
     capacity: usize,
     dropped: u64,
     min_level: ConsoleLevel,
     text_filter: String,
-    log_cursor: usize,
+    log_cursor: u64,
     diag_cursor: u64,
     history: VecDeque<String>,
     history_capacity: usize,
@@ -335,6 +347,7 @@ impl Console {
             native_perf: None,
             action_marks: None,
             lines: VecDeque::new(),
+            line_bytes: 0,
             capacity: line_capacity.max(1),
             dropped: 0,
             min_level: ConsoleLevel::Trace,
@@ -414,11 +427,19 @@ impl Console {
     }
 
     fn push_one(&mut self, line: ConsoleLine) {
-        if self.lines.len() >= self.capacity {
-            self.lines.pop_front();
+        let line = ConsoleLine {
+            text: clip_string(line.text, MAX_CONSOLE_LINE_BYTES),
+            ..line
+        };
+        self.line_bytes += line.text_bytes();
+        self.lines.push_back(line);
+        while self.lines.len() > self.capacity || self.line_bytes > MAX_CONSOLE_TEXT_BYTES {
+            let Some(old) = self.lines.pop_front() else {
+                break;
+            };
+            self.line_bytes -= old.text_bytes();
             self.dropped += 1;
         }
-        self.lines.push_back(line);
         self.dirty = true;
     }
 
@@ -427,19 +448,32 @@ impl Console {
     /// Diagnostics are read by sequence number, so new ones are never skipped even if
     /// another consumer drains the host's diagnostics in between.
     pub fn sync(&mut self) {
-        let (logs, next) = self.host.logs_since(self.log_cursor);
-        for entry in &logs {
+        let logs = self.host.logs_batch(self.log_cursor);
+        self.note_missed(logs.missed, "log line(s)");
+        for entry in &logs.entries {
             let level = ConsoleLevel::parse(entry.level).unwrap_or(ConsoleLevel::Info);
             self.push_line(LineKind::Log(level), &entry.mod_id, &entry.message);
         }
-        self.log_cursor = next;
+        self.log_cursor = logs.next;
 
-        let (diags, next) = self.host.diagnostics_since(self.diag_cursor);
-        for d in &diags {
+        let diags = self.host.diagnostics_batch(self.diag_cursor);
+        self.note_missed(diags.missed, "problem report(s)");
+        for d in &diags.entries {
             let (level, text) = format_diagnostic(d);
             self.push_line(LineKind::Diagnostic(level), d.code.as_str(), &text);
         }
-        self.diag_cursor = next;
+        self.diag_cursor = diags.next;
+    }
+
+    /// Says how many host entries were gone before the console read them.
+    fn note_missed(&mut self, missed: u64, what: &str) {
+        if missed > 0 {
+            self.push_line(
+                LineKind::Log(ConsoleLevel::Warn),
+                "console",
+                &format!("{missed} earlier {what} are no longer in memory; see FableExtMods/_runtime/logs/fablex.log"),
+            );
+        }
     }
 
     fn line_visible(&self, line: &ConsoleLine) -> bool {
@@ -696,9 +730,10 @@ impl Console {
             "mark" => self.cmd_mark(rest),
             "clear" => {
                 self.lines.clear();
+                self.line_bytes = 0;
                 self.dirty = true;
                 // Skip already-recorded host output so it does not reappear.
-                self.log_cursor = self.host.logs().len();
+                self.log_cursor = self.host.logs_since(u64::MAX).1;
                 self.diag_cursor = self.host.diagnostics_since(u64::MAX).1;
                 return;
             }
@@ -1700,6 +1735,71 @@ mod tests {
         c.submit("clear");
         c.submit("1");
         assert!(!texts(&mut c).iter().any(|t| t.contains("hi")));
+    }
+
+    #[test]
+    fn a_few_huge_messages_stay_within_the_byte_limits() {
+        let host = Arc::new(ScriptHost::with_mock_bridge());
+        host.load_inline_mod(
+            "loud",
+            "m.lua",
+            "local big = string.rep('\u{e9}', 100000)\nfor i = 1, 400 do fablex.log.info(big) end\nfablex.log.info('last words')",
+            None,
+            None,
+        )
+        .unwrap();
+        let logs = host.logs_batch(0);
+        let held: usize = logs.entries.iter().map(|l| l.message.len()).sum();
+        assert!(held <= crate::MAX_CONSOLE_LOG_BYTES, "{held}");
+        assert_eq!(logs.missed + logs.entries.len() as u64, 401);
+        assert!(logs.missed > 0);
+
+        let mut c = Console::new(Arc::clone(&host));
+        c.sync();
+        assert!(c.line_bytes <= MAX_CONSOLE_TEXT_BYTES);
+        let shown = texts(&mut c);
+        assert!(shown.last().is_some_and(|t| t.contains("last words")));
+        assert!(shown.iter().any(|t| t.contains("more bytes cut")));
+
+        // Clearing does not bring the retained lines back, even after some rolled off.
+        c.submit("clear");
+        c.sync();
+        assert_eq!(c.line_count(), 0);
+        assert_eq!(c.line_bytes, 0);
+    }
+
+    #[test]
+    fn a_reader_that_fell_behind_is_told() {
+        let host = Arc::new(ScriptHost::with_mock_bridge());
+        host.load_inline_mod(
+            "busy",
+            "m.lua",
+            "for i = 1, 5000 do fablex.log.info('n' .. i) end",
+            None,
+            None,
+        )
+        .unwrap();
+        let mut c = Console::with_capacity(host, 10_000, 10);
+        c.sync();
+        assert!(texts(&mut c)[0].contains("904 earlier log line(s)"));
+    }
+
+    #[test]
+    fn a_huge_script_error_keeps_a_readable_diagnostic() {
+        let host = ScriptHost::with_mock_bridge();
+        let _ = host.load_inline_mod(
+            "bad-mod",
+            "m.lua",
+            "error(string.rep('\u{e9}', 500000))",
+            None,
+            None,
+        );
+        let diags = host.diagnostics();
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code.as_str(), "FX-E401");
+        assert_eq!(diags[0].mods, ["bad-mod"]);
+        assert!(diags[0].why.len() <= crate::MAX_DIAGNOSTIC_FIELD_BYTES);
+        assert!(!diags[0].how_to_fix.is_empty());
     }
 
     #[test]

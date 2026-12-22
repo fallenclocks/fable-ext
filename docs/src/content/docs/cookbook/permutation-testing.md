@@ -29,6 +29,8 @@ You can also run the headless mock game across multiple valid load orders and as
 fablex run ./test-mods --frames 120 --permute 20 --seed 42
 ```
 
+Add `--expect "some text"` to also require a log line in every one of those orders. The run fails and names the order in which the line is missing. With `--record-repro`, the archive holds the first order.
+
 ## Add permutation testing to GitHub Actions
 
 FableExt ships a composite GitHub Action at `.github/actions/fablex-permute`. It runs `fablex check --permute` (and, with `run-mock: "true"`, `fablex run --permute`) but does not install FableExt, so put `fablex` on the runner's `PATH` first, or pass its path in `fablex-bin`:

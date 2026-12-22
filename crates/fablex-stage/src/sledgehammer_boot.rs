@@ -234,8 +234,7 @@ fn boot_options(mods_dir: &Path) -> BootOptions {
 /// FableExt's kill switches and gate policy, from `_config/fablex.toml` under `mods_dir`.
 #[must_use]
 pub fn gate_profile(mods_dir: &Path) -> GateProfile {
-    let text =
-        std::fs::read_to_string(mods_dir.join("_config").join("fablex.toml")).unwrap_or_default();
+    let text = fablex_scene::safety_config::read_config_text(mods_dir);
     let config = SafetyConfig::from_toml_str(&text);
     let recon_enabled = toml::from_str::<toml::Value>(&text)
         .ok()

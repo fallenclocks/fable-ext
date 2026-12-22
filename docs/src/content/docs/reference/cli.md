@@ -32,16 +32,24 @@ Quick-check mods in a headless mock game. It runs on any OS and needs no game fi
 fablex run [<mod_or_mods_dir>...] [--watch] [--frames <n>] [--world-ready-frame <n>]
            [--expect <text>]... [--config-dir <dir>] [--id-table <path>]
            [--seed <u64>] [--repro <file>] [--record-repro <file>] [--permute <n>]
-           [--canary-out <file> [--exe-sha256 <hex>]] [--verbose] [--json]
+           [--canary-out <file> [--exe-sha256 <hex>]] [--no-gameplay] [--verbose] [--json]
 ```
 
 - Each input is a mod folder (with `manifest.json`) or a mods folder holding several; the default is the current folder. Several mods run together, so cross-mod events work.
 - The mock engine has every RPG domain and the gameplay functions (`fablex.player`, `fablex.inventory`, `fablex.stats`) enabled, backed by in-memory state. Native plugins see no RPG domains yet, as in the game.
+- `--no-gameplay` leaves all of that out, like a game build FableExt has not mapped yet: `is_available()` returns `false` and gameplay calls fail. Use it to check what your mod does then. It does not go with `--repro`, `--record-repro` or `--canary-out`.
 - The mock clock starts at 08:00 on day 1 and runs one in-game minute per real second. Thirty frames after `on_world_ready` the mock player sleeps 8 hours, so `fablex.world.on_time_skipped` handlers run in every session. Lua windows (`fablex.ui.create_window`) are registered and listed with their hotkeys, but not drawn.
 - A session runs `on_init`, `on_world_pre_init`, then `--frames` frames (default 120 at 60 FPS) with `on_world_ready` on frame `--world-ready-frame` (default 1), then `on_shutdown`. Every `fablex.log` line and native log line is printed with its frame number.
-- `--watch` keeps running at about 60 FPS and hot-reloads a mod when you save a `.lua` file under `scripts/`, its `config.defaults.toml`, or its file in `_config/`. A file with a syntax error is reported with its line and the previous version keeps running.
-- `--expect` fails the run (exit `1`) unless some log line contains the text; repeat it for several lines. A plugin that fails to load or a script that stops on an error also fails the run, which makes `fablex run` a one-line CI test for a mod.
-- `--json` prints one JSON report on stdout when the session ends (`passed`, `errors`, `missing_expectations`, `loaded`, `plugins`, `frames` and every log line) and sends the progress lines to stderr. It does not go with `--watch`.
+- `--watch` keeps running at about 60 FPS and hot-reloads a mod when you save a `.lua` file under `scripts/`, its `config.defaults.toml`, or its file in `_config/`. If an entry script has a syntax error, its line is reported and the previous version keeps running. If the new version loads but then stops on an error, none of the mod's scripts run until you save a fix. The `reload` line says which of the two happened. A watch session runs until you stop it, so it only prints: nothing is kept, and it does not go with `--expect`, `--json`, `--repro`, `--record-repro`, `--permute` or `--canary-out`. To check for a line, run the mod once more without `--watch`:
+
+  ```bash
+  fablex run . --watch                    # while you edit
+  fablex run . --expect "God mode on"     # when you want a verdict
+  ```
+
+- `--expect` fails the run (exit `1`) unless some log line contains the text; repeat it for several lines. A plugin that fails to load or a script that stops on an error also fails the run, which makes `fablex run` a one-line CI test for a mod. With `--permute`, the line must appear in every load order.
+- The mock game reads new log lines once per frame and keeps up to 4,096 lines or 4 MiB in between. If a mod logs more than that at once, the oldest lines are lost and the output says how many. A watch session goes on; any other run fails, because it can no longer vouch for what was logged. It then writes no `--record-repro` archive, and a `--canary-out` report says `"passed": false`.
+- `--json` prints one JSON report on stdout when the session ends (`passed`, `errors`, `missing_expectations`, `lost_log_lines`, `loaded`, `plugins`, `frames` and every log line) and sends the progress lines to stderr. It does not go with `--watch`.
 - `fablex run` starts `fablex-mock`, which ships next to `fablex` in the SDK download. From a source checkout, build it with `cargo build -p fablex-stage --features mockgame --bin fablex-mock` (or set `FABLEX_MOCK` to its path).
 
 ## `fablex dev`
@@ -240,6 +248,18 @@ fablex recon <install folder> --assets [--json] [--modelbin-samples 50] [--repor
 
 Read-only survey of a game install for release day: file types with their four-byte magics, `.zip` and `.minizip` archives with entry counts, compression methods (0 store, 8 deflate, 21 Forza LZX, 22 encrypted) and encrypted entries, a parsed sample of `.modelbin` meshes, `.slt` databases, middleware DLLs (DirectStorage, Streamline, upscalers, Steam) and anything that looks like anti-cheat. Archives are read through their central directory only. The report holds paths relative to the install folder and counts, never file contents or absolute paths, so the Markdown summary can go into an issue.
 
+## `fablex bench`
+
+Compare a report of the [gameplay tests](/architecture/gameplay-tests/) with the last good run in the same game.
+
+```bash
+fablex bench compare <bench-report.json> --history <dir> [--json]
+```
+
+- Lists checks that passed in the last good run and no longer do, checks that pass now and did not before, and checks that were not run this time.
+- `--history` holds one last good run per game. Runs in the real game and in stand-in programs are kept apart. The new run replaces the old one only if nothing failed, was unstable, stopped working or was left unchecked.
+- Exits with `2` when something stopped working, `1` when the report cannot be read, and `0` otherwise. The report's own failures are listed but don't change the exit code.
+
 ## `fablex observations`
 
 Developer tool for Sledgehammer's offline discovery. It never launches or changes the game.
@@ -334,6 +354,7 @@ fablex doctor [--game-dir <path>] [--mods-dir <path>] [--exe <name>] [--mod-mana
   "mods_dir": "C:/Games/Fable/FableExtMods",
   "game_exe": "C:/Games/Fable/Fable.exe",
   "game_version": "1.0.0.0",
+  "install": { "exe": "verified", "platform": "steam", "build": "listed" },
   "summary": { "fail": 1, "warn": 0, "info": 1, "ok": 11 },
   "checks": [
     {
@@ -347,6 +368,12 @@ fablex doctor [--game-dir <path>] [--mods-dir <path>] [--exe <name>] [--mod-mana
   ]
 }
 ```
+
+`install` says what the doctor knows about the game itself, apart from the counts:
+
+- `exe`: `verified` (the ID table lists this exact file), `likely` (picked by name, or named with `--exe` or `boot.allowed_exes`), `unconfirmed` (a guess; `other_candidates` lists the rest), `not_a_program` or `missing`
+- `platform`: `steam`, `store` or `unknown`
+- `build`: `listed`, `unlisted` or `not_checked`
 
 `status` is `ok`, `info`, `warn` or `fail`. `details`, `fix` and `codes` are left out when empty. Check `id`s are stable: `game_dir`, `store_build`, `proxy`, `core_files`, `release_hashes`, `config`, `id_table`, `anti_cheat`, `other_wrappers`, `mod_layout`, `mod_manager`, `mods`, `logs`, `crash_reports`, `proton`.
 

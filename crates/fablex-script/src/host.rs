@@ -25,6 +25,7 @@ use crate::frame::{
     Fault, FrameEvent, FrameReport, FrameSettings, ModFrameStats, SupervisorAction,
     SupervisorPolicy, SupervisorState, BUDGET_REPORT_INTERVAL_FRAMES,
 };
+use crate::history::HistoryBatch;
 use crate::interop::InteropRegistry;
 use crate::runtime::{HostShared, ModOwnedHandles, ModVmHandle, ModVmStatus, ScriptLogEntry};
 use crate::sandbox::{
@@ -1096,7 +1097,7 @@ impl ScriptHost {
                 .diagnostics
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .len();
+                .next_seq();
             let weak_vm = Arc::downgrade(&vm);
             self.shared.invoke_mod_callback(&weak_vm, |v| {
                 let func_val: Value = v.lua.globals().get(func_name)?;
@@ -1113,9 +1114,7 @@ impl ScriptHost {
                 .diagnostics
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if all_diags.len() > diag_before {
-                emitted.extend_from_slice(&all_diags[diag_before..]);
-            }
+            emitted.extend(all_diags.since(diag_before).entries);
         }
         emitted
     }
@@ -1809,7 +1808,7 @@ impl ScriptHost {
             .diagnostics
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .len();
+            .next_seq();
         let weak_vm = Arc::downgrade(&vm);
         self.shared.invoke_mod_callback(&weak_vm, |v| {
             if let Value::Function(func) = v.lua.globals().get::<Value>(func_name)? {
@@ -1822,8 +1821,8 @@ impl ScriptHost {
             .diagnostics
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        match diags.get(diag_before..).and_then(|d| d.first()) {
-            Some(d) if !vm.alive.load(Ordering::Acquire) => Err(d.clone()),
+        match diags.since(diag_before).entries.into_iter().next() {
+            Some(d) if !vm.alive.load(Ordering::Acquire) => Err(d),
             _ => Ok(()),
         }
     }
@@ -2254,27 +2253,24 @@ impl ScriptHost {
             .collect()
     }
 
-    /// Returns all structured diagnostics recorded by this [`ScriptHost`].
+    /// Returns the diagnostics this [`ScriptHost`] still holds, oldest first (at most
+    /// [`crate::MAX_RETAINED_DIAGNOSTICS`] and [`crate::MAX_DIAGNOSTIC_BYTES`]).
     #[must_use]
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
         self.shared
             .diagnostics
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .all()
     }
 
-    /// Drains and returns all structured diagnostics recorded so far.
+    /// Drains and returns the diagnostics still held.
     pub fn take_diagnostics(&self) -> Vec<Diagnostic> {
-        let mut g = self
-            .shared
+        self.shared
             .diagnostics
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        self.shared
-            .diagnostics_drained
-            .fetch_add(g.len() as u64, Ordering::AcqRel);
-        std::mem::take(&mut *g)
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     /// Returns diagnostics recorded at or after sequence number `seq`, plus the
@@ -2282,30 +2278,44 @@ impl ScriptHost {
     ///
     /// Sequence numbers count every diagnostic ever recorded and never go backwards,
     /// even when another consumer drains them with [`Self::take_diagnostics`], so a
-    /// reader never skips new entries. Entries drained before they were read are gone.
+    /// reader never skips new entries. [`Self::diagnostics_batch`] also counts entries that
+    /// were gone before they were read.
     #[must_use]
     pub fn diagnostics_since(&self, seq: u64) -> (Vec<Diagnostic>, u64) {
-        let g = self
-            .shared
+        let batch = self.diagnostics_batch(seq);
+        (batch.entries, batch.next)
+    }
+
+    /// [`Self::diagnostics_since`], with the number of diagnostics the reader missed.
+    #[must_use]
+    pub fn diagnostics_batch(&self, seq: u64) -> HistoryBatch<Diagnostic> {
+        self.shared
             .diagnostics
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let drained = self.shared.diagnostics_drained.load(Ordering::Acquire);
-        let start = usize::try_from(seq.saturating_sub(drained))
-            .unwrap_or(usize::MAX)
-            .min(g.len());
-        (g[start..].to_vec(), drained + g.len() as u64)
+            .unwrap_or_else(|e| e.into_inner())
+            .since(seq)
     }
 
-    /// `fablex.log.*` entries from monotonic sequence `cursor` on, and the cursor for the
-    /// next call. Oldest entries roll off once [`crate::MAX_CONSOLE_LOG_LINES`] is reached.
+    /// `fablex.log.*` entries from sequence number `seq` on, and the number for the next call.
+    /// Oldest entries roll off once [`crate::MAX_CONSOLE_LOG_LINES`] or
+    /// [`crate::MAX_CONSOLE_LOG_BYTES`] is reached; [`Self::logs_batch`] counts them.
     #[must_use]
-    pub fn logs_since(&self, cursor: usize) -> (Vec<ScriptLogEntry>, usize) {
-        let g = self.shared.logs.lock().unwrap_or_else(|e| e.into_inner());
-        g.since(cursor)
+    pub fn logs_since(&self, seq: u64) -> (Vec<ScriptLogEntry>, u64) {
+        let batch = self.logs_batch(seq);
+        (batch.entries, batch.next)
     }
 
-    /// Retained `fablex.log.*` entries (bounded at [`crate::MAX_CONSOLE_LOG_LINES`]), oldest first.
+    /// [`Self::logs_since`], with the number of lines the reader missed.
+    #[must_use]
+    pub fn logs_batch(&self, seq: u64) -> HistoryBatch<ScriptLogEntry> {
+        self.shared
+            .logs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .since(seq)
+    }
+
+    /// Retained `fablex.log.*` entries, oldest first.
     #[must_use]
     pub fn logs(&self) -> Vec<ScriptLogEntry> {
         self.shared

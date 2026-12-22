@@ -46,6 +46,8 @@ Edit `scripts/selftest/games/fable.psd1` (in the extracted bundle for today's ru
 | `Args` | Arguments that skip a launcher, intro videos or a splash screen | Step 1; community launch options once they exist. Leave `@()` if none. |
 | `SaveArg` | A launch argument that loads a save, with `{0}` for the name | Leave `''` if there is none; `-Save` is then refused. |
 | `SaveHint` | Where saves live | Step 1. |
+| `SaveDir` | The same folder as a full path (`{Documents}`, `{LocalAppData}` and `%VARS%` expand) | Step 1. The [gameplay tests](/architecture/gameplay-tests/) copy it before a check may change a save. |
+| `BenchFile` | A small loose file the game opens after its first frame, relative to the install folder | The recon log's `CreateFileW open` lines. Leave `''` if the game has no loose files. |
 | `OtherModFiles`, `OtherModFilesNextToExe` | Files other Fable mod tools drop into the game | Add them as the first mods appear. The generic proxy DLLs and ReShade are already listed. |
 | `StorePackagePattern`, `StoreExeRel` | The Game Pass package and its EXE | `Get-AppxPackage \| Where-Object Name -like '*Fable*'` on a PC with the Game Pass copy. Only needed for the `gamepass` scenario. |
 | `CrashMayHang` | `$true` if the game's crash reporter freezes the process after a crash | The `crash` scenario in step 5 shows it: `crash.game_died` reports `outcome: hang`. |
@@ -65,6 +67,7 @@ The Steam app ID (`2769570`) is already confirmed from the store page.
 - [ ] Run `fablex addrlib validate <candidate table> --exe "<game exe>"` before using the table: it refuses a function ID that lands inside a function.
 - [ ] Set `FABLE_EXE_NAME` on the runner to the `ExeRel` from step 3, and restart the runner so it picks it up.
 - [ ] Run the **Address library regeneration** workflow (Actions > Address library regeneration > Run workflow on `main`). The `regen` job runs on the PC, reads the Steam build ID from `appmanifest_2769570.acf` and the EXE in place, and opens a pull request that changes only `data/addrlib/fablex-ids.json`.
+- [ ] Run the [gameplay tests](/architecture/gameplay-tests/) with the table (`Run-GameplayTests-Fable.cmd -ThrowawaySave -IdTable <table>`). They write the live canary.
 - [ ] Add [reviewed evidence and a live canary for each supported build](/reference/address-library/#review-every-supported-build) to the pull request.
 - [ ] Review that pull request. IDs reported as **broken** need a new signature before anything that uses them works; until then, mods that need them are disabled with `FX-E304`, which is the designed behavior.
 - [ ] After every game update: run the workflow again (or enable its schedule once the runner is stable).

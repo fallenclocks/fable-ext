@@ -61,6 +61,9 @@ pub enum Commands {
     /// Validate, scan and regenerate the address library ID table (`fablex-ids.json`).
     #[cfg(feature = "full-dev")]
     Addrlib(AddrlibArgs),
+    /// Compare gameplay test reports (`bench-report.json`) with the last good run.
+    #[cfg(feature = "full-dev")]
+    Bench(BenchArgs),
     /// Analyze Day-1 Recon Mode reports (`recon_report.json` / `recon.log`) or offline PE32+ binaries.
     #[cfg(feature = "full-dev")]
     Recon(ReconArgs),
@@ -667,6 +670,31 @@ pub struct SyncPreviewArgs {
     pub field_specs_sha256: Option<String>,
 }
 
+/// Arguments for `fablex bench`.
+#[derive(Debug, Clone, Args)]
+pub struct BenchArgs {
+    /// Bench subcommand.
+    #[command(subcommand)]
+    pub command: BenchCommand,
+}
+
+/// `fablex bench` subcommands.
+#[derive(Debug, Clone, Subcommand)]
+pub enum BenchCommand {
+    /// Show what stopped working since the last good run on the same game. Exits with 2 when
+    /// something did.
+    Compare {
+        /// `bench-report.json` of the new run.
+        report: PathBuf,
+        /// Folder that keeps the last good run of each game.
+        #[arg(long, value_name = "DIR")]
+        history: PathBuf,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 /// Arguments for `fablex observations`.
 #[derive(Debug, Clone, Args)]
 pub struct ObservationsArgs {
@@ -887,8 +915,8 @@ pub struct RunArgs {
     /// Keep running and hot-reload Lua and config files when you save them.
     #[arg(long)]
     pub watch: bool,
-    /// Fail unless some log line contains this text (repeatable).
-    #[arg(long, value_name = "TEXT")]
+    /// Fail unless some log line contains this text (repeatable). Not with --watch.
+    #[arg(long, value_name = "TEXT", conflicts_with = "watch")]
     pub expect: Vec<String>,
     /// Folder with players' `<mod_id>.toml` overrides (default: `_config` next to the mods).
     #[arg(long, value_name = "DIR")]
@@ -926,6 +954,9 @@ pub struct RunArgs {
     /// Enforce real frame budgets/throttling and fail if any mod overruns or exceeds slow-mod budget.
     #[arg(long)]
     pub enforce_budget: bool,
+    /// Run without gameplay functions, like a game build FableExt has not mapped yet.
+    #[arg(long, conflicts_with_all = ["repro", "record_repro", "canary_out"])]
+    pub no_gameplay: bool,
 }
 
 /// Arguments for `fablex test`.
