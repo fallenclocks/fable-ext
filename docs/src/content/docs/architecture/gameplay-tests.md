@@ -50,7 +50,7 @@ The run folder gets two reports. They hold check names, results, counts and Fabl
 | `bench_clock` | The clock only moves forward. |
 | `bench_saves` | After a load, mod data is the data of that save. FableExt cannot make the game save or load yet, so save and load a few times when this check starts. It is `SKIP` if nobody does. |
 
-Resizing, alt-tab, HDR, upscaling and frame generation with a window open are part of the [overlay check](/architecture/in-game-self-test/).
+Changing the resolution, minimising, HDR, upscaling and frame generation with a window open are part of the [overlay check](/architecture/in-game-self-test/).
 
 ## Add a check
 
