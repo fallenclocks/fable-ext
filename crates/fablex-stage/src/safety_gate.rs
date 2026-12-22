@@ -17,6 +17,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use fablex_scene::safety_config::{read_config_text, SafetySwitches};
 use serde::{Deserialize, Serialize};
 
 /// Error code: kill switch engaged.
@@ -101,18 +102,15 @@ pub struct SafetyConfig {
 }
 
 impl SafetyConfig {
-    /// Reads `[safety]` from a `fablex.toml` string. A missing section or a parse error
-    /// yields the defaults; a parse error never disables the gate's other checks.
+    /// Reads `[safety]` from a `fablex.toml` string, each switch on its own: an explicit
+    /// `kill_switch = true` holds even when another setting or line in the file is broken.
     #[must_use]
     pub fn from_toml_str(text: &str) -> Self {
-        #[derive(Deserialize, Default)]
-        struct File {
-            #[serde(default)]
-            safety: SafetyConfig,
+        let switches = SafetySwitches::from_toml_str(text);
+        Self {
+            kill_switch: switches.kill_switch,
+            allow_store_build: switches.allow_store_build,
         }
-        toml::from_str::<File>(text)
-            .map(|f| f.safety)
-            .unwrap_or_default()
     }
 }
 
@@ -407,8 +405,7 @@ fn files_present(dir: &Path, names: &[&str]) -> Vec<String> {
 /// bridge (use [`OnlineState::Unknown`] at Stage 0).
 #[must_use]
 pub fn probe(exe_path: &Path, mods_dir: &Path, online: OnlineState) -> SafetyInputs {
-    let fablex_toml =
-        std::fs::read_to_string(mods_dir.join("_config").join("fablex.toml")).unwrap_or_default();
+    let fablex_toml = read_config_text(mods_dir);
     let config = SafetyConfig::from_toml_str(&fablex_toml);
     let recon_enabled = toml::from_str::<toml::Value>(&fablex_toml)
         .ok()

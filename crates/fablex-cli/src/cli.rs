@@ -915,8 +915,8 @@ pub struct RunArgs {
     /// Keep running and hot-reload Lua and config files when you save them.
     #[arg(long)]
     pub watch: bool,
-    /// Fail unless some log line contains this text (repeatable).
-    #[arg(long, value_name = "TEXT")]
+    /// Fail unless some log line contains this text (repeatable). Not with --watch.
+    #[arg(long, value_name = "TEXT", conflicts_with = "watch")]
     pub expect: Vec<String>,
     /// Folder with players' `<mod_id>.toml` overrides (default: `_config` next to the mods).
     #[arg(long, value_name = "DIR")]
@@ -954,6 +954,9 @@ pub struct RunArgs {
     /// Enforce real frame budgets/throttling and fail if any mod overruns or exceeds slow-mod budget.
     #[arg(long)]
     pub enforce_budget: bool,
+    /// Run without gameplay functions, like a game build FableExt has not mapped yet.
+    #[arg(long, conflicts_with_all = ["repro", "record_repro", "canary_out"])]
+    pub no_gameplay: bool,
 }
 
 /// Arguments for `fablex test`.

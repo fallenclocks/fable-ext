@@ -11,14 +11,19 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use fablex_scene::safety_config::{read_config_text, SafetySwitches};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub mod bundle;
+mod evidence;
 pub mod safe_mode;
 
 use crate::cli::{DoctorArgs, ModManager};
 use crate::codes;
+
+use evidence::{build_support, detect_platform, find_game_exe, GameExe};
+pub use evidence::{BuildSupport, ExeEvidence, InstallEvidence, Platform};
 
 /// Version of the `--json` envelope.
 pub const DOCTOR_SCHEMA_VERSION: u32 = 1;
@@ -171,6 +176,9 @@ pub struct DoctorReport {
     pub game_exe: Option<String>,
     /// File version of the game executable, when it has one.
     pub game_version: Option<String>,
+    /// What was found out about the game itself, whatever the checks say.
+    #[serde(default)]
+    pub install: InstallEvidence,
     /// Counts per status.
     pub summary: DoctorSummary,
     /// Parsed proxy boot breadcrumb (`_runtime/logs/proxy_boot.txt`), when present (`#276`).
@@ -298,7 +306,16 @@ fn run_checks(opts: &DoctorOptions, allow_writes: bool) -> DoctorReport {
                 .fix("Run it again and say where the game is: fablex doctor --game-dir \"<the folder that has the game's .exe>\"")
                 .fix("Or double-click Run-FableExt-Doctor.cmd inside FableExtMods."),
         );
-        return finish(None, None, None, None, None, None, checks);
+        return finish(
+            None,
+            None,
+            None,
+            None,
+            InstallEvidence::default(),
+            None,
+            None,
+            checks,
+        );
     };
     let mods_dir = opts
         .mods_dir
@@ -313,10 +330,26 @@ fn run_checks(opts: &DoctorOptions, allow_writes: bool) -> DoctorReport {
         false
     };
     let config = RuntimeConfig::load(&mods_dir);
-    let exe = find_game_exe(&game_dir, opts.exe.as_deref(), &config);
+    let mut found = find_game_exe(&game_dir, opts.exe.as_deref(), &config);
+    let exe = found.path.clone();
+    let identity = exe
+        .as_ref()
+        .filter(|_| {
+            matches!(
+                found.evidence,
+                ExeEvidence::Likely | ExeEvidence::Unconfirmed
+            )
+        })
+        .map(|e| probe_exe(e, &mods_dir, opts.no_hash));
+    let build = build_support(&mods_dir, identity.as_ref());
+    if build == BuildSupport::Listed {
+        found.evidence = ExeEvidence::Verified;
+        found.others.clear();
+    }
+    let (platform, platform_evidence) = detect_platform(&game_dir, exe.as_ref());
 
-    checks.push(check_game_folder(&game_dir, &mods_dir, exe.as_ref()));
-    checks.push(check_store_build(&game_dir, exe.as_ref()));
+    checks.push(check_game_folder(&game_dir, &mods_dir, &found));
+    checks.push(check_store_build(platform, &platform_evidence));
     let proxy = check_proxy(&game_dir, exe.as_ref());
     let proxy_ok = proxy.status != Status::Fail;
     checks.push(proxy);
@@ -330,8 +363,12 @@ fn run_checks(opts: &DoctorOptions, allow_writes: bool) -> DoctorReport {
         exe.as_ref(),
         created_config,
     ));
-    let identity = exe.as_ref().map(|e| probe_exe(e, &mods_dir, opts.no_hash));
-    checks.push(check_id_table(&mods_dir, identity.as_ref(), opts.no_hash));
+    checks.push(check_id_table(
+        &mods_dir,
+        identity.as_ref(),
+        opts.no_hash,
+        found.evidence,
+    ));
     if let Some(c) = check_anti_cheat(&game_dir) {
         checks.push(c);
     }
@@ -377,17 +414,25 @@ fn run_checks(opts: &DoctorOptions, allow_writes: bool) -> DoctorReport {
         Some(mods_dir.display().to_string()),
         game_exe,
         version,
+        InstallEvidence {
+            exe: found.evidence,
+            platform,
+            build,
+            other_candidates: found.others,
+        },
         proxy_boot_val,
         last_boot_val,
         checks,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish(
     game_dir: Option<String>,
     mods_dir: Option<String>,
     game_exe: Option<String>,
     game_version: Option<String>,
+    install: InstallEvidence,
     proxy_boot: Option<serde_json::Value>,
     last_boot: Option<serde_json::Value>,
     checks: Vec<DoctorCheck>,
@@ -408,6 +453,7 @@ fn finish(
         mods_dir,
         game_exe,
         game_version,
+        install,
         summary,
         proxy_boot,
         last_boot,
@@ -427,9 +473,20 @@ pub fn format_report_text(report: &DoctorReport) -> String {
         let name = Path::new(exe)
             .file_name()
             .map_or_else(|| exe.clone(), |n| n.to_string_lossy().into_owned());
-        match &report.game_version {
-            Some(v) => out.push_str(&format!("Game:        {name} (version {v})\n")),
-            None => out.push_str(&format!("Game:        {name}\n")),
+        let mut notes = Vec::new();
+        if let Some(v) = &report.game_version {
+            notes.push(format!("version {v}"));
+        }
+        match report.install.exe {
+            ExeEvidence::Unconfirmed => notes.push("not confirmed to be the game".to_owned()),
+            ExeEvidence::NotAProgram => notes.push("not a working program".to_owned()),
+            ExeEvidence::Missing => notes.push("not found".to_owned()),
+            ExeEvidence::Likely | ExeEvidence::Verified => {}
+        }
+        if notes.is_empty() {
+            out.push_str(&format!("Game:        {name}\n"));
+        } else {
+            out.push_str(&format!("Game:        {name} ({})\n", notes.join(", ")));
         }
     }
     out.push('\n');
@@ -543,32 +600,6 @@ fn exe_candidates(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn find_game_exe(
-    game_dir: &Path,
-    explicit: Option<&str>,
-    config: &RuntimeConfig,
-) -> Option<PathBuf> {
-    if let Some(name) = explicit {
-        return Some(game_dir.join(name));
-    }
-    if let Some(allowed) = &config.allowed_exes {
-        if let Some(p) = allowed.iter().find_map(|n| find_file_ci(game_dir, n)) {
-            return Some(p);
-        }
-    }
-    let mut candidates = exe_candidates(game_dir);
-    if let Some(i) = candidates
-        .iter()
-        .position(|p| file_name_lower(p).contains("fable"))
-    {
-        return Some(candidates.swap_remove(i));
-    }
-    // Otherwise the largest executable is almost always the game.
-    candidates
-        .into_iter()
-        .max_by_key(|p| fs::metadata(p).map(|m| m.len()).unwrap_or(0))
-}
-
 fn exe_label(exe: Option<&PathBuf>) -> String {
     exe.and_then(|e| e.file_name()).map_or_else(
         || "the game's .exe".to_owned(),
@@ -576,25 +607,53 @@ fn exe_label(exe: Option<&PathBuf>) -> String {
     )
 }
 
-fn check_game_folder(game_dir: &Path, mods_dir: &Path, exe: Option<&PathBuf>) -> DoctorCheck {
+fn check_game_folder(game_dir: &Path, mods_dir: &Path, found: &GameExe) -> DoctorCheck {
     if !game_dir.is_dir() {
         return DoctorCheck::new("game_dir", Status::Fail, "The game folder does not exist")
             .detail(format!("Checked: {}", game_dir.display()))
             .fix("Pass the folder that has the game's .exe: fablex doctor --game-dir \"<path>\"");
     }
-    let mut check = match exe {
-        Some(e) if e.is_file() => DoctorCheck::new(
+    let name = exe_label(found.path.as_ref());
+    let mut check = match (&found.path, found.evidence) {
+        (Some(_), ExeEvidence::Verified) => {
+            DoctorCheck::new("game_dir", Status::Ok, format!("Found the game: {name}"))
+                .detail("FableExt's game-code table lists this exact file.")
+        }
+        (Some(_), ExeEvidence::Likely) => DoctorCheck::new(
             "game_dir",
             Status::Ok,
-            format!("Found the game: {}", exe_label(Some(e))),
-        ),
-        Some(e) => DoctorCheck::new(
+            format!("{name} looks like the game"),
+        )
+        .detail("Picked by its name. FableExt's game-code table does not confirm this exact file."),
+        (Some(_), ExeEvidence::Unconfirmed) => {
+            let mut c = DoctorCheck::new(
+                "game_dir",
+                Status::Warn,
+                format!("Could not tell which program here is the game; guessed {name}"),
+            )
+            .detail(format!("Checked: {}", game_dir.display()));
+            if !found.others.is_empty() {
+                c = c.detail(format!("Also here: {}", found.others.join(", ")));
+            }
+            c.fix("If that is the wrong program, name the right one: fablex doctor --exe \"<the game's .exe>\"")
+                .fix("If the game is not in this folder, FableExt was put in the wrong place. In Steam, right-click Fable > Manage > Browse local files to find the right one.")
+        }
+        (Some(_), ExeEvidence::NotAProgram) => DoctorCheck::new(
             "game_dir",
             Status::Fail,
-            format!("{} is not in the game folder", exe_label(Some(e))),
+            format!("{name} is not a working Windows program"),
+        )
+        .detail(format!("Checked: {}", game_dir.display()))
+        .detail("The file is empty, damaged, or something else with an .exe name.")
+        .fix("If this is the game's folder, let Steam repair it: right-click Fable > Properties > Installed Files > Verify integrity of game files.")
+        .fix("Otherwise point the doctor at the game: fablex doctor --game-dir \"<path>\""),
+        (Some(_), ExeEvidence::Missing) => DoctorCheck::new(
+            "game_dir",
+            Status::Fail,
+            format!("{name} is not in the game folder"),
         )
         .detail(format!("Checked: {}", game_dir.display())),
-        None => {
+        (None, _) => {
             let mut c = DoctorCheck::new(
                 "game_dir",
                 Status::Fail,
@@ -645,36 +704,30 @@ fn find_exe_below(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn check_store_build(game_dir: &Path, exe: Option<&PathBuf>) -> DoctorCheck {
-    let path_text = game_dir
-        .to_string_lossy()
-        .to_ascii_lowercase()
-        .replace('\\', "/");
-    let store_path = path_text.contains("/windowsapps/") || path_text.contains("/xboxgames/");
-    let gdk_config = exe
-        .and_then(|e| e.parent())
-        .unwrap_or(game_dir)
-        .join("MicrosoftGame.Config")
-        .is_file();
-    if store_path || gdk_config {
-        return DoctorCheck::new(
+fn check_store_build(platform: Platform, evidence: &str) -> DoctorCheck {
+    match platform {
+        Platform::Store => DoctorCheck::new(
             "store_build",
             Status::Fail,
             "This is the Microsoft Store / Game Pass version, which FableExt does not support",
         )
-        .detail(if gdk_config {
-            "MicrosoftGame.Config sits next to the game's .exe."
-        } else {
-            "The game is installed under WindowsApps or XboxGames."
-        })
+        .detail(evidence)
         .fix("Use the Steam version of the game.")
-        .code("FX-E502");
+        .code("FX-E502"),
+        Platform::Steam => DoctorCheck::new(
+            "store_build",
+            Status::Ok,
+            "Steam (not Store / Game Pass) install",
+        )
+        .detail(evidence),
+        Platform::Unknown => DoctorCheck::new(
+            "store_build",
+            Status::Info,
+            "Could not tell where this copy of the game came from",
+        )
+        .detail(evidence)
+        .detail("FableExt supports the Steam version only. Nothing to do if this is it."),
     }
-    DoctorCheck::new(
-        "store_build",
-        Status::Ok,
-        "Steam (not Store / Game Pass) install",
-    )
 }
 
 // ---------------------------------------------------------------------------------------
@@ -951,7 +1004,7 @@ struct RuntimeConfig {
     exists: bool,
     parse_error: Option<String>,
     allowed_exes: Option<Vec<String>>,
-    kill_switch: bool,
+    safety: SafetySwitches,
     selftest: bool,
     /// `[lifecycle] save_dir`, `%VAR%` expanded.
     save_dir: Option<PathBuf>,
@@ -959,11 +1012,14 @@ struct RuntimeConfig {
 
 impl RuntimeConfig {
     fn load(mods_dir: &Path) -> Self {
-        let Ok(raw) = fs::read_to_string(mods_dir.join("_config").join("fablex.toml")) else {
+        if !mods_dir.join("_config").join("fablex.toml").is_file() {
             return Self::default();
-        };
+        }
+        // The kill switch is read the way the runtime reads it, so both always agree.
+        let raw = read_config_text(mods_dir);
         let mut cfg = Self {
             exists: true,
+            safety: SafetySwitches::from_toml_str(&raw),
             ..Self::default()
         };
         match toml::from_str::<toml::Value>(&raw) {
@@ -978,11 +1034,6 @@ impl RuntimeConfig {
                             .filter_map(|x| x.as_str().map(str::to_owned))
                             .collect()
                     });
-                cfg.kill_switch = v
-                    .get("safety")
-                    .and_then(|s| s.get("kill_switch"))
-                    .and_then(toml::Value::as_bool)
-                    .unwrap_or(false);
                 cfg.selftest = v
                     .get("selftest")
                     .and_then(|s| s.get("enabled"))
@@ -1022,26 +1073,32 @@ fn check_config(
     }
     if let Some(err) = &cfg.parse_error {
         c.status = Status::Warn;
-        c.title = "_config/fablex.toml has a typo, so FableExt ignores all of it".to_owned();
+        c.title = "_config/fablex.toml has a typo, so FableExt ignores its settings".to_owned();
         c = c
             .detail(err.clone())
             .fix("Fix the line above, or delete the file to go back to the defaults.");
     }
+    if cfg.safety.kill_switch_invalid {
+        c.status = Status::Warn;
+        c = c
+            .detail("kill_switch under [safety] is not true or false, so it does not switch FableExt off.")
+            .fix("Write kill_switch = true (off) or kill_switch = false (on), without quotes.");
+    }
     let disable_file = mods_dir.join("_config").join("DISABLE_FABLEX");
-    if cfg.kill_switch || disable_file.exists() {
+    if cfg.safety.kill_switch || disable_file.exists() {
         c.status = Status::Fail;
         c.title = "FableExt is switched off by its kill switch".to_owned();
         if disable_file.exists() {
             c = c.fix("Delete FableExtMods\\_config\\DISABLE_FABLEX.");
         }
-        if cfg.kill_switch {
+        if cfg.safety.kill_switch {
             c = c.fix(
                 "Set kill_switch = false under [safety] in FableExtMods\\_config\\fablex.toml.",
             );
         }
         c = c.code("FX-E501");
     }
-    if std::env::var("FABLEX_DISABLE").is_ok_and(|v| v.trim() == "1") {
+    if std::env::var("FABLEX_DISABLE").is_ok_and(|v| v == "1") {
         c.status = Status::Fail;
         c.title = "FableExt is switched off by the FABLEX_DISABLE environment variable".to_owned();
         c = c

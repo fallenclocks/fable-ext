@@ -116,7 +116,7 @@ struct LiveRuntime {
     /// Monotonic sequence cursor into `script_host.diagnostics_since(...)` (`#268`).
     script_diag_seq: u64,
     /// Monotonic cursor into `script_host.logs_since(...)` (`#268`).
-    script_log_cursor: usize,
+    script_log_cursor: u64,
 }
 
 /// A direct capture precedes the write. A folder observer may have seen
@@ -2022,12 +2022,13 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
             name: "Stage 1: Lua VMs".to_owned(),
             duration_ms: lua_t0.elapsed().as_secs_f64() * 1000.0,
         });
-    let (boot_diags, script_diag_seq) = script_host.diagnostics_since(0);
-    for diag in boot_diags {
+    let boot_diags = script_host.diagnostics_batch(0);
+    for diag in boot_diags.entries {
         rt.log(&script_diagnostic_log_line(&diag));
     }
-    let (boot_logs, script_log_cursor) = script_host.logs_since(0);
-    for entry in boot_logs {
+    let boot_logs = script_host.logs_batch(0);
+    crate::runtime_log::note_dropped(boot_diags.missed + boot_logs.missed);
+    for entry in boot_logs.entries {
         crate::runtime_log::enqueue_mod_log("lua", &entry.mod_id, entry.level, &entry.message);
     }
 
@@ -2058,8 +2059,8 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         hot_reloader,
         flight_writer,
         recording_bridge: recording_bridge.clone(),
-        script_diag_seq,
-        script_log_cursor,
+        script_diag_seq: boot_diags.next,
+        script_log_cursor: boot_logs.next,
     });
     update_crashwatch_snapshots(rt);
 
@@ -2467,6 +2468,7 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
                 "mod_id": ev.mod_id,
                 "kind": format!("{:?}", ev.kind),
                 "reloaded": ev.ok,
+                "running": ev.running.as_str(),
                 "message": msg,
             })
             .to_string();
@@ -2627,9 +2629,9 @@ fn drain_script_logs_and_diagnostics_locked(rt: &mut StageRuntime) {
     let Some(live) = rt.live.as_mut() else {
         return;
     };
-    let (new_diags, next_diag_seq) = live.script_host.diagnostics_since(live.script_diag_seq);
-    live.script_diag_seq = next_diag_seq;
-    for diag in new_diags {
+    let diags = live.script_host.diagnostics_batch(live.script_diag_seq);
+    live.script_diag_seq = diags.next;
+    for diag in diags.entries {
         emit_log(
             &rt.mods_dir,
             rt.crashwatch.as_ref(),
@@ -2637,9 +2639,10 @@ fn drain_script_logs_and_diagnostics_locked(rt: &mut StageRuntime) {
         );
     }
 
-    let (new_logs, next_log_cursor) = live.script_host.logs_since(live.script_log_cursor);
-    live.script_log_cursor = next_log_cursor;
-    for entry in new_logs {
+    let logs = live.script_host.logs_batch(live.script_log_cursor);
+    live.script_log_cursor = logs.next;
+    crate::runtime_log::note_dropped(diags.missed + logs.missed);
+    for entry in logs.entries {
         crate::runtime_log::enqueue_mod_log("lua", &entry.mod_id, entry.level, &entry.message);
     }
 }
@@ -3055,7 +3058,8 @@ pub use cosave::{
 };
 #[cfg(test)]
 pub(crate) use cosave::{
-    AFTER_PENDING_SYNC, BEFORE_BODY_RETRY, FAILED_BODY_READS, FAIL_NEXT_BACKUP_LINK,
+    SaveWork, AFTER_PENDING_SYNC, BEFORE_BODY_RETRY, DURING_SAVE_HASH, FAILED_BODY_READS,
+    FAIL_NEXT_BACKUP_LINK, HASH_DELAY, SAVE_WORK,
 };
 
 /// Number of runtime ticks since Stage 1 (Present-driven or manual).
@@ -3103,16 +3107,17 @@ pub(crate) fn shutdown_runtime_locked() -> FablexStatus {
                     .dispatch_lifecycle_global("on_shutdown", None);
             }
             live.script_host.flush_config_writes();
-            let (diags, _) = live.script_host.diagnostics_since(live.script_diag_seq);
-            for diag in diags {
+            let diags = live.script_host.diagnostics_batch(live.script_diag_seq);
+            for diag in diags.entries {
                 emit_log(
                     &rt.mods_dir,
                     rt.crashwatch.as_ref(),
                     &script_diagnostic_log_line(&diag),
                 );
             }
-            let (logs, _) = live.script_host.logs_since(live.script_log_cursor);
-            for entry in logs {
+            let logs = live.script_host.logs_batch(live.script_log_cursor);
+            crate::runtime_log::note_dropped(diags.missed + logs.missed);
+            for entry in logs.entries {
                 crate::runtime_log::enqueue_mod_log(
                     "lua",
                     &entry.mod_id,
