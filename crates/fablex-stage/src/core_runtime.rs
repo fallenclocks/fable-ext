@@ -1,13 +1,11 @@
 //! The `[core] runtime` switch: which plumbing (hooks, SEH, crash handling, I/O, boot)
 //! FableExt runs on.
 //!
-//! `fablex` is FableExt's own plumbing and the default. `sledgehammer` selects the
-//! shared Sledgehammer runtime, pinned at [`SLEDGEHAMMER_REV`] in the workspace
-//! `Cargo.toml`. The Sledgehammer path is wired part by part: the parts in
-//! [`SLEDGEHAMMER_WIRED`] run on Sledgehammer when it is selected, and every other part
-//! keeps running on FableExt's own code (the `FX-I001` boot line lists both). FableExt's
-//! own path stays compiled in as the fallback through launch week, and mods see the
-//! same fablex ABI and ID table on both paths.
+//! `sledgehammer`, the default, is the shared Sledgehammer runtime, pinned at
+//! [`SLEDGEHAMMER_REV`] in the workspace `Cargo.toml`. The parts in
+//! [`SLEDGEHAMMER_WIRED`] run on it (the `FX-I001` boot line lists them). `fablex` is
+//! FableExt's own plumbing: it stays compiled in as the fallback through launch week, and
+//! mods see the same fablex ABI and ID table on both paths.
 //!
 //! The choice is made once at Stage 0 and published with [`set_active`], so code that
 //! is not handed the runtime (the hook registry, the native plugin loader) reads it with
@@ -18,15 +16,15 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// The Sledgehammer git revision this build pins. Kept equal to the `rev` of the
 /// `sledgehammer-*` entries in the workspace `Cargo.toml` (a test checks).
-pub const SLEDGEHAMMER_REV: &str = "0879828dfc4f79d733eb4ab2154830b8312b3008";
+pub const SLEDGEHAMMER_REV: &str = "f3d7f5885c25600333ac849c595a11bc750fa1a8";
 
 /// A runtime choice for `[core] runtime`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CoreRuntime {
-    /// FableExt's own plumbing (the default).
-    #[default]
+    /// FableExt's own plumbing (the fallback).
     Fablex,
-    /// The shared Sledgehammer runtime.
+    /// The shared Sledgehammer runtime (the default).
+    #[default]
     Sledgehammer,
 }
 
@@ -78,14 +76,14 @@ impl CoreRuntime {
 
     const fn from_raw(raw: u8) -> Self {
         match raw {
-            1 => Self::Sledgehammer,
-            _ => Self::Fablex,
+            0 => Self::Fablex,
+            _ => Self::Sledgehammer,
         }
     }
 }
 
 /// The runtime this process runs on, as published by [`set_active`].
-static ACTIVE: AtomicU8 = AtomicU8::new(0);
+static ACTIVE: AtomicU8 = AtomicU8::new(CoreRuntime::Sledgehammer.to_raw());
 
 /// Publishes the runtime chosen at Stage 0 for the rest of the process. Call it before
 /// the first hook is installed and before crashwatch starts.
@@ -93,7 +91,7 @@ pub fn set_active(runtime: CoreRuntime) {
     ACTIVE.store(runtime.to_raw(), Ordering::Release);
 }
 
-/// The runtime this process runs on: `fablex` until [`set_active`] says otherwise.
+/// The runtime this process runs on: the default until [`set_active`] says otherwise.
 #[must_use]
 pub fn active() -> CoreRuntime {
     CoreRuntime::from_raw(ACTIVE.load(Ordering::Acquire))
@@ -184,7 +182,7 @@ pub struct RuntimeSelection {
 
 impl RuntimeSelection {
     /// Decides the runtime from a parsed `fablex.toml` (`None` when the file is missing or
-    /// unreadable). A missing `[core]` table or `runtime` key selects `fablex`.
+    /// unreadable). A missing `[core]` table or `runtime` key selects the default.
     #[must_use]
     pub fn from_config(config: Option<&toml::Value>) -> Self {
         let Some(raw) = config
@@ -232,7 +230,11 @@ impl RuntimeSelection {
 
     fn fallback(reason: RuntimeFallback) -> Self {
         Self {
-            active: CoreRuntime::Fablex,
+            active: match reason {
+                // A default this build can't run would not be a fallback.
+                RuntimeFallback::Unavailable(_) => CoreRuntime::Fablex,
+                _ => CoreRuntime::default(),
+            },
             fallback: Some(reason),
         }
     }
@@ -268,15 +270,16 @@ mod tests {
     }
 
     #[test]
-    fn default_is_fablex() {
+    fn default_is_sledgehammer() {
         assert_eq!(
             RuntimeSelection::from_config(None),
             RuntimeSelection::default()
         );
         let sel = select("[ui]\noverlay_enabled = true\n");
-        assert_eq!(sel.active, CoreRuntime::Fablex);
+        assert_eq!(sel.active, CoreRuntime::Sledgehammer);
         assert_eq!(sel.fallback, None);
         assert_eq!(sel.fallback_message(), None);
+        assert!(sel.fablex_parts().is_empty());
     }
 
     #[test]
@@ -315,18 +318,21 @@ mod tests {
 
     #[test]
     fn active_value_round_trips() {
-        // `ACTIVE` starts at 0, which must read as the default.
-        assert_eq!(CoreRuntime::from_raw(0), CoreRuntime::default());
+        // Before `set_active`, `ACTIVE` must read as the default.
+        assert_eq!(
+            CoreRuntime::from_raw(ACTIVE.load(Ordering::Acquire)),
+            CoreRuntime::default()
+        );
         for runtime in [CoreRuntime::Fablex, CoreRuntime::Sledgehammer] {
             assert_eq!(CoreRuntime::from_raw(runtime.to_raw()), runtime);
         }
-        assert_eq!(CoreRuntime::from_raw(7), CoreRuntime::Fablex);
+        assert_eq!(CoreRuntime::from_raw(7), CoreRuntime::default());
     }
 
     #[test]
     fn bad_values_fall_back() {
         let sel = select("[core]\nruntime = \"turbo\"\n");
-        assert_eq!(sel.active, CoreRuntime::Fablex);
+        assert_eq!(sel.active, CoreRuntime::default());
         assert_eq!(
             sel.fallback,
             Some(RuntimeFallback::UnknownValue("turbo".into()))

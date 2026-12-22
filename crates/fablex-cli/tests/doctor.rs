@@ -865,6 +865,15 @@ fn proxy_still_carries_the_marker_strings() {
     .unwrap();
     assert!(src.contains("pub const BOOT_PATH_ENV: &str = \"FABLEX_PROXY_BOOT\";"));
     assert!(src.contains(".join(\"fablex_core.dll\")"));
+
+    // The proxy that ships gets both strings from Sledgehammer's FABLEX layout.
+    let shipped = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../fablex-proxy-sledgehammer/src/lib.rs"),
+    )
+    .unwrap();
+    assert!(shipped.contains("ProxyConfig = ProxyConfig::FABLEX.with_variant(VARIANT);"));
+    assert!(shipped.contains("CONFIG.boot_path_env, \"FABLEX_PROXY_BOOT\""));
+    assert!(shipped.contains("CONFIG.core_dll, \"FableExtMods/_bin/fablex_core.dll\""));
 }
 
 fn write_asset_strikes(game: &Path) -> PathBuf {

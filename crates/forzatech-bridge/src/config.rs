@@ -40,7 +40,7 @@ pub struct BridgeConfig {
     pub overlay_ui: OverlayUiConfig,
     /// Run the swapchain and file-open hooks through Sledgehammer's `sledgehammer-io`
     /// instead of FableExt's own detours (`[core] runtime = "sledgehammer"`). Same
-    /// callbacks, same order; FableExt's own detours stay compiled in as the default.
+    /// callbacks, same order; FableExt's own detours stay compiled in as the fallback.
     #[serde(default)]
     pub sledgehammer_io: bool,
 }

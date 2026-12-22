@@ -713,8 +713,9 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
 ///
 /// Idempotent: returns `Ok` if a runtime already exists.
 ///
-/// With `[core] runtime = "sledgehammer"` the stages run through Sledgehammer's staged boot
-/// instead ([`crate::sledgehammer_boot`]); everything after the gate is the same code.
+/// On the Sledgehammer runtime, the default, the stages run through Sledgehammer's staged
+/// boot ([`crate::sledgehammer_boot`]); `[core] runtime = "fablex"` runs the code below
+/// instead. Everything after the gate is the same code.
 pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
     init_tracing();
     let mods_dir = resolve_mods_dir(explicit_mods_dir);

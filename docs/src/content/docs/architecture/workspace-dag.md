@@ -18,8 +18,8 @@ FableExt enforces a strict directed acyclic graph (DAG) across its 15 workspace 
 | :--- | :--- | :--- | :--- |
 | **T0** | `fablex-abi` | *(none)* | Cross-platform (`#![deny(missing_docs)]`) |
 | **T0** | `forzatech-formats` | *(none)* | Cross-platform (zero `unsafe`) |
-| **T0** | `fablex-proxy` | *(none — dynamically loads `fablex_core.dll`)* | Windows x64 (`cfg(windows)`). The proxy that ships today. |
-| **T0** | `fablex-proxy-sledgehammer` | `sledgehammer-proxy` *(dynamically loads `fablex_core.dll`)* | Windows x64. The same proxy on Sledgehammer's code; ships once it passes in-game testing. Either proxy can boot either `[core] runtime`. |
+| **T0** | `fablex-proxy` | *(none — dynamically loads `fablex_core.dll`)* | Windows x64 (`cfg(windows)`). FableExt's own proxy, built for CI and the self-test bundle; does not ship. |
+| **T0** | `fablex-proxy-sledgehammer` | `sledgehammer-proxy` *(dynamically loads `fablex_core.dll`)* | Windows x64. The proxy that ships, on Sledgehammer's code. Either proxy can boot either `[core] runtime`. |
 | **T0** | `dummy-dx12-host` | *(none — statically imports `version.dll`)* | Windows x64 (`cfg(windows)`) |
 | **T1** | `fablex-sdk` | `fablex-abi` | Cross-platform (`#![deny(missing_docs)]`) |
 | **T1** | `faulty-plugin`, self-test `native-plugin` | `fablex-abi` | Test fixtures (SEH fault, in-game self-test) |

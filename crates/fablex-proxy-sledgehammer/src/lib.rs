@@ -7,8 +7,8 @@
 //! `FABLEX_PROXY_FORCE_FALLBACK` and `_selftest/force_fallback` switches. Mod managers,
 //! installers and docs see no difference.
 //!
-//! `fablex-proxy` stays the proxy that ships until this one has passed in-game testing.
-//! Which proxy is installed is independent of `[core] runtime`: both load the same core
+//! This is the proxy that ships. `fablex-proxy`, FableExt's own, is still built and tested
+//! in CI and goes into the self-test bundle for comparison runs. Which proxy is installed is independent of `[core] runtime`: both load the same core
 //! DLL, and the core decides which runtime it boots on.
 
 use sledgehammer_proxy::{ProxyConfig, ProxyVariant};

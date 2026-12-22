@@ -19,7 +19,7 @@
 //! * A panic inside a stage is caught by the staged boot: FableExt stops for the session
 //!   and logs `FX-E408`.
 //!
-//! FableExt's own boot path stays compiled in and is the default.
+//! This is the default. FableExt's own boot path stays compiled in as the fallback.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

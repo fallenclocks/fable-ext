@@ -157,21 +157,21 @@ def stage_dummy_dx12_runtime(
     built_cache = tmp_path_factory.mktemp("win32_runtime_bins")
     target_debug = Path(meta.get("target_directory", repo_root / "target")) / "debug"
 
-    # 1. Build fablex-proxy (winhttp variant first, copy aside, then default version variant)
+    # 1. Build the proxy that ships, fablex-proxy-sledgehammer (winhttp variant first, copy aside, then default version variant)
     res_winhttp = run_cargo(
         repo_root,
-        ["build", "-p", "fablex-proxy", "--no-default-features", "--features", "proxy-winhttp"],
+        ["build", "-p", "fablex-proxy-sledgehammer", "--no-default-features", "--features", "proxy-winhttp"],
         timeout=300.0,
     )
     assert res_winhttp.returncode == 0, f"winhttp proxy build failed:\n{res_winhttp.stderr}"
-    winhttp_src = target_debug / "fablex_proxy.dll"
+    winhttp_src = target_debug / "fablex_proxy_sledgehammer.dll"
     assert winhttp_src.is_file(), f"Missing built winhttp proxy DLL at {winhttp_src}"
     winhttp_cached = built_cache / "winhttp.dll"
     shutil.copy2(winhttp_src, winhttp_cached)
 
-    res_version = run_cargo(repo_root, ["build", "-p", "fablex-proxy"], timeout=300.0)
+    res_version = run_cargo(repo_root, ["build", "-p", "fablex-proxy-sledgehammer"], timeout=300.0)
     assert res_version.returncode == 0, f"version proxy build failed:\n{res_version.stderr}"
-    version_src = target_debug / "fablex_proxy.dll"
+    version_src = target_debug / "fablex_proxy_sledgehammer.dll"
     assert version_src.is_file(), f"Missing built version proxy DLL at {version_src}"
     version_cached = built_cache / "version.dll"
     shutil.copy2(version_src, version_cached)
