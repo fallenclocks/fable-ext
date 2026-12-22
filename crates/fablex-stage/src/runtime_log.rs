@@ -198,6 +198,20 @@ enum LogCommand {
     Stop(SyncSender<()>),
 }
 
+/// Adds `bytes` to `pending` unless that would exceed `max`.
+fn reserve(pending: &AtomicUsize, bytes: usize, max: usize) -> bool {
+    let mut now = pending.load(Ordering::Acquire);
+    loop {
+        let Some(sum) = now.checked_add(bytes).filter(|sum| *sum <= max) else {
+            return false;
+        };
+        match pending.compare_exchange_weak(now, sum, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(actual) => now = actual,
+        }
+    }
+}
+
 struct ActiveSession {
     mods_dir: PathBuf,
     tx: SyncSender<LogCommand>,
@@ -211,12 +225,7 @@ impl ActiveSession {
     /// bytes would wait. Returns `false` only when the writer thread is gone.
     fn queue(&self, line: String, max_pending: usize) -> bool {
         let bytes = line.len();
-        let queued = self
-            .pending_bytes
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |now| {
-                now.checked_add(bytes).filter(|sum| *sum <= max_pending)
-            });
-        if queued.is_err() {
+        if !reserve(&self.pending_bytes, bytes, max_pending) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return true;
         }
