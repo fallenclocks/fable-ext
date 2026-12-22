@@ -422,7 +422,7 @@ fn emit_change(
         "old_value": old,
         "source": source.as_str(),
     });
-    if let Err(e) = shared.event_bus.emit(CONFIG_CHANGED_TOPIC, &payload) {
+    if let Err(e) = shared.emit_event(CONFIG_CHANGED_TOPIC, payload) {
         tracing::warn!(mod_id, key, error = %e, "config.changed listeners not run");
     }
 }

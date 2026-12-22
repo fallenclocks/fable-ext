@@ -27,6 +27,7 @@ use crate::frame::{
 };
 use crate::history::HistoryBatch;
 use crate::interop::InteropRegistry;
+use crate::lua_gate::{LuaGateGuard, CALL_WAIT, FRAME_WAIT};
 use crate::runtime::{HostShared, ModOwnedHandles, ModVmHandle, ModVmStatus, ScriptLogEntry};
 use crate::sandbox::{
     activate_memory_limit, classify_lua_error, create_sandboxed_lua, json_to_lua, lua_to_json,
@@ -914,6 +915,8 @@ impl ScriptHost {
             next_cb_token: AtomicU64::new(1),
             handles: Mutex::new(ModOwnedHandles::default()),
             pending_unref: Arc::new(AtomicBool::new(false)),
+            given_up: Mutex::new(Vec::new()),
+            hook_driver: std::sync::OnceLock::new(),
             config: RwLock::new(config_map),
             config_source: RwLock::new(crate::mod_config::ModConfigSource::load_with_locale(
                 spec.mod_dir.as_deref(),
@@ -994,6 +997,7 @@ impl ScriptHost {
             .with_location(chunk_label));
         }
 
+        let _gate = self.enter_lua(&vm.mod_id)?;
         vm.expire_callbacks();
         let _guard = vm.quota.enter_call();
         let full_chunk = format!("@{chunk_label}");
@@ -1025,6 +1029,28 @@ impl ScriptHost {
                 Err(diagnostic)
             }
         }
+    }
+
+    /// Waits for Lua code of a hook on another thread to finish.
+    #[allow(clippy::result_large_err)]
+    fn enter_lua(&self, mod_id: &str) -> Result<LuaGateGuard<'_>, Diagnostic> {
+        self.shared.lua_gate.enter(CALL_WAIT).ok_or_else(|| {
+            Diagnostic::new(
+                ErrorCode::FxE401,
+                Severity::Error,
+                format!("Lua is busy, so nothing ran in mod '{mod_id}'"),
+                vec![mod_id.to_owned()],
+                "A hook on another game thread kept Lua busy for too long.",
+                "Try again. If it keeps happening, look at the console's `hooks` command.",
+            )
+        })
+    }
+
+    /// Which threads called each function that a Lua mod hooked, and how many calls ran
+    /// without the mod's change.
+    #[must_use]
+    pub fn hook_call_stats(&self) -> Vec<crate::HookCallStats> {
+        self.shared.hook_calls.all()
     }
 
     /// Executes an ad-hoc Lua snippet inside `mod_id`'s isolated VM under its quota.
@@ -1199,6 +1225,7 @@ impl ScriptHost {
     /// Call once per presented frame with the real frame time in seconds.
     pub fn run_frame(&self, dt_seconds: f32) -> FrameReport {
         self.shared.set_frame_thread(std::thread::current().id());
+        self.shared.lua_gate.start_frame();
         let start = Instant::now();
         // Reject invalid frame deltas and gaps beyond the longest supported Lua delay.
         // Reserve the last timestamp so callbacks can always schedule beyond this frame.
@@ -1270,6 +1297,7 @@ impl ScriptHost {
                 self.shared.record_log("fablex-morphs", "warn", msg);
             }
             self.announce_time_skips();
+            self.shared.deliver_deferred_events();
             report.actor_events_delivered = self.shared.character.deliver(
                 &self.shared.event_bus,
                 start,
@@ -1290,6 +1318,7 @@ impl ScriptHost {
             let n = order.len();
             let mut first_deferred: Option<usize> = None;
             let mut ran_any = false;
+            let mut wait = FRAME_WAIT;
             for k in 0..n {
                 let idx = (cursor + k) % n;
                 let mod_id = &order[idx];
@@ -1306,6 +1335,18 @@ impl ScriptHost {
                     || self.shared.is_save_disabled(&vm.mod_id)
                     || !self.shared.is_supervisor_running(&vm.mod_id)
                 {
+                    continue;
+                }
+                // Open between two mods, so that hooks on other threads get their turn.
+                let gate = self.shared.lua_gate.enter(wait);
+                if gate.is_none() {
+                    // Wait once per frame, not once per mod. The mods get this time next frame.
+                    wait = Duration::ZERO;
+                    let mut fs = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
+                    let m = fs.mod_state(mod_id);
+                    m.pending_dt += dt;
+                    m.stats.deferred += 1;
+                    first_deferred.get_or_insert(idx);
                     continue;
                 }
                 let has_tick = matches!(
@@ -1675,6 +1716,7 @@ impl ScriptHost {
                 "Reload or fix the quarantined mod.",
             ));
         }
+        let _gate = self.enter_lua(mod_id)?;
         vm.expire_callbacks();
         let _guard = vm.quota.enter_call();
         let res = (|| -> mlua::Result<Value> {
@@ -1797,6 +1839,7 @@ impl ScriptHost {
         if !vm.alive.load(Ordering::Acquire) {
             return Ok(());
         }
+        let _gate = self.enter_lua(mod_id)?;
         if !matches!(
             vm.lua.globals().get::<Value>(func_name),
             Ok(Value::Function(_))
@@ -1854,6 +1897,7 @@ impl ScriptHost {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(mod_id);
+        self.shared.hook_calls.forget(mod_id);
         // Reset frame counters and supervisor state on reload/unload (rule 7).
         self.shared
             .frame
@@ -1869,7 +1913,9 @@ impl ScriptHost {
             .remove(mod_id);
         if let Some(vm) = old {
             vm.alive.store(false, Ordering::Release);
-            let _ = vm.lua.set_memory_limit(0);
+            if let Some(_gate) = self.shared.lua_gate.enter(CALL_WAIT) {
+                let _ = vm.lua.set_memory_limit(0);
+            }
             self.shared.detach_vm_external_handles(&vm);
             drop(vm);
         } else {
@@ -2203,6 +2249,9 @@ impl ScriptHost {
     /// Bytes each mod's Lua VM uses right now, by `mod_id` (active and quarantined VMs).
     #[must_use]
     pub fn lua_memory_bytes(&self) -> BTreeMap<String, usize> {
+        let Some(_gate) = self.shared.lua_gate.enter(CALL_WAIT) else {
+            return BTreeMap::new();
+        };
         self.vms
             .read()
             .unwrap_or_else(|e| e.into_inner())

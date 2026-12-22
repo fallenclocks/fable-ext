@@ -469,7 +469,7 @@ fn detour_game_update_addr() -> usize {
     }
 }
 
-/// Hooks `game.update` as the frame tick source when `[boot] tick_source = "game_update"` (`#271`).
+/// Hooks `game.update` as the frame tick source, unless `[boot] tick_source = "present"` (`#271`).
 ///
 /// Returns `Ok(true)` if `game.update` was defined, resolved, and hooked; `Ok(false)` if
 /// `game.update` is not defined in the ID table yet (caller falls back to `Present`).

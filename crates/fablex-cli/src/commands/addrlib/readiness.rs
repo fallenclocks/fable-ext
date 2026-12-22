@@ -158,6 +158,11 @@ fn audit(table: &super::IdTable, image: Option<&PeImage<'_>>, digest: Option<&st
                 }
             },
         };
+        if id == OPTIONAL && status == "missing" {
+            warnings.push(format!(
+                "{id}: missing. Mods will tick from the drawing thread (Present) instead of the game's update."
+            ));
+        }
         if matches!(id, "game.load_game" | "game.save_game") {
             if let Some(e) = entry {
                 if e.path_arg.is_none() {

@@ -526,48 +526,404 @@ fn address_hook_cost_is_charged_once_and_does_not_follow_a_reload() {
     assert_eq!(fresh.hook_calls, 1);
 }
 
-#[test]
-fn off_frame_thread_lua_hook_passes_straight_through_without_deadlock() {
-    let tmp = tempfile::tempdir().unwrap();
+const HEALTH: u64 = 0x1_4000_1000;
+
+/// Loads one mod that may use every test ID, and makes this thread the frame thread.
+fn threads_host(
+    dir: &std::path::Path,
+    lua: &str,
+) -> (
+    Arc<FakeAddressing>,
+    Arc<ScriptHost>,
+    impl Fn(&str) -> serde_json::Value,
+) {
     let fake = Arc::new(FakeAddressing::default());
     let host = Arc::new(ScriptHost::with_mock_bridge());
     host.set_addressing(Some(fake.clone() as Arc<dyn Addressing>));
+    let m = script_mod(dir, "threads", &["player.get_health"], lua);
+    host.load_resolved_mods(&[m], None);
+    host.run_frame(0.016);
+    let eval = Arc::clone(&host);
+    (fake, host, move |expr: &str| {
+        eval.eval_json_in_mod("threads", "t", &format!("return {expr}"))
+            .unwrap()
+    })
+}
 
-    let m = script_mod(
+/// Calls the hooked function from a new thread. The game's own answer is 5.
+fn call_on_other_thread(fake: &Arc<FakeAddressing>) -> std::thread::JoinHandle<i64> {
+    let fake = Arc::clone(fake);
+    std::thread::spawn(move || fake.call_i64(HEALTH, [0; 4], &|_| 5))
+}
+
+fn messages(host: &ScriptHost, code: &str) -> Vec<String> {
+    let (logs, _) = host.logs_since(0);
+    logs.into_iter()
+        .map(|l| l.message)
+        .filter(|m| m.contains(code))
+        .collect()
+}
+
+#[test]
+fn a_hook_changes_the_result_on_any_thread() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (fake, host, eval) = threads_host(
         tmp.path(),
-        "thread_mod",
-        &["player.get_health"],
         r#"
-            lua_hits = 0
+            hits = 0
             fablex.addr.hook("player.get_health", function(args, original)
-                lua_hits = lua_hits + 1
+                hits = hits + 1
                 return original() + 1000
             end)
         "#,
     );
-    host.load_resolved_mods(&[m], None);
+    assert_eq!(fake.call_i64(HEALTH, [0; 4], &|_| 5), 1005);
+    for _ in 0..2 {
+        assert_eq!(call_on_other_thread(&fake).join().unwrap(), 1005);
+    }
+    assert_eq!(eval("hits"), json!(3));
 
-    // Pin the frame thread to this test thread.
-    host.run_frame(0.016);
-    assert_eq!(fake.call_i64(0x1_4000_1000, [0; 4], &|_| 5), 1005);
-
-    // Calling from a worker thread must pass straight through to original (5, not 1005).
-    let fake_bg = Arc::clone(&fake);
-    let worker_ret = std::thread::spawn(move || fake_bg.call_i64(0x1_4000_1000, [0; 4], &|_| 5))
-        .join()
-        .expect("worker thread joined cleanly");
-    assert_eq!(worker_ret, 5);
+    let stats = host.hook_call_stats();
+    assert_eq!(stats.len(), 1);
     assert_eq!(
-        host.eval_json_in_mod("thread_mod", "c", "return lua_hits")
-            .unwrap(),
-        json!(1)
+        (stats[0].mod_id.as_str(), stats[0].id.as_str()),
+        ("threads", "player.get_health")
     );
-    let (logs, _) = host.logs_since(0);
+    assert_eq!((stats[0].calls, stats[0].other_thread_calls), (3, 2));
+    assert_eq!((stats[0].threads, stats[0].skipped), (3, 0));
+    // Told once, not per call or per thread.
+    assert_eq!(messages(&host, "FX-I414").len(), 1);
+    assert_eq!(messages(&host, "FX-W414").len(), 0);
+
+    host.reload_mod("threads").unwrap();
+    assert!(host.hook_call_stats().is_empty());
+}
+
+/// The frame thread is inside a mod's `on_tick` and waits for the thread that calls the hook.
+#[test]
+fn a_hook_gives_up_when_the_frame_thread_waits_for_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (fake, host, eval) = threads_host(
+        tmp.path(),
+        r#"
+            hits = 0
+            fablex.addr.hook("player.get_health", function(args, original)
+                hits = hits + 1
+                return original() + 1000
+            end)
+            function on_tick() fablex.events.emit("wait", {}) end
+        "#,
+    );
+    let took = Arc::new(Mutex::new(Vec::new()));
+    let (seen, worker) = (took.clone(), fake.clone());
+    host.event_bus()
+        .subscribe(
+            "game",
+            "wait",
+            Arc::new(move |_, _| {
+                let start = std::time::Instant::now();
+                let value = call_on_other_thread(&worker).join().unwrap();
+                seen.lock().unwrap().push((value, start.elapsed()));
+            }),
+        )
+        .unwrap();
+    for _ in 0..12 {
+        host.run_frame(0.016);
+    }
+    let took = took.lock().unwrap();
+    assert_eq!(took.len(), 12);
+    for (value, time) in took.iter() {
+        assert_eq!(*value, 5);
+        assert!(*time < Duration::from_secs(1), "{time:?}");
+    }
+    assert_eq!(eval("hits"), json!(0));
+    assert_eq!(host.hook_call_stats()[0].skipped, 12);
+    // For the first and the tenth.
+    assert_eq!(messages(&host, "FX-W414").len(), 2);
+    assert_eq!(call_on_other_thread(&fake).join().unwrap(), 1005);
+}
+
+/// The game's function waits for a whole frame, in which the same mod runs `on_tick`.
+#[test]
+fn nothing_is_locked_while_the_original_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (fake, host, eval) = threads_host(
+        tmp.path(),
+        r#"
+            ticks = 0
+            fablex.addr.hook("player.get_health", function(args, original)
+                local before = ticks
+                local value = original()
+                return value + (ticks - before) * 100
+            end)
+            function on_tick() ticks = ticks + 1 end
+        "#,
+    );
+    let (inside, is_inside) = std::sync::mpsc::channel();
+    let (go, may_go) = std::sync::mpsc::channel::<()>();
+    let worker = {
+        let fake = Arc::clone(&fake);
+        std::thread::spawn(move || {
+            fake.call_i64(HEALTH, [0; 4], &|_| {
+                inside.send(()).unwrap();
+                may_go.recv_timeout(Duration::from_secs(10)).unwrap();
+                5
+            })
+        })
+    };
+    is_inside.recv_timeout(Duration::from_secs(10)).unwrap();
+    let ticks = eval("ticks").as_i64().unwrap();
+    host.run_frame(0.016);
+    assert_eq!(eval("ticks"), json!(ticks + 1));
+    go.send(()).unwrap();
+    assert_eq!(worker.join().unwrap(), 105);
+    assert_eq!(host.hook_call_stats()[0].skipped, 0);
+}
+
+/// Lua is free before the original and busy after it: the game's own result counts.
+#[test]
+fn a_hook_that_cannot_finish_keeps_the_original_result() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (fake, host, eval) = threads_host(
+        tmp.path(),
+        r#"
+            finished = 0
+            fablex.addr.hook("player.get_health", function(args, original)
+                local value = original()
+                finished = finished + 1
+                return value + 1000
+            end)
+            function on_tick() if armed then fablex.events.emit("wait", {}) end end
+        "#,
+    );
+    let (inside, is_inside) = std::sync::mpsc::channel();
+    let (go, may_go) = std::sync::mpsc::channel::<()>();
+    let calls = Arc::new(Mutex::new(0));
+    let worker = {
+        let (fake, calls) = (Arc::clone(&fake), calls.clone());
+        std::thread::spawn(move || {
+            fake.call_i64(HEALTH, [0; 4], &|_| {
+                *calls.lock().unwrap() += 1;
+                inside.send(()).unwrap();
+                may_go.recv_timeout(Duration::from_secs(10)).unwrap();
+                5
+            })
+        })
+    };
+    is_inside.recv_timeout(Duration::from_secs(10)).unwrap();
+    let result = Arc::new(Mutex::new(None));
+    let slot = result.clone();
+    let worker = Mutex::new(Some(worker));
+    host.event_bus()
+        .subscribe(
+            "game",
+            "wait",
+            Arc::new(move |_, _| {
+                if let Some(worker) = worker.lock().unwrap().take() {
+                    go.send(()).unwrap();
+                    *slot.lock().unwrap() = Some(worker.join().unwrap());
+                }
+            }),
+        )
+        .unwrap();
+    eval("(function() armed = true end)()");
+    host.run_frame(0.016);
+    assert_eq!(*result.lock().unwrap(), Some(5));
+    assert_eq!(*calls.lock().unwrap(), 1, "the original runs once");
+    assert_eq!(eval("finished"), json!(0));
+    assert_eq!(host.hook_call_stats()[0].skipped, 1);
+    assert_eq!(call_on_other_thread(&fake).join().unwrap(), 1005);
+}
+
+#[test]
+fn a_reload_during_the_original_keeps_its_result() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (fake, host, _) = threads_host(
+        tmp.path(),
+        r#"
+            fablex.addr.hook("player.get_health", function(args, original)
+                return original() + 1000
+            end)
+        "#,
+    );
+    let calls = Mutex::new(0);
+    let value = fake.call_i64(HEALTH, [0; 4], &|_| {
+        *calls.lock().unwrap() += 1;
+        host.reload_mod("threads").unwrap();
+        5
+    });
+    assert_eq!((value, *calls.lock().unwrap()), (5, 1));
+    assert_eq!(fake.call_i64(HEALTH, [0; 4], &|_| 5), 1005);
+}
+
+#[test]
+fn original_works_wherever_the_callback_calls_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (fake, host, eval) = threads_host(
+        tmp.path(),
+        r#"
+            fablex.addr.hook("player.get_health", function(args, original)
+                local how = args[2]
+                if how == 1 then
+                    local ok, value = pcall(original)
+                    return ok and value + 1 or -1
+                elseif how == 2 then
+                    return coroutine.wrap(function() return original() + 2 end)()
+                elseif how == 3 then
+                    local list = { 2, 1 }
+                    local value
+                    table.sort(list, function(a, b) value = original(); return a < b end)
+                    return value + 3
+                elseif how == 4 then
+                    return original(nil, 40) + original(nil, 2)
+                elseif how == 5 then
+                    kept = original
+                    return 50
+                elseif how == 6 then
+                    coroutine.yield()
+                elseif how == 7 then
+                    while true do original() end
+                elseif how == 8 then
+                    original()
+                    error("after the original")
+                end
+            end)
+        "#,
+    );
+    let calls = Mutex::new(0);
+    let call = |how: i64| {
+        *calls.lock().unwrap() = 0;
+        fake.call_i64(HEALTH, [0, how, 0, 0], &|a| {
+            *calls.lock().unwrap() += 1;
+            a[1] * 100
+        })
+    };
+    assert_eq!(call(1), 101);
+    assert_eq!(call(2), 202);
+    assert_eq!(call(3), 303);
+    assert_eq!(call(4), 4200);
+    assert_eq!((call(5), *calls.lock().unwrap()), (50, 0));
+    let late = eval("select(2, pcall(kept))");
     assert!(
-        logs.iter()
-            .any(|l| l.message.contains("off the frame thread")),
-        "expected off-frame warning log: {logs:?}"
+        late.as_str()
+            .unwrap()
+            .contains("while its hook callback is running"),
+        "{late}"
     );
+    // A return value of nil keeps the original's result.
+    assert_eq!((call(9), *calls.lock().unwrap()), (900, 1));
+    assert_eq!((call(6), *calls.lock().unwrap()), (600, 1));
+    assert_eq!(messages(&host, "a hook callback cannot pause").len(), 1);
+    assert_eq!((call(8), *calls.lock().unwrap()), (800, 1));
+    // The instruction limit ends a callback that never stops calling the original.
+    assert_eq!(call(7), 700);
+}
+
+#[test]
+fn a_hook_on_another_thread_leaves_the_rest_to_the_frame_thread() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (fake, host, eval) = threads_host(
+        tmp.path(),
+        r#"
+            heard = {}
+            fablex.events.on("threads.hit", function(p) heard[#heard + 1] = p.n end)
+            fablex.addr.hook("player.get_health", function(args, original)
+                emitted = fablex.events.emit("threads.hit", { n = 1 })
+                heard_in_hook = #heard
+                answer, answer_err = fablex.interop.call("other/api", "ping")
+                lease_ok, lease_err = pcall(fablex.leases.acquire, { kind = "tag", tag = "x" })
+                acted = fablex.act.show_toast("hi")
+                fablex.after(0, function() later, later_err = fablex.interop.call("other/api", "ping") end)
+                return original() + 1000
+            end)
+        "#,
+    );
+    host.interop()
+        .provide(
+            "other",
+            "api",
+            "1.0.0",
+            fablex_script::ProviderKind::Native,
+            vec!["ping".to_owned()],
+            Arc::new(|_, _| Ok(json!("pong"))),
+            0,
+        )
+        .unwrap();
+    assert_eq!(call_on_other_thread(&fake).join().unwrap(), 1005);
+    assert_eq!(eval("{ emitted, heard_in_hook }"), json!([0, 0]));
+    assert_eq!(eval("answer"), json!(null));
+    for text in ["tostring(answer_err)", "tostring(lease_err)"] {
+        let text = eval(text);
+        assert!(text.as_str().unwrap().contains("fablex.after(0"), "{text}");
+    }
+    assert_eq!(eval("acted.reason"), json!("wrong_thread"));
+    host.run_frame(0.016);
+    assert_eq!(eval("{ heard[1], #heard }"), json!([1, 1]));
+    assert_eq!(eval("{ later, later_err }"), json!(["pong"]));
+
+    // On the frame thread all of it works at once.
+    assert_eq!(fake.call_i64(HEALTH, [0; 4], &|_| 5), 1005);
+    assert_eq!(eval("{ emitted, answer, #heard }"), json!([1, "pong", 2]));
+}
+
+/// Two mods that call each other, hooks on four threads, frames and reloads, all at once.
+#[test]
+fn hooks_on_many_threads_never_deadlock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeAddressing::default());
+    let host = Arc::new(ScriptHost::with_mock_bridge());
+    host.set_addressing(Some(fake.clone() as Arc<dyn Addressing>));
+    let source = |other: &str| {
+        format!(
+            r#"
+                fablex.events.on("to.{other}", function() heard = (heard or 0) + 1 end)
+                fablex.addr.hook("player.get_health", function(args, original)
+                    fablex.events.emit("ping", {{}})
+                    local _, nested = fablex.addr.call("player.get_health", 0, 1, 0, 0)
+                    return original() + 1
+                end)
+                function on_tick()
+                    fablex.events.emit("to.{other}", {{}})
+                    fablex.addr.call("player.get_health", 0, 1, 0, 0)
+                end
+            "#
+        )
+    };
+    let mods = [
+        script_mod(tmp.path(), "mod_a", &["player.get_health"], &source("b")),
+        script_mod(tmp.path(), "mod_b", &["player.get_health"], &source("a")),
+    ];
+    host.load_resolved_mods(&mods, None);
+    host.run_frame(0.016);
+
+    let (done, is_done) = std::sync::mpsc::channel();
+    let (fake_all, host_all) = (fake.clone(), host.clone());
+    std::thread::spawn(move || {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let value = fake_all.call_i64(HEALTH, [0; 4], &|_| 5);
+                        assert!((5..=7).contains(&value), "{value}");
+                    }
+                });
+            }
+            for frame in 0..200 {
+                host_all.run_frame(0.016);
+                if frame % 50 == 49 {
+                    host_all.reload_mod("mod_a").unwrap();
+                }
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        done.send(()).unwrap();
+    });
+    is_done
+        .recv_timeout(Duration::from_secs(60))
+        .expect("no deadlock");
+    let stats = host.hook_call_stats();
+    assert!(stats.iter().any(|s| s.other_thread_calls > 0), "{stats:?}");
 }
 
 #[test]

@@ -15,7 +15,6 @@ use fablex_sdk::load_mod_config;
 use mlua::{Error as LuaError, Function, Result as LuaResult, Table, Value};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
-use crate::events::MAX_EVENT_DISPATCH_DEPTH;
 use crate::mod_config::{
     apply_config_change, key_matches, replace_config, ConfigChangeSource, CONFIG_CHANGED_TOPIC,
 };
@@ -181,6 +180,7 @@ pub(crate) fn install_fablex_bindings(
     host: &Arc<HostShared>,
 ) -> LuaResult<()> {
     let lua = &vm.lua;
+    let _ = vm.hook_driver.set(crate::hook_calls::HookDriver::new(lua)?);
     let fablex_tbl = lua.create_table()?;
 
     fablex_tbl.raw_set("log", build_log_table(vm, host)?)?;
@@ -1002,14 +1002,7 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                 Some(ref v) => lua_to_json(v)?,
                 None => JsonValue::Null,
             };
-            let count = host_emit
-                .event_bus
-                .emit(&topic, &json_payload)
-                .map_err(|e| {
-                    LuaError::RuntimeError(format!(
-                        "{e} (MAX_EVENT_DISPATCH_DEPTH={MAX_EVENT_DISPATCH_DEPTH})"
-                    ))
-                })?;
+            let count = host_emit.emit_event(&topic, json_payload)?;
             // The dispatch snapshot is gone even if a nested callback exhausted the emitter.
             if let Some(vm) = weak_emitter.upgrade() {
                 vm.expire_callbacks();
@@ -1886,7 +1879,7 @@ fn addressing_of(host: &HostShared) -> LuaResult<Arc<dyn fablex_addrlib::Address
     })
 }
 
-fn hook_arg_to_lua(v: fablex_addrlib::HookArgValue) -> Value {
+pub(crate) fn hook_arg_to_lua(v: fablex_addrlib::HookArgValue) -> Value {
     use fablex_addrlib::HookArgValue;
     match v {
         HookArgValue::Void => Value::Nil,
@@ -1898,7 +1891,7 @@ fn hook_arg_to_lua(v: fablex_addrlib::HookArgValue) -> Value {
     }
 }
 
-fn lua_to_hook_param(
+pub(crate) fn lua_to_hook_param(
     v: &Value,
     ty: fablex_addrlib::ParamType,
 ) -> Option<fablex_addrlib::HookArgValue> {
@@ -1952,7 +1945,7 @@ fn lua_to_call_arg(
     }
 }
 
-fn lua_to_hook_return(
+pub(crate) fn lua_to_hook_return(
     v: &Value,
     ty: fablex_addrlib::ReturnType,
 ) -> Option<fablex_addrlib::HookArgValue> {
@@ -1978,7 +1971,7 @@ fn lua_to_hook_return(
 ///
 /// Script hooks require a `prototype` on the target ID (`#269`) and preserve integer, float,
 /// and stack arguments via the register-preserving thunk (`#270`), chaining multiple mods in
-/// load order. Off-frame calls pass straight through to the original (`#271`).
+/// load order. Callbacks run on the thread that called the function ([`crate::hook_calls`]).
 fn build_addr_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<Table> {
     let lua = &vm.lua;
     let tbl = lua.create_table()?;
@@ -2039,55 +2032,21 @@ fn build_addr_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<
                 .map_err(|why| LuaError::RuntimeError(format!("cannot hook '{id}': {why}")))?;
 
             let token = vm_ref.register_lua_callback(func)?;
-            let weak_inner = Arc::downgrade(&vm_ref);
+            let hook = crate::hook_calls::LuaHook {
+                vm: Arc::downgrade(&vm_ref),
+                mod_id: vm_ref.mod_id.clone(),
+                id: id.clone(),
+                token,
+                prototype: proto.clone(),
+            };
             // Weak: the callback lives in a process-wide hook slot and must not keep the
             // script host (and through it the addressing host) alive after shutdown.
             let host_dispatch = Arc::downgrade(&host_c);
-            let proto_cb = proto.clone();
-            let id_cb = id.clone();
-            let callback: fablex_addrlib::ScriptedHookFn = Arc::new(move |args, original| {
-                let Some(host_dispatch) = host_dispatch.upgrade() else {
-                    return original(args);
-                };
-                let last = std::cell::Cell::new(None::<fablex_addrlib::HookArgValue>);
-                let call_original = |a: &[fablex_addrlib::HookArgValue]| {
-                    let value = original(a);
-                    last.set(Some(value));
-                    value
-                };
-                let returned = host_dispatch.invoke_hook_callback(&weak_inner, &id_cb, |v, entered| {
-                    let Some(f) = v.lookup_lua_callback(token) else {
-                        return Ok(None);
-                    };
-                    let args_tbl = v
-                        .lua
-                        .create_sequence_from(args.iter().copied().map(hook_arg_to_lua))?;
-                    let raw_ret: Value = v.lua.scope(|scope| {
-                        let orig = scope.create_function(
-                            |_, overrides: mlua::Variadic<Value>| {
-                                let mut call_args = args.to_vec();
-                                for ((slot, ty), value) in call_args
-                                    .iter_mut()
-                                    .zip(proto_cb.args.iter())
-                                    .zip(overrides.iter())
-                                {
-                                    if let Some(converted) = lua_to_hook_param(value, *ty) {
-                                        *slot = converted;
-                                    }
-                                }
-                                Ok(hook_arg_to_lua(call_original(&call_args)))
-                            },
-                        )?;
-                        *entered = true;
-                        f.call::<Value>((args_tbl, orig))
-                    })?;
-                    Ok(lua_to_hook_return(&raw_ret, proto_cb.ret))
+            let callback: fablex_addrlib::ScriptedHookFn =
+                Arc::new(move |args, original| match host_dispatch.upgrade() {
+                    Some(host) => host.run_hook(&hook, args, original),
+                    None => original(args),
                 });
-                match returned.flatten() {
-                    Some(v) => v,
-                    None => last.get().unwrap_or_else(|| original(args)),
-                }
-            });
             let install = addressing
                 .hook_scripted(
                     &vm_ref.mod_id,

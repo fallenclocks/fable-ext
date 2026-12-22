@@ -16,7 +16,9 @@ use fablex_bridge_api::GameBuildInfo;
 use fablex_core::addressing::{AddressingHost, HookBackend};
 use fablex_core::boot::TickSource;
 use fablex_core::lifecycle::{self, ID_SAVE_GAME};
-use fablex_core::runtime::{active_tick_source, on_tick_from_source, set_active_tick_source};
+use fablex_core::runtime::{
+    active_tick_source, bind_tick_source, on_tick_from_source, set_active_tick_source,
+};
 use fablex_core::{
     boot_stage0, boot_stage1, frames_ticked, notify_game_saved, shutdown_runtime, tick_runtime,
     CoreRuntime,
@@ -95,10 +97,110 @@ fn wave4b_tick_source_and_failed_save_skip_end_to_end() {
         .stack_size(8 * 1024 * 1024)
         .spawn(|| {
             run_tick_source_test();
+            run_tick_source_selection_test();
             run_failed_save_tests();
         })
         .unwrap();
     handle.join().unwrap();
+}
+
+fn function_entry() -> IdEntry {
+    IdEntry {
+        kind: IdKind::Function,
+        tier: Some(fablex_addrlib::IdTier::Boot),
+        description: String::new(),
+        signatures: Vec::new(),
+        path_arg: None,
+        field: None,
+        prototype: None,
+        success_return: None,
+    }
+}
+
+/// An ID table that has only `id`, found at `target`.
+fn host_with_function(
+    id: &str,
+    entry: IdEntry,
+    target: u64,
+    backend: &RecordingBackend,
+) -> AddressingHost {
+    let table = IdTable {
+        format: 1,
+        game: "test".to_owned(),
+        table_version: 1,
+        ids: BTreeMap::from([(id.to_owned(), entry)]),
+        builds: BTreeMap::new(),
+        gameplay: Default::default(),
+    };
+    let found = Resolved {
+        rva: Rva(0),
+        source: ResolvedSource::Table,
+    };
+    let res = Resolution {
+        exe_sha256: "0".repeat(64),
+        known_build: true,
+        table_version: 1,
+        resolved: BTreeMap::from([(id.to_owned(), found)]),
+        failed: BTreeMap::new(),
+    };
+    AddressingHost::from_parts(
+        Some(res),
+        target,
+        GameBuildInfo::default(),
+        Box::new(backend.clone()),
+    )
+    .with_table(table)
+}
+
+extern "C" fn mock_game_update(
+    a: u64,
+    _: u64,
+    _: u64,
+    _: u64,
+    _: u64,
+    _: u64,
+    _: u64,
+    _: u64,
+) -> u64 {
+    a + 1
+}
+
+/// `#389`: `game.update` in the ID table is enough; no setting is needed.
+fn run_tick_source_selection_test() {
+    let target = mock_game_update as *const () as usize as u64;
+    let backend = RecordingBackend::default();
+    let with_update = host_with_function(
+        lifecycle::ID_GAME_UPDATE,
+        function_entry(),
+        target,
+        &backend,
+    );
+    let without = host_with_function(ID_SAVE_GAME, function_entry(), target, &backend);
+
+    assert_eq!(bind_tick_source(&without, None), None);
+    assert_eq!(active_tick_source(), TickSource::Present);
+    let line = bind_tick_source(&without, Some(TickSource::GameUpdate)).unwrap();
+    assert_eq!(line["code"], "FX-W060");
+    assert_eq!(active_tick_source(), TickSource::Present);
+
+    assert_eq!(
+        bind_tick_source(&with_update, Some(TickSource::Present)),
+        None
+    );
+    assert_eq!(active_tick_source(), TickSource::Present);
+    assert!(backend.detours.lock().unwrap().is_empty());
+
+    let line = bind_tick_source(&with_update, None).unwrap();
+    assert_eq!(line["code"], "FX-I060");
+    assert_eq!(active_tick_source(), TickSource::GameUpdate);
+    assert!(backend
+        .detours
+        .lock()
+        .unwrap()
+        .contains_key(&(target as usize)));
+
+    set_active_tick_source(TickSource::Present);
+    lifecycle::clear_game_update();
 }
 
 /// `#271`: when `GameUpdate` is the active tick source, ticks, timers, and events run once
@@ -162,6 +264,18 @@ fn run_tick_source_test() {
         .unwrap(),
         serde_json::json!([4, 1, 1])
     );
+
+    // The game stops calling game.update: Present takes over after a second, until it is back.
+    let ran = |n: usize| {
+        (0..n)
+            .filter(|_| on_tick_from_source(TickSource::Present, 0.125))
+            .count()
+    };
+    assert_eq!(ran(7), 0);
+    assert_eq!(ran(5), 5);
+    assert!(on_tick_from_source(TickSource::GameUpdate, 0.02));
+    assert_eq!(ran(7), 0);
+    assert_eq!(frames_ticked(), 10);
 
     let _ = shutdown_runtime();
     assert_eq!(active_tick_source(), TickSource::Present);
@@ -229,53 +343,19 @@ fn run_single_save_case(with_save_dir: bool) {
         mock_game_save_path as *const () as usize as u64
     };
     let backend = RecordingBackend::default();
-    let mut ids = BTreeMap::new();
-    ids.insert(
-        ID_SAVE_GAME.to_owned(),
+    let addr_host = host_with_function(
+        ID_SAVE_GAME,
         IdEntry {
-            kind: IdKind::Function,
-            tier: Some(fablex_addrlib::IdTier::Boot),
-            description: String::new(),
-            signatures: Vec::new(),
             path_arg: (!with_save_dir).then_some(PathArg {
                 index: 0,
                 encoding: PathEncoding::Utf8,
             }),
-            field: None,
-            prototype: None,
             success_return: Some(SuccessReturn::NonZero),
+            ..function_entry()
         },
-    );
-    let table = IdTable {
-        format: 1,
-        game: "test".to_owned(),
-        table_version: 1,
-        ids,
-        builds: BTreeMap::new(),
-        gameplay: Default::default(),
-    };
-    let mut resolved = BTreeMap::new();
-    resolved.insert(
-        ID_SAVE_GAME.to_owned(),
-        Resolved {
-            rva: Rva(0),
-            source: ResolvedSource::Table,
-        },
-    );
-    let res = Resolution {
-        exe_sha256: "0".repeat(64),
-        known_build: true,
-        table_version: 1,
-        resolved,
-        failed: BTreeMap::new(),
-    };
-    let addr_host = AddressingHost::from_parts(
-        Some(res),
         target,
-        GameBuildInfo::default(),
-        Box::new(backend.clone()),
-    )
-    .with_table(table);
+        &backend,
+    );
     let report = lifecycle::bind(&addr_host);
     assert!(report.bound.contains(&ID_SAVE_GAME), "{report:?}");
 

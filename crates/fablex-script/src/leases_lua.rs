@@ -182,6 +182,7 @@ pub(crate) fn build_leases_table(
                 let host = weak_host
                     .upgrade()
                     .ok_or_else(|| rt("script host unloaded"))?;
+                HostShared::ensure_frame_thread("fablex.leases.acquire")?;
                 let kind = opt_string(&spec, "kind")?
                     .ok_or_else(|| rt("fablex.leases.acquire: 'kind' is required"))?;
                 let actor = opt_actor(&host, spec.raw_get("actor")?, "fablex.leases.acquire")?;

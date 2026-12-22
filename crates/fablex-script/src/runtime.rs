@@ -15,15 +15,20 @@ use fablex_sdk::CoSaveStore;
 use mlua::{Function, Lua, Result as LuaResult, Table};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
-use crate::events::EventBus;
+use crate::events::{EventBus, MAX_EVENT_DISPATCH_DEPTH};
 use crate::frame::{Fault, FrameEvent, FrameState, SupervisorAction, SupervisorState};
 use crate::history::{
     clip_diagnostic, clip_string, BoundedHistory, MAX_CONSOLE_LOG_BYTES, MAX_CONSOLE_LOG_LINES,
     MAX_DIAGNOSTIC_BYTES, MAX_LOG_MESSAGE_BYTES, MAX_RETAINED_DIAGNOSTICS,
 };
+use crate::hook_calls::{in_hook_on_other_thread, HookCallLog, HookDriver};
 use crate::interop::{InteropError, InteropRegistry, ProviderKind};
+use crate::lua_gate::{LuaGate, CALL_WAIT};
 use crate::sandbox::{classify_lua_error, in_frame_mode, LuaExecOutcome, QuotaState};
 use crate::scheduler::ModScheduler;
+
+/// Events that hooks on other threads can leave for the next frame.
+const MAX_DEFERRED_EVENTS: usize = 1024;
 
 /// Structured log entry emitted from Lua via `fablex.log.*`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +116,11 @@ pub(crate) struct ModVmHandle {
     pub next_cb_token: AtomicU64,
     pub handles: Mutex<ModOwnedHandles>,
     pub pending_unref: Arc<AtomicBool>,
+    /// Coroutines of hook calls that were given up. Dropping one waits for the VM without a
+    /// limit, so it happens in the next callback.
+    pub given_up: Mutex<Vec<mlua::Thread>>,
+    /// Runs `fablex.addr.hook` callbacks. Set with the bindings.
+    pub hook_driver: std::sync::OnceLock<HookDriver>,
     pub config: RwLock<JsonMap<String, JsonValue>>,
     /// Defaults and `config.ui.toml`, refreshed on hot config reload (see `mod_config`).
     pub config_source: RwLock<crate::mod_config::ModConfigSource>,
@@ -135,11 +145,22 @@ impl ModVmHandle {
     }
 
     pub fn expire_callbacks(&self) {
+        let given_up =
+            std::mem::take(&mut *self.given_up.lock().unwrap_or_else(|e| e.into_inner()));
+        drop(given_up);
         if self.pending_unref.load(Ordering::Acquire)
             && self.pending_unref.swap(false, Ordering::AcqRel)
         {
             self.lua.expire_registry_values();
         }
+    }
+
+    /// Keeps `thread` until the next callback.
+    pub fn drop_later(&self, thread: mlua::Thread) {
+        self.given_up
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(thread);
     }
 
     /// An in-flight callback can outlive unload or synchronously replace its own VM.
@@ -290,8 +311,12 @@ pub(crate) struct HostShared {
     pub frame_thread: RwLock<Option<std::thread::ThreadId>>,
     /// Per-mod `(hook_calls, total_hook_time, off_frame_hook_time)` accumulated since the previous frame (`#270`).
     pub hook_costs: Mutex<HashMap<String, (u64, Duration, Duration)>>,
-    /// `(mod_id, id)` pairs that already logged an off-frame Lua hook pass-through warning (`#271`).
-    pub off_frame_warned: Mutex<BTreeSet<(String, String)>>,
+    /// Which threads called each hooked function.
+    pub hook_calls: HookCallLog,
+    /// Lets one thread at a time run mod Lua code.
+    pub lua_gate: LuaGate,
+    /// Events that hooks emitted on other threads, for the next frame.
+    pub deferred_events: Mutex<Vec<(String, JsonValue)>>,
     /// `(mod_id, id)` pairs that already logged an overlapping Lua hook warning (`#270`).
     pub overlap_hook_warned: Mutex<BTreeSet<(String, String)>>,
     /// Optional off-frame-thread debounced config override writer (`#290`).
@@ -362,7 +387,9 @@ impl HostShared {
             session_seed: AtomicU64::new(crate::sandbox::DEFAULT_SESSION_SEED),
             frame_thread: RwLock::new(None),
             hook_costs: Mutex::new(HashMap::new()),
-            off_frame_warned: Mutex::new(BTreeSet::new()),
+            hook_calls: HookCallLog::default(),
+            lua_gate: LuaGate::default(),
+            deferred_events: Mutex::new(Vec::new()),
             overlap_hook_warned: Mutex::new(BTreeSet::new()),
             config_writer: RwLock::new(None),
             ui_locale: RwLock::new(None),
@@ -375,8 +402,7 @@ impl HostShared {
         *guard = Some(thread_id);
     }
 
-    /// Returns `true` when the current thread is allowed to execute Lua hook callbacks:
-    /// either no frame thread has been pinned yet, or we are on the recorded frame thread (`#271`).
+    /// Returns `true` on the recorded frame thread, or while there is none yet (`#271`).
     pub fn is_on_frame_thread(&self) -> bool {
         let guard = self.frame_thread.read().unwrap_or_else(|e| e.into_inner());
         match *guard {
@@ -385,59 +411,53 @@ impl HostShared {
         }
     }
 
-    /// Invokes a `fablex.addr.hook` Lua callback (`#270`, `#271`).
-    ///
-    /// - If called off the frame thread (after the frame thread is established), returns `None`
-    ///   immediately without touching the Lua VM so worker threads can never race or deadlock
-    ///   against a frame tick (logging one warning per `(mod_id, id)`).
-    /// - The binding marks entry immediately before the Lua call. Rejected calls
-    ///   and detached callbacks do not contribute address-hook samples.
-    pub fn invoke_hook_callback<R, F>(
-        &self,
-        weak_vm: &Weak<ModVmHandle>,
-        target_id: &str,
-        call: F,
-    ) -> Option<R>
-    where
-        F: FnOnce(&ModVmHandle, &mut bool) -> LuaResult<R>,
-    {
-        let vm = weak_vm.upgrade()?;
-        if !self.is_on_frame_thread() {
-            let mut warned = self
-                .off_frame_warned
+    /// Fails inside a hook callback on another thread than the frame thread.
+    pub fn ensure_frame_thread(func: &str) -> LuaResult<()> {
+        if !in_hook_on_other_thread() {
+            return Ok(());
+        }
+        Err(mlua::Error::RuntimeError(format!(
+            "{func} only works on the frame thread, and the game called this hook from another one; use fablex.after(0, fn) to run it in the next frame"
+        )))
+    }
+
+    /// Runs the handlers of an event now and returns how many ran. In a hook on another thread it
+    /// returns 0, and they run at the start of the next frame: handlers, native ones included,
+    /// always run on the frame thread.
+    pub fn emit_event(&self, topic: &str, payload: JsonValue) -> LuaResult<usize> {
+        if !in_hook_on_other_thread() {
+            return self.event_bus.emit(topic, &payload).map_err(|e| {
+                mlua::Error::RuntimeError(format!(
+                    "{e} (MAX_EVENT_DISPATCH_DEPTH={MAX_EVENT_DISPATCH_DEPTH})"
+                ))
+            });
+        }
+        let mut queue = self
+            .deferred_events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if queue.len() >= MAX_DEFERRED_EVENTS {
+            return Err(mlua::Error::RuntimeError(format!(
+                "fablex.events.emit: more than {MAX_DEFERRED_EVENTS} events are waiting for the next frame"
+            )));
+        }
+        queue.push((topic.to_owned(), payload));
+        Ok(0)
+    }
+
+    /// Sends the events that hooks emitted on other threads since the last frame.
+    pub fn deliver_deferred_events(&self) {
+        let waiting = std::mem::take(
+            &mut *self
+                .deferred_events
                 .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if warned.insert((vm.mod_id.clone(), target_id.to_owned())) {
-                self.record_log(
-                    &vm.mod_id,
-                    "warn",
-                    format!(
-                        "Lua hook on '{target_id}' was called off the frame thread; passing straight through to original to avoid cross-thread VM races/deadlocks"
-                    ),
-                );
-            }
-            return None;
-        }
-        let in_frame = in_frame_mode();
-        let start = Instant::now();
-        let mut entered = false;
-        let result = self.invoke_mod_callback_inner(weak_vm, false, |vm| call(vm, &mut entered));
-        if !entered || !vm.alive.load(Ordering::Acquire) {
-            return result;
-        }
-        let took = start.elapsed();
-        {
-            let mut hc = self.hook_costs.lock().unwrap_or_else(|e| e.into_inner());
-            let entry = hc
-                .entry(vm.mod_id.clone())
-                .or_insert((0, Duration::ZERO, Duration::ZERO));
-            entry.0 += 1;
-            entry.1 += took;
-            if !in_frame {
-                entry.2 += took;
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        for (topic, payload) in waiting {
+            if let Err(e) = self.event_bus.emit(&topic, &payload) {
+                tracing::warn!(error = %e, %topic, "event from another thread not delivered");
             }
         }
-        result
     }
 
     /// Returns `true` when `mod_id` is disabled for the currently loaded save (e.g. `FX-E409`).
@@ -754,7 +774,9 @@ impl HostShared {
         };
 
         // Temporarily lift memory cap during teardown so Lua registry cleanup cannot fail.
-        let _ = vm.lua.set_memory_limit(0);
+        if let Some(_gate) = self.lua_gate.enter(CALL_WAIT) {
+            let _ = vm.lua.set_memory_limit(0);
+        }
         // Leases first, so their effects (paused AI, hidden equipment) are undone and other
         // mods can take them; the quarantined mod is not called back.
         self.leases.release_mod(
@@ -821,6 +843,7 @@ impl HostShared {
         {
             return Err(unavailable());
         }
+        let _gate = self.lua_gate.enter(CALL_WAIT).ok_or_else(unavailable)?;
         let timed = in_frame_mode().then(Instant::now);
         let result = {
             let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
@@ -907,7 +930,7 @@ impl HostShared {
         self.invoke_mod_callback_inner(weak_vm, true, call)
     }
 
-    fn invoke_mod_callback_inner<R, F>(
+    pub(crate) fn invoke_mod_callback_inner<R, F>(
         &self,
         weak_vm: &Weak<ModVmHandle>,
         record_non_frame: bool,
@@ -917,6 +940,17 @@ impl HostShared {
         F: FnOnce(&ModVmHandle) -> LuaResult<R>,
     {
         let vm = weak_vm.upgrade()?;
+        let Some(_gate) = self.lua_gate.enter(CALL_WAIT) else {
+            self.record_log(
+                &vm.mod_id,
+                "warn",
+                format!(
+                    "FX-W414: a callback of this mod was skipped, because a hook on another thread kept Lua busy for {} ms",
+                    CALL_WAIT.as_millis()
+                ),
+            );
+            return None;
+        };
         if !vm.alive.load(Ordering::Acquire)
             || vm.quota.frame_blocked()
             || self.is_save_disabled(&vm.mod_id)
@@ -1084,6 +1118,8 @@ mod quarantine_exhaustiveness_tests {
             next_cb_token: _,
             handles: _,
             pending_unref: _,
+            given_up: _,
+            hook_driver: _,
             config: _,
             config_source: _,
             scheduler: _,

@@ -18,6 +18,7 @@ fablex-scene.workspace = true
 fablex-character.workspace = true
 fablex-addrlib.workspace = true
 mlua.workspace = true
+parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 semver.workspace = true

@@ -865,7 +865,7 @@ The message names the key that opens it.
 
 The message names the key that opens it.
 
-### `FX-I060`: FableExt hooked a game save, load or world-loaded function
+### `FX-I060`: FableExt hooked a game save, load, world-loaded or update function
 
 Normal. Mod save data and world-ready events now come straight from the game.
 
@@ -1013,6 +1013,18 @@ The named mod's native plugin has used more time per frame than `lua.slow_mod_ms
 1. If your game stutters, try disabling the mod named in the message.
 
 *For the mod's author:* Run `perf` in the console: it shows your average, last and peak time per frame and which call was slowest. Time inside your own hooks is not included.
+
+### `FX-I414`: The game calls a hooked function from several threads
+
+Normal. A Lua mod changes a game function that the game calls from more than one of its threads.
+
+### `FX-W414`: A Lua mod missed some game calls
+
+The named mod changes a game function, but other Lua code was running when the game called it. Those calls went on without the mod's change.
+
+1. Nothing to do unless the mod misbehaves; then report the log to its author.
+
+*For the mod's author:* Run `hooks` in the console to see how many calls were skipped. Keep callbacks short, move heavy work into tasks, and don't hook functions that the game calls thousands of times per frame.
 
 ### `FX-W420`: A mod exceeded a co-save data limit
 

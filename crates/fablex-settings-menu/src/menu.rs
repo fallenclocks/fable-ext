@@ -549,7 +549,7 @@ fn draw_core_settings_page(
             );
         }
 
-        let tick_sources = ["present", "game_update"];
+        let tick_sources = ["auto", "present", "game_update"];
         let mut ts_idx = tick_sources
             .iter()
             .position(|&s| s == cfg.tick_source)

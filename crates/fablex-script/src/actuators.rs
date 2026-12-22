@@ -21,6 +21,7 @@ use fablex_bridge_api::{
 use mlua::{Result as LuaResult, Table, Value};
 use serde_json::{json, Value as JsonValue};
 
+use crate::hook_calls::in_hook_on_other_thread;
 use crate::runtime::{HostShared, ModVmHandle};
 use crate::sandbox::{json_to_lua, lua_to_json};
 
@@ -52,6 +53,14 @@ pub(crate) fn execute_actuator(
             kind.default_persistence(),
             ActuatorRefusalReason::PurePhase,
             msg,
+        );
+    }
+
+    if in_hook_on_other_thread() {
+        return ActuatorOutcome::refused(
+            kind.default_persistence(),
+            ActuatorRefusalReason::WrongThread,
+            "the game called this hook from another thread than the frame thread; use fablex.after(0, fn)".to_owned(),
         );
     }
 
@@ -441,7 +450,7 @@ fablex.contracts = FablexContracts\n\n\
 ---@class FablexActuatorOutcome\n\
 ---@field status \"accepted\"|\"unavailable\"|\"refused\"\n\
 ---@field persistence \"ephemeral\"|\"vanilla_state\"|\"mod_state\"\n\
----@field reason? \"invalid_argument\"|\"pure_phase\"|\"suspended\"|\"isolation\"\n\
+---@field reason? \"invalid_argument\"|\"pure_phase\"|\"wrong_thread\"|\"suspended\"|\"isolation\"\n\
 ---@field detail? string\n\
 ---@field result? FablexJsonValue\n\n\
 ---@class FablexAct\n\

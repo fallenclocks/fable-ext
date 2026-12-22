@@ -1477,57 +1477,8 @@ pub(crate) fn stage0_armed(
     for line in lifecycle.log_lines() {
         emit_log(&mods_dir, cw, &line);
     }
-    set_active_tick_source(TickSource::Present);
-    if boot_cfg.tick_source == TickSource::GameUpdate {
-        match crate::lifecycle::bind_game_update(
-            &addressing,
-            Arc::new(|dt| {
-                let _ = on_tick_from_source(TickSource::GameUpdate, dt);
-            }),
-        ) {
-            Ok(true) => {
-                set_active_tick_source(TickSource::GameUpdate);
-                emit_log(
-                    &mods_dir,
-                    cw,
-                    &serde_json::json!({
-                        "code": "FX-I060",
-                        "level": "info",
-                        "component": "fablex-lifecycle",
-                        "message": "Tick source switched to game.update",
-                        "id": crate::lifecycle::ID_GAME_UPDATE,
-                    })
-                    .to_string(),
-                );
-            }
-            Ok(false) => {
-                emit_log(
-                    &mods_dir,
-                    cw,
-                    &serde_json::json!({
-                        "level": "info",
-                        "component": "fablex-lifecycle",
-                        "message": "tick_source = \"game_update\" requested, but game.update is not defined in the ID table yet; keeping present",
-                        "id": crate::lifecycle::ID_GAME_UPDATE,
-                    })
-                    .to_string(),
-                );
-            }
-            Err(why) => {
-                emit_log(
-                    &mods_dir,
-                    cw,
-                    &serde_json::json!({
-                        "code": "FX-W060",
-                        "level": "warn",
-                        "component": "fablex-lifecycle",
-                        "message": format!("Lifecycle hook not bound: {why}; keeping present tick source"),
-                        "id": crate::lifecycle::ID_GAME_UPDATE,
-                    })
-                    .to_string(),
-                );
-            }
-        }
+    if let Some(line) = bind_tick_source(&addressing, boot_cfg.tick_source) {
+        emit_log(&mods_dir, cw, &line.to_string());
     }
     log_startup_step(
         &mods_dir,
@@ -2379,14 +2330,96 @@ pub fn set_active_tick_source(source: TickSource) {
         TickSource::GameUpdate => 1,
     };
     ACTIVE_TICK_SOURCE.store(raw, Ordering::Release);
+    PRESENT_US_WITHOUT_UPDATE.store(0, Ordering::Release);
+}
+
+/// Picks the tick source from `[boot] tick_source` (`None` = `auto`) and the ID table, and hooks
+/// `game.update` if that is it. Returns a log line if there is something to report.
+pub fn bind_tick_source(
+    addressing: &crate::addressing::AddressingHost,
+    configured: Option<TickSource>,
+) -> Option<serde_json::Value> {
+    set_active_tick_source(TickSource::Present);
+    if configured == Some(TickSource::Present) {
+        return None;
+    }
+    let bound = crate::lifecycle::bind_game_update(
+        addressing,
+        Arc::new(|dt| {
+            let _ = on_tick_from_source(TickSource::GameUpdate, dt);
+        }),
+    );
+    let (code, level, message) = match bound {
+        Ok(true) => {
+            set_active_tick_source(TickSource::GameUpdate);
+            ("FX-I060", "info", "Tick source: game.update".to_owned())
+        }
+        Ok(false) if configured.is_none() => return None,
+        Ok(false) => (
+            "FX-W060",
+            "warn",
+            "tick_source = \"game_update\" is set, but game.update is not in the ID table yet; keeping present".to_owned(),
+        ),
+        Err(why) => (
+            "FX-W060",
+            "warn",
+            format!("Lifecycle hook not bound: {why}; keeping present tick source"),
+        ),
+    };
+    Some(serde_json::json!({
+        "code": code,
+        "level": level,
+        "component": "fablex-lifecycle",
+        "message": message,
+        "id": crate::lifecycle::ID_GAME_UPDATE,
+    }))
+}
+
+/// `Present` takes over when the game has not called `game.update` for this long, as in a menu
+/// or a loading screen, or when the ID names the wrong function.
+const UPDATE_SILENT_US: u64 = 1_000_000;
+
+/// Frame time that `Present` has seen since the last `game.update`.
+static PRESENT_US_WITHOUT_UPDATE: AtomicU64 = AtomicU64::new(0);
+
+/// Returns `true` if `source` may tick now.
+fn may_tick(source: TickSource, dt_seconds: f32) -> bool {
+    match (active_tick_source(), source) {
+        (TickSource::Present, TickSource::Present) => true,
+        (TickSource::Present, TickSource::GameUpdate) => false,
+        (TickSource::GameUpdate, TickSource::GameUpdate) => {
+            PRESENT_US_WITHOUT_UPDATE.store(0, Ordering::Release);
+            true
+        }
+        (TickSource::GameUpdate, TickSource::Present) => {
+            let frame_us = (dt_seconds.clamp(0.0, 0.25) * 1_000_000.0) as u64;
+            let before = PRESENT_US_WITHOUT_UPDATE.fetch_add(frame_us, Ordering::AcqRel);
+            if before < UPDATE_SILENT_US && before + frame_us >= UPDATE_SILENT_US {
+                static TOLD: std::sync::Once = std::sync::Once::new();
+                TOLD.call_once(|| {
+                    crate::runtime_log::enqueue_active_raw(
+                        serde_json::json!({
+                            "code": "FX-I060",
+                            "level": "info",
+                            "component": "fablex-lifecycle",
+                            "message": "The game has not called game.update for a second; Present ticks mods until it does",
+                            "id": crate::lifecycle::ID_GAME_UPDATE,
+                        })
+                        .to_string(),
+                    );
+                });
+            }
+            before + frame_us >= UPDATE_SILENT_US
+        }
+    }
 }
 
 /// Drives one frame tick from `source` (`Present` or `GameUpdate`, `#271`).
 ///
-/// Returns `false` if `source` is not the active tick source or if another tick is already in
+/// Returns `false` if it is not `source`'s turn or if another tick is already in
 /// flight (guaranteeing ticks from the two sources can never overlap).
 pub fn on_tick_from_source(source: TickSource, dt_seconds: f32) -> bool {
-    if active_tick_source() != source {
+    if !may_tick(source, dt_seconds) {
         return false;
     }
     let Some(_in_flight) = TickInFlightGuard::try_acquire() else {
@@ -3003,6 +3036,11 @@ fn selftest_tick_locked(rt: &StageRuntime, dt_seconds: f32) {
         },
     );
     crate::explorer_window::selftest_step(rt.frames_ticked);
+    crate::hook_threads_selftest::selftest_step(
+        crate::addressing::active().map(|a| a as Arc<dyn fablex_addrlib::Addressing>),
+        &live.script_host,
+        rt.frames_ticked,
+    );
     let deferred = crate::selftest::tick(&facts);
     if crate::selftest::wants_contract() {
         // The real bridge: domains it has not implemented against the game report SKIP.

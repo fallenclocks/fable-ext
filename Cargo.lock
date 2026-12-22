@@ -662,6 +662,7 @@ dependencies = [
  "fablex-script",
  "fablex-sdk",
  "mlua",
+ "parking_lot",
  "semver",
  "serde",
  "serde_json",

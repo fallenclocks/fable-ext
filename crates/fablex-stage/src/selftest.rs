@@ -52,7 +52,8 @@ pub const LUA_MOD_ID: &str = "fablex_selftest_lua";
 pub const NATIVE_MOD_ID: &str = "fablex_selftest_native";
 /// Mod ID of the Lua test mod that requires the stand-in ID (reports `lua.addr`).
 pub const LUA_ADDR_MOD_ID: &str = "fablex_selftest_lua_addr";
-/// Mod ID of the Lua test mod that calls a game function (reports `lua.addr_call`).
+/// Mod ID of the Lua test mod that calls a game function (reports `lua.addr_call`) and hooks it
+/// (for `lua.hook_threads`).
 pub const LUA_CALL_MOD_ID: &str = "fablex_selftest_lua_call";
 /// Mod ID of the deliberately broken mod (must be disabled at boot, others unaffected).
 pub const BROKEN_MOD_ID: &str = "fablex_selftest_broken";
@@ -336,6 +337,12 @@ pub const CATALOGUE: &[CaseDef] = &[
         "Lua calls a game function and reads its result",
         Gate::Live,
         Source::Lua,
+    ),
+    case(
+        "lua.hook_threads",
+        "A Lua hook changes the result of a call from a second thread",
+        Gate::Live,
+        Source::Runtime,
     ),
     case(
         "lua.error_contained",
@@ -966,21 +973,19 @@ impl Runner {
                 self.settle("lua.addr", Status::Fail, &detail, f);
             }
         }
-        if self.wants("lua.addr_call") {
+        for case in ["lua.addr_call", "lua.hook_threads"] {
+            if !self.wants(case) {
+                continue;
+            }
             // Same as `lua.addr`, but the table itself may not have the ID.
             if !table_loaded {
-                self.settle(
-                    "lua.addr_call",
-                    Status::Skip,
-                    "no local stand-in ID table",
-                    f,
-                );
+                self.settle(case, Status::Skip, "no local stand-in ID table", f);
             } else if !facts.addr_call_id {
                 let detail = "no function in this EXE is known to be harmless to call";
-                self.settle("lua.addr_call", Status::Skip, detail, f);
+                self.settle(case, Status::Skip, detail, f);
             } else if let Some(codes) = facts.disabled.get(LUA_CALL_MOD_ID) {
                 let detail = format!("{LUA_CALL_MOD_ID} disabled with {codes:?}");
-                self.settle("lua.addr_call", Status::Fail, &detail, f);
+                self.settle(case, Status::Fail, &detail, f);
             }
         }
         if self.wants("canary.runtime") {
@@ -1547,8 +1552,8 @@ mod tests {
 
     #[test]
     fn lua_call_skips_without_the_id_and_fails_when_its_mod_is_disabled() {
-        let status = |addr_call_id: bool, disabled: bool| {
-            let mut r = Runner::in_memory(plan(&["lua.addr_call"]));
+        let status = |case: &str, addr_call_id: bool, disabled: bool| {
+            let mut r = Runner::in_memory(plan(&[case]));
             let mut facts = BootFacts {
                 addr_table: Some(json!({"known_build": true})),
                 addr_call_id,
@@ -1560,15 +1565,17 @@ mod tests {
                     .insert(LUA_CALL_MOD_ID.into(), vec!["FX-E304".into()]);
             }
             r.on_boot(&facts);
-            r.status("lua.addr_call")
+            r.status(case)
         };
-        assert_eq!(status(false, true), Some(Status::Skip));
-        assert_eq!(status(true, true), Some(Status::Fail));
-        // The mod is running: its own report decides.
-        assert!(!matches!(
-            status(true, false),
-            Some(Status::Pass | Status::Fail | Status::Skip)
-        ));
+        for case in ["lua.addr_call", "lua.hook_threads"] {
+            assert_eq!(status(case, false, true), Some(Status::Skip));
+            assert_eq!(status(case, true, true), Some(Status::Fail));
+            // The mod is running: what it does decides.
+            assert!(!matches!(
+                status(case, true, false),
+                Some(Status::Pass | Status::Fail | Status::Skip)
+            ));
+        }
     }
 
     #[test]

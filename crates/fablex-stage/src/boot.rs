@@ -43,15 +43,15 @@ pub const SAFE_MODE_ONCE_FILE: &str = "safe_mode_once";
 
 /// Which host hook drives FableExt's per-frame ticks (`[boot] tick_source`, `#271`).
 ///
-/// `Present` is the default until `game.update` exists in the ID table and has passed the
-/// in-game self-test. Mods must never assume which OS thread is the frame thread.
+/// Without the setting, `game.update` drives them when the ID table has it, else `Present`.
+/// Mods must never assume which OS thread is the frame thread.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TickSource {
-    /// Drive ticks from DXGI `Present` (default).
+    /// Drive ticks from DXGI `Present`.
     #[default]
     Present,
-    /// Drive ticks from the hooked `game.update` simulation tick when defined in the ID table
-    /// (falls back to `Present` when `game.update` is unavailable).
+    /// Drive ticks from the hooked `game.update` simulation tick. `Present` takes over while the
+    /// ID is unavailable or the game does not call it.
     GameUpdate,
 }
 
@@ -65,7 +65,7 @@ impl TickSource {
         }
     }
 
-    /// Parses a `[boot] tick_source` string.
+    /// Parses a `[boot] tick_source` string. `None` for `"auto"` and for unknown values.
     #[must_use]
     pub fn parse_str(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
@@ -182,7 +182,8 @@ pub struct BootConfig {
     /// `boot.safe_mode`: skip all mods (`no_mods`) or native plugins (`no_native`) for debugging (`#277`).
     pub safe_mode: BootSafeMode,
     /// `boot.tick_source`: which hook drives FableExt's per-frame ticks (`present` or `game_update`, `#271`).
-    pub tick_source: TickSource,
+    /// `None` (`auto`, the default) picks `game_update` when the ID table has `game.update`.
+    pub tick_source: Option<TickSource>,
     /// `dev.world_ready_after_frames`: synthetic world-ready for test beds.
     pub dev_world_ready_after_frames: Option<u64>,
     /// `dev.hot_reload`: watch `scripts/` and `_config/` and reload Lua on change.
@@ -246,7 +247,7 @@ impl Default for BootConfig {
             allowed_exes: None,
             stage1_fallback_seconds: DEFAULT_STAGE1_FALLBACK_SECONDS,
             safe_mode: BootSafeMode::Off,
-            tick_source: TickSource::Present,
+            tick_source: None,
             dev_world_ready_after_frames: None,
             dev_hot_reload: false,
             lua_frame_budget_us: DEFAULT_LUA_FRAME_BUDGET_US,
@@ -317,9 +318,7 @@ impl BootConfig {
                 }
             }
             if let Some(ts) = boot.get("tick_source").and_then(toml::Value::as_str) {
-                if let Some(parsed) = TickSource::parse_str(ts) {
-                    cfg.tick_source = parsed;
-                }
+                cfg.tick_source = TickSource::parse_str(ts);
             }
         }
         cfg.lifecycle_save_dir = val
@@ -632,20 +631,17 @@ mod tests {
     // binary under `_bin/fablex.exe` (AUD-02 removed PowerShell from the `.cmd` launcher).
 
     #[test]
-    fn parses_tick_source_with_present_default() {
-        assert_eq!(BootConfig::default().tick_source, TickSource::Present);
-        assert_eq!(
-            BootConfig::parse("[boot]\ntick_source = \"game_update\"\n").tick_source,
-            TickSource::GameUpdate
-        );
-        assert_eq!(
-            BootConfig::parse("[boot]\ntick_source = \"present\"\n").tick_source,
-            TickSource::Present
-        );
-        assert_eq!(
-            BootConfig::parse("[boot]\ntick_source = \"bogus\"\n").tick_source,
-            TickSource::Present
-        );
+    fn parses_tick_source_with_auto_default() {
+        assert_eq!(BootConfig::default().tick_source, None);
+        for (raw, expected) in [
+            ("game_update", Some(TickSource::GameUpdate)),
+            ("present", Some(TickSource::Present)),
+            ("auto", None),
+            ("bogus", None),
+        ] {
+            let toml = format!("[boot]\ntick_source = \"{raw}\"\n");
+            assert_eq!(BootConfig::parse(&toml).tick_source, expected, "{raw}");
+        }
     }
 
     #[test]

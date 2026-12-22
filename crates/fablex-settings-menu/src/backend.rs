@@ -152,7 +152,7 @@ pub struct CoreSettingsSnapshot {
     pub persist_layout: bool,
     /// `[boot] safe_mode` (`"off"`, `"no_native"`, `"no_mods"`).
     pub safe_mode: String,
-    /// `[boot] tick_source` (`"present"`, `"game_update"`).
+    /// `[boot] tick_source` (`"auto"`, `"present"`, `"game_update"`).
     pub tick_source: String,
     /// `[boot] stage1_fallback_seconds`.
     pub stage1_fallback_seconds: i64,
@@ -179,7 +179,7 @@ impl Default for CoreSettingsSnapshot {
             gamepad_menu_chord: "LB+RB+Back".to_owned(),
             persist_layout: true,
             safe_mode: "off".to_owned(),
-            tick_source: "present".to_owned(),
+            tick_source: "auto".to_owned(),
             stage1_fallback_seconds: 30,
             recon: false,
             lua_frame_budget_ms: 2.0,

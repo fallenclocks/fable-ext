@@ -151,6 +151,9 @@ pub(crate) fn build_interop_table(
                     None | Some(Value::Nil) => JsonValue::Null,
                     Some(v) => lua_to_json(&v)?,
                 };
+                if crate::hook_calls::in_hook_on_other_thread() {
+                    return failure(lua_ref, &InteropError::WrongThread(full));
+                }
                 call_result(
                     lua_ref,
                     &caller_quota,
@@ -216,6 +219,9 @@ pub(crate) fn build_interop_table(
                                 &InteropError::ProviderUnavailable(full.clone()),
                             );
                         };
+                        if crate::hook_calls::in_hook_on_other_thread() {
+                            return failure(lua_call, &InteropError::WrongThread(full.clone()));
+                        }
                         call_result(
                             lua_call,
                             &caller_quota,
@@ -353,6 +359,7 @@ pub(crate) fn build_contracts_table(
                 let Some(host_ref) = weak_host.upgrade() else {
                     return Err(LuaError::RuntimeError("script host unloaded".to_owned()));
                 };
+                HostShared::ensure_frame_thread("fablex.contracts.ask")?;
                 let default_rule = match rule {
                     None => None,
                     Some(ref r) => Some(GatherRule::parse(r).ok_or_else(|| {

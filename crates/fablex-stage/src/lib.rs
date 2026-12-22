@@ -15,6 +15,7 @@ pub mod crash_protocol;
 pub mod crashwatch_session;
 pub mod explorer_window;
 pub mod flight_recorder;
+pub mod hook_threads_selftest;
 pub mod hot_reload;
 pub mod inprocess_crash;
 pub mod isolation;
