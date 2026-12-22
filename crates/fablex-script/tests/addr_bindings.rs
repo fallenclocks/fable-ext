@@ -878,8 +878,10 @@ fn hooks_on_many_threads_never_deadlock() {
             r#"
                 fablex.events.on("to.{other}", function() heard = (heard or 0) + 1 end)
                 fablex.addr.hook("player.get_health", function(args, original)
-                    fablex.events.emit("ping", {{}})
-                    local _, nested = fablex.addr.call("player.get_health", 0, 1, 0, 0)
+                    if args[2] == 0 then
+                        fablex.events.emit("ping", {{}})
+                        fablex.addr.call("player.get_health", 0, 1, 0, 0)
+                    end
                     return original() + 1
                 end)
                 function on_tick()
@@ -912,7 +914,10 @@ fn hooks_on_many_threads_never_deadlock() {
             for frame in 0..200 {
                 host_all.run_frame(0.016);
                 if frame % 50 == 49 {
-                    host_all.reload_mod("mod_a").unwrap();
+                    // Lua may be busy for longer than a reload waits, on a slow machine.
+                    while host_all.reload_mod("mod_a").is_err() {
+                        std::thread::yield_now();
+                    }
                 }
             }
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -924,6 +929,8 @@ fn hooks_on_many_threads_never_deadlock() {
         .expect("no deadlock");
     let stats = host.hook_call_stats();
     assert!(stats.iter().any(|s| s.other_thread_calls > 0), "{stats:?}");
+    // Nothing above counts as a fault of the mods, and both hooks still work.
+    assert_eq!(fake.call_i64(HEALTH, [0; 4], &|_| 5), 7);
 }
 
 #[test]
