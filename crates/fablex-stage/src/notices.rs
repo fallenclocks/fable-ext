@@ -93,6 +93,8 @@ struct NoticeQueueInner {
 pub struct NoticeQueue {
     next_id: AtomicU64,
     current_frame: AtomicU64,
+    /// Highest notice ID that the overlay panel has drawn.
+    last_drawn: AtomicU64,
     inner: Mutex<NoticeQueueInner>,
 }
 
@@ -103,6 +105,7 @@ impl NoticeQueue {
         Self {
             next_id: AtomicU64::new(1),
             current_frame: AtomicU64::new(0),
+            last_drawn: AtomicU64::new(0),
             inner: Mutex::new(NoticeQueueInner {
                 active: VecDeque::new(),
                 history: VecDeque::new(),
@@ -122,6 +125,12 @@ impl NoticeQueue {
     #[must_use]
     pub fn current_frame(&self) -> u64 {
         self.current_frame.load(Ordering::Acquire)
+    }
+
+    /// ID of the newest notice that the overlay has drawn, `0` before the first one.
+    #[must_use]
+    pub fn last_drawn(&self) -> u64 {
+        self.last_drawn.load(Ordering::Acquire)
     }
 
     /// Pushes a notice with [`DEFAULT_NOTICE_TTL_SECS`] wall-clock duration, logging it unconditionally.
@@ -277,6 +286,7 @@ impl NoticeQueue {
         let cb: UiDrawCallback = Arc::new(move |ctx| {
             let frame = queue.current_frame.load(Ordering::Acquire);
             for notice in queue.visible_at(frame) {
+                queue.last_drawn.fetch_max(notice.id, Ordering::AcqRel);
                 ctx.commands.push(format!(
                     "[{}] {}: {}",
                     notice.severity.as_str().to_uppercase(),
@@ -285,7 +295,7 @@ impl NoticeQueue {
                 ));
             }
         });
-        overlay.register_panel("fablex.notices", "FableExt Notices", cb)
+        overlay.register_panel("fablex_notices", "FableExt Notices", cb)
     }
 }
 

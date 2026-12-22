@@ -589,8 +589,8 @@ jobs:
             Copy-Item "$stageRoot/version.dll" "$runDir/version.dll" -Force
             Copy-Item "$stageRoot/FableExtMods/_bin/*" "$modsDir/_bin/" -Force
             if ($mode -eq "hdr-resize") {
-              # The overlay ships off by default; turn it on (with recon) to exercise it.
-              Set-Content -Encoding UTF8 "$modsDir/_config/fablex.toml" "[ui]`noverlay_enabled = true`n[fablex]`nrecon = true`n"
+              # No [ui] line: the overlay has to draw on the built-in default.
+              Set-Content -Encoding UTF8 "$modsDir/_config/fablex.toml" "[fablex]`nrecon = true`n"
             }
 
             Push-Location $runDir

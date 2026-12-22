@@ -20,8 +20,8 @@ FableExt is a requirement for other mods. It doesn't change the game by itself. 
 [*][b]Lua scripting[/b] (main language) and [b]native plugins[/b] through a C ABI, so you can use Rust, C, C++ or anything that speaks C.
 [*][b]Runtime asset replacement:[/b] replace meshes and textures at load time, with no rebuild step and no repacking of game archives.
 [*][b]Co-saves:[/b] store your mod's data next to the player's save.
-[*][b]Mod settings menu[/b] (F10, opt-in: turn on the overlay): describe your settings once in [font=Courier New]config.ui.toml[/font] and players get a page of toggles, sliders and key bindings.
-[*][b]In-game console[/b] for testing commands (opt-in: turn on the overlay).
+[*][b]Mod settings menu[/b] (F10): describe your settings once in [font=Courier New]config.ui.toml[/font] and players get a page of toggles, sliders and key bindings.
+[*][b]In-game console[/b] for testing commands.
 [*][b]Fault isolation:[/b] a mod that keeps hitting errors is paused, then switched off for the session. The game and the other mods keep running.
 [*][b]Crash reports[/b] that name the mod most likely at fault (with a plain-English [font=Courier New]SUMMARY.txt[/font]), written automatically by the built-in in-process crash handler (or with full out-of-process [font=Courier New]crash.dmp[/font] minidumps via the optional Diagnostics & Crash Watcher add-on), plus conflict reports in MO2.
 [*][b]SDK and docs:[/b] [font=Courier New]fablex new[/font] scaffolds a mod in Lua, Rust or C++ (using the full developer CLI in the SDK archive on [url=https://github.com/fallenclocks/fable-ext/releases]GitHub Releases[/url]). Full docs at [url=https://fablex.dev]fablex.dev[/url].

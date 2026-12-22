@@ -14,11 +14,11 @@ pub const FX_E310_CODE: &str = "FX-E310";
 /// Configuration governing `forzatech-bridge` runtime hooks, overlay, VFS, and recon mode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BridgeConfig {
-    /// Controls whether the DX12 ImGui overlay is enabled. Off by default until the overlay
-    /// is verified on real hardware (AMD, frame generation); the stage logs `FX-E310` only
-    /// when it was turned off on purpose.
+    /// Controls whether the DX12 ImGui overlay is enabled. Off here, so that a host has to ask
+    /// for it; the runtime turns it on unless `ui.overlay_enabled = false` or safe mode.
     pub overlay_enabled: bool,
-    /// The overlay was turned off on purpose (safe mode or explicit `overlay_enabled = false`);
+    /// The overlay was turned off on purpose (safe mode, `overlay_enabled = false` or the
+    /// boot-loop guard);
     /// the bridge logs `FX-E310` only in that case.
     #[serde(default)]
     pub overlay_safe_mode: bool,
@@ -149,9 +149,9 @@ impl Default for BridgeConfig {
 pub fn emit_safe_mode_fx_e310(mods_dir: Option<&Path>, reason: &str) {
     warn!(
         code = FX_E310_CODE,
-        reason, "[FX-E310] DX12 ImGui overlay disabled by safe mode: {reason}"
+        reason, "[FX-E310] DX12 ImGui overlay off: {reason}"
     );
-    eprintln!("[FX-E310] DX12 ImGui overlay disabled by safe mode: {reason}");
+    eprintln!("[FX-E310] DX12 ImGui overlay off: {reason}");
 
     let Some(dir) = mods_dir else {
         return;
@@ -166,7 +166,7 @@ pub fn emit_safe_mode_fx_e310(mods_dir: Option<&Path>, reason: &str) {
             "code": FX_E310_CODE,
             "level": "warn",
             "component": "forzatech-bridge",
-            "message": format!("DX12 ImGui overlay disabled by safe mode: {reason}"),
+            "message": format!("DX12 ImGui overlay off: {reason}"),
         });
         let _ = writeln!(f, "{entry}");
     }

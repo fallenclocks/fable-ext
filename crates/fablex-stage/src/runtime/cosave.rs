@@ -173,8 +173,9 @@ pub(super) fn rotate_cosave_backups(sidecar: &Path, backup_count: usize) {
     }
 }
 
-/// Surfaces a co-save warning or error (`FX-E403`, `FX-W036`, `FX-E409`) as a wall-clock
-/// overlay notice so players see save-safety alerts immediately in-game.
+/// Surfaces a co-save warning or error (`FX-E403`, `FX-W036`, `FX-W060`, `FX-E409`) as a
+/// wall-clock overlay notice so players see save-safety alerts immediately in-game. If the
+/// overlay does not draw it, the next start shows it ([`crate::player_message`]).
 pub(super) fn push_cosave_notice(
     rt: &StageRuntime,
     code: &str,
@@ -182,7 +183,7 @@ pub(super) fn push_cosave_notice(
     severity: crate::notices::NoticeSeverity,
     message: impl Into<String>,
 ) {
-    rt.notices.push_with_duration(
+    let notice = rt.notices.push_with_duration(
         code,
         mod_id,
         severity,
@@ -190,6 +191,17 @@ pub(super) fn push_cosave_notice(
         rt.frames_ticked,
         Duration::from_secs(10),
     );
+    crate::player_message::remember_save_warning(&rt.mods_dir, code, &notice.message);
+    rt.undrawn_save_warning.store(notice.id, Ordering::Release);
+}
+
+/// Run every tick: once the overlay has drawn the newest save warning, the player knows.
+pub(super) fn forget_drawn_save_warnings(rt: &StageRuntime) {
+    let undrawn = rt.undrawn_save_warning.load(Ordering::Acquire);
+    if undrawn != 0 && rt.notices.last_drawn() >= undrawn {
+        rt.undrawn_save_warning.store(0, Ordering::Release);
+        crate::player_message::forget_save_warnings(&rt.mods_dir);
+    }
 }
 
 pub(super) fn file_stat_key(path: &Path) -> Option<(u64, std::time::SystemTime)> {
@@ -1749,6 +1761,15 @@ pub(super) fn paused_save_error(rt: &StageRuntime) -> String {
         })
         .to_string(),
     );
+    if !rt.pause_noticed.swap(true, Ordering::AcqRel) {
+        push_cosave_notice(
+            rt,
+            "FX-W060",
+            None,
+            crate::notices::NoticeSeverity::Warn,
+            "The data of your mods is not being saved, because FableExt could not tell which save you loaded. Load a save again to resume.",
+        );
+    }
     message.to_owned()
 }
 
@@ -2163,6 +2184,7 @@ pub(super) fn game_loaded_locked(rt: &mut StageRuntime, path: Option<&Path>) -> 
     store.clear_journal();
     *live.cosave.lock().unwrap_or_else(|e| e.into_inner()) = store;
     rt.awaiting_save_path = false;
+    rt.pause_noticed.store(false, Ordering::Release);
     live.script_host.set_cosave_pairing(pairing_state);
     live.script_host.set_save_disabled_mods(save_disabled);
     // Mods whose declarative co-save migration failed are now save-disabled too: keep their

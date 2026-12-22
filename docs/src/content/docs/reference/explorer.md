@@ -9,7 +9,7 @@ The same data is in three places:
 
 | Where | How |
 | :-- | :-- |
-| In-game window | Press **F9** (`ui.explorer_hotkey`). Tabs: **Types**, **IDs**, **Inspect**. Every ID and type name has a **Copy** button. Needs the overlay (`ui.overlay_enabled = true`). |
+| In-game window | Press **F9** (`ui.explorer_hotkey`). Tabs: **Types**, **IDs**, **Inspect**. Every ID and type name has a **Copy** button. Not there with `ui.overlay_enabled = false`. |
 | Console | `types [filter]`, `type <name>`, `ids [filter]`, `inspect <0xaddress or data ID>`. See [Console](/reference/console/). |
 | Command line | `fablex explore --mock ...` (the mock game) or `fablex explore --exe <game.exe> ...` (types and IDs from the EXE on disk). |
 

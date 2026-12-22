@@ -40,7 +40,7 @@ Each line starts with `[ OK ]`, `[INFO]`, `[WARN]` or `[FAIL]`. Fix the `[FAIL]`
 FableExt has two separate safe modes so you can isolate overlay issues and mod crashes independently:
 
 - **Start without mods (`[boot] safe_mode` / `safe_mode_once`):** Create an empty file named `safe_mode_once` in `FableExtMods/_config/` (or double-click **`FableExtMods\Start-FableExt-SafeMode.cmd`** if you installed the optional Diagnostics add-on) to start your **next** launch with zero mods loaded (`FX-W081`); the launch after that loads your mods normally again. To keep it on across launches, set `safe_mode = "no_mods"` (zero mods) or `safe_mode = "no_native"` (Lua and data mods only, no native DLL plugins) under `[boot]` in `FableExtMods/_config/fablex.toml`.
-- **Automatic boot-loop guard (`FX-W080`):** If two consecutive starts crash or exit before the first frame finishes with mods loaded, the third start automatically switches to `no_native` (skipping native DLL plugins) so you can reach the game and run `fablex doctor`. One healthy start clears the guard automatically.
+- **Automatic boot-loop guard (`FX-W080`):** If two consecutive starts crash or exit before the first frame finishes with mods loaded, the third start automatically switches to `no_native` (skipping native DLL plugins) so you can reach the game and run `fablex doctor`. If that start does not finish either, the fourth runs with zero mods and without the in-game overlay, and a Windows message says so. One healthy start clears the guard automatically.
 - **Overlay safe mode (`FABLEX_SAFE_MODE=1` or `--mode safe-mode`):** Turns off only the DX12 ImGui overlay (`FX-E310`). Mods still load and run normally.
 
 ### Asking for help
@@ -580,9 +580,9 @@ The plugin uses address IDs in an area where FableExt has field IDs, but declare
 
 ### `FX-E310`: The in-game overlay is off on purpose
 
-The overlay (console and settings menu) is off because of safe mode or `ui.overlay_enabled = false`. Mods still work.
+The overlay (settings menu, console and warnings) is off because of safe mode or `ui.overlay_enabled = false`, or because the last three starts of the game did not finish. Mods still work. A warning about mod save data that the game could not show appears in a Windows message at the next start.
 
-1. To turn the overlay on, set `overlay_enabled = true` under `[ui]` in FableExtMods/_config/fablex.toml.
+1. To turn the overlay on again, remove the line `overlay_enabled = false` under `[ui]` in FableExtMods/_config/fablex.toml.
 
 ### `FX-E312`: The graphics driver reset while the game was running
 
@@ -921,7 +921,7 @@ Fable updated itself to a version this FableExt release does not list yet. Fable
 
 ### `FX-W080`: FableExt skipped native mods because the last starts did not finish
 
-The last two game starts crashed or closed before the first frame finished with mods loaded, so FableExt's boot-loop guard automatically skipped native (DLL) plugins on this launch to get you back into the game. One healthy start clears the guard.
+The last two game starts crashed or closed before the first frame finished with mods loaded, so FableExt's boot-loop guard automatically skipped native (DLL) plugins on this launch to get you back into the game. If that start does not finish either, the next one runs without any mods and without the in-game overlay. One healthy start clears the guard.
 
 1. Run `fablex doctor` to see if a crash report blames a specific native mod.
 2. Disable or update recently installed native (DLL) mods, then start the game once to clear the guard automatically.

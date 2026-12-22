@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 mod recovery;
 mod rejected;
 mod save_folder;
+mod save_warnings;
 mod save_work;
 mod unread;
 
@@ -76,6 +77,7 @@ fn check_pending_save_isolation(core: &'static str) {
         crash_recovery,
         save_folder::a_cosave_next_to_its_save_is_still_read,
         save_folder::two_playthroughs_that_use_one_slot,
+        save_warnings::the_next_start_shows_what_the_overlay_did_not,
     ];
     run_cases(core, cases);
 }

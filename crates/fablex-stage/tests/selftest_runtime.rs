@@ -67,7 +67,7 @@ fn run() {
     fs::create_dir_all(mods_dir.join("_selftest")).unwrap();
     fs::write(
         mods_dir.join("_config/fablex.toml"),
-        "[boot]\nstage1_fallback_seconds = 0\n[dev]\nhot_reload = true\n[selftest]\nenabled = true\n",
+        "[boot]\nstage1_fallback_seconds = 0\n[dev]\nhot_reload = true\n[selftest]\nenabled = true\n[ui]\noverlay_enabled = false\n",
     )
     .unwrap();
     let plan = serde_json::json!({

@@ -82,7 +82,8 @@ WINEDLLOVERRIDES="winhttp=n,b" %command%
 
 ## Safe-Mode & Recon Flags
 
-- **DX12 Overlay (off by default):** The in-game overlay ships disabled until it has been verified on real hardware (AMD GPUs, frame generation). Set `ui.overlay_enabled = true` in `FableExtMods/_config/fablex.toml` to try it. The file FableExt creates leaves this line commented out, so you get the new default if an update turns the overlay on. Setting it to `false` keeps it off. That, or launching in safe mode, logs `FX-E310`; Tier 1 patches, Tier 2 scripts and Tier 3 plugins stay active either way.
+- **In-game overlay (on by default):** The F10 menu, the console and FableExt's warnings are drawn over the game. If the game crashes or draws wrong with it, set `overlay_enabled = false` under `[ui]` in `FableExtMods/_config/fablex.toml`. That, or launching in overlay safe mode, logs `FX-E310`; Tier 1 patches, Tier 2 scripts and Tier 3 plugins stay active either way. FableExt also leaves the overlay off by itself for one start when the last three starts of the game did not finish.
+- **Save warnings without the overlay:** If FableExt could not show a warning about mod save data in the game, a Windows message shows it at the next start.
 - **Launch-Day Recon Mode:** Set `[fablex] recon = true` in `FableExtMods/_config/fablex.toml` to log loaded modules, static imports, `CreateFileW` / `IDStorageFactory::OpenFile` paths, DX12 swapchain formats, NVIDIA Streamline detection, and signature resolution results to `FableExtMods/_runtime/logs/recon.log`, with a summary in `recon_report.json` written when the game exits.
 
 ## Next Steps

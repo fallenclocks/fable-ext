@@ -647,9 +647,9 @@
   {
     "code": "FX-E310",
     "title": "The in-game overlay is off on purpose",
-    "meaning": "The overlay (console and settings menu) is off because of safe mode or `ui.overlay_enabled = false`. Mods still work.",
+    "meaning": "The overlay (settings menu, console and warnings) is off because of safe mode or `ui.overlay_enabled = false`, or because the last three starts of the game did not finish. Mods still work. A warning about mod save data that the game could not show appears in a Windows message at the next start.",
     "player_steps": [
-      "To turn the overlay on, set `overlay_enabled = true` under `[ui]` in FableExtMods/_config/fablex.toml."
+      "To turn the overlay on again, remove the line `overlay_enabled = false` under `[ui]` in FableExtMods/_config/fablex.toml."
     ],
     "author_fix": "",
     "audience": "status"
@@ -1170,7 +1170,7 @@
   {
     "code": "FX-W080",
     "title": "FableExt skipped native mods because the last starts did not finish",
-    "meaning": "The last two game starts crashed or closed before the first frame finished with mods loaded, so FableExt's boot-loop guard automatically skipped native (DLL) plugins on this launch to get you back into the game. One healthy start clears the guard.",
+    "meaning": "The last two game starts crashed or closed before the first frame finished with mods loaded, so FableExt's boot-loop guard automatically skipped native (DLL) plugins on this launch to get you back into the game. If that start does not finish either, the next one runs without any mods and without the in-game overlay. One healthy start clears the guard.",
     "player_steps": [
       "Run `fablex doctor` to see if a crash report blames a specific native mod.",
       "Disable or update recently installed native (DLL) mods, then start the game once to clear the guard automatically."

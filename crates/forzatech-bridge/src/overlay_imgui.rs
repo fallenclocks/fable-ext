@@ -699,6 +699,38 @@ pub fn draw_windows(ui: &Ui, registry: &OverlayUiRegistry) -> WindowsDrawn {
     draw_windows_scaled(ui, registry, 1.0)
 }
 
+/// Width at which a panel line wraps, at 100% scale. Never more than half the screen.
+const PANEL_WRAP_WIDTH: f32 = 560.0;
+
+/// Draws the corner window with the lines of the overlay panels, such as FableExt's notices.
+/// Returns its size, or `None` when ImGui skipped it.
+pub fn draw_panels(
+    ui: &Ui,
+    titles: &[String],
+    lines: &[String],
+    ui_scale: f32,
+) -> Option<[f32; 2]> {
+    let pad = 12.0 * ui_scale;
+    let wrap = (PANEL_WRAP_WIDTH * ui_scale).min(ui.io().display_size[0] / 2.0);
+    ui.window("FableExt")
+        .position([pad, pad], Condition::FirstUseEver)
+        .always_auto_resize(true)
+        .focus_on_appearing(false)
+        .build(|| {
+            let _wrap = ui.push_text_wrap_pos_with_pos(wrap);
+            for title in titles {
+                ui.text(title);
+            }
+            for line in lines {
+                match crate::overlay_layout::notice_line_color(line) {
+                    Some(rgba) => ui.text_colored(rgba, line),
+                    None => ui.text(line),
+                }
+            }
+            ui.window_size()
+        })
+}
+
 /// Draws every open registry window into the current ImGui frame using `ui_scale` for
 /// HiDPI / ultrawide window sizing and propagating per-frame Escape suppression.
 ///
@@ -766,6 +798,9 @@ mod tests {
     use fablex_bridge_api::{WindowDrawCallback, WindowSpec};
     use std::sync::{Arc, Mutex as StdMutex};
 
+    /// ImGui allows one context at a time.
+    static ONE_CONTEXT: StdMutex<()> = StdMutex::new(());
+
     fn ctx() -> imgui::Context {
         let mut c = imgui::Context::create();
         c.set_ini_filename(None);
@@ -792,7 +827,33 @@ mod tests {
 
     // The input queue is process-global: run the ImGui scenarios in one test.
     #[test]
+    fn a_long_notice_wraps_and_stays_on_the_screen() {
+        let _one = ONE_CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = ctx();
+        let titles = ["FableExt Notices".to_owned()];
+        let mut size = |line: &str| {
+            let lines = [line.to_owned()];
+            let mut size = [0.0; 2];
+            // ImGui fits the window to its content over the first frames.
+            for _ in 0..4 {
+                size = draw_panels(c.new_frame(), &titles, &lines, 1.0).expect("drawn");
+                let _ = c.render();
+            }
+            size
+        };
+        let short = size("[WARN] FX-W060: paused");
+        let long = size(&format!(
+            "[WARN] FX-W060: {}",
+            "a mod's data was not saved. ".repeat(20)
+        ));
+        assert!(long[0] < 640.0, "{long:?}");
+        assert!(long[1] > short[1] * 2.0, "{long:?} next to {short:?}");
+        assert_eq!(size("[WARN] FX-W060: paused"), short, "shrinks again");
+    }
+
+    #[test]
     fn imgui_windows_take_typing_history_and_close() {
+        let _one = ONE_CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
         clear_input();
         let reg = OverlayUiRegistry::default();
         let submitted = Arc::new(StdMutex::new(Vec::<String>::new()));

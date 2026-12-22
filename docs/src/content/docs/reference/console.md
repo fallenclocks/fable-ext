@@ -7,17 +7,18 @@ The in-game console is a window in the FableExt overlay. It shows `fablex.log.*`
 
 ## Opening the console
 
-1. Turn the overlay on in `FableExtMods/_config/fablex.toml` (it is off by default):
+1. In game, press the toggle key: the key left of 1 (`` ` `` or `~` on US keyboards). The runtime log says which key it is (`FX-I050`).
+2. Type a command or Lua and press Enter. Up and Down recall earlier lines.
+3. Press the toggle key again, or Escape, to close it.
 
-   ```toml
-   [ui]
-   overlay_enabled = true
-   console_hotkey = "Grave"   # the default: the key left of 1 (` or ~ on US keyboards)
-   ```
+To use another key, set it in `FableExtMods/_config/fablex.toml`:
 
-2. In game, press the toggle key. The runtime log says which key it is (`FX-I050`).
-3. Type a command or Lua and press Enter. Up and Down recall earlier lines.
-4. Press the toggle key again, or Escape, to close it.
+```toml
+[ui]
+console_hotkey = "F1"   # the default is "Grave"
+```
+
+The console is part of the overlay, so it is not there with `overlay_enabled = false`.
 
 While the console is open the game does not see your keyboard, mouse or controller: typing `w` does not move your character, and the camera stays still while you move the mouse. Keys you were holding when you opened it are released for the game, so nothing stays stuck. Closing the console gives the game its input back.
 
