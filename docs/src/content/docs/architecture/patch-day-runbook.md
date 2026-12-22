@@ -64,7 +64,7 @@ If an optional ID cannot be fixed today, merging without it is fine: the build e
 
 ## Hotfix: when FableExt itself is broken
 
-Use this when the game doesn't start with FableExt, or crashes in it, on the new build. The [target](/getting-started/release-channels/#after-a-game-patch) is a stable release within 3 days. It is shorter than a full release because nothing else goes in.
+Use this when the game doesn't start with FableExt, or crashes in it, on the new build. It is shorter than a full release because nothing else goes in.
 
 1. **Tell players first.** Add a notice to `docs/src/data/notices.json` saying what is broken and that turning FableExt off (`_config/DISABLE_FABLEX`) lets them play. Pin the same text on the Nexus page.
 2. **Fix only that.** Branch from the last stable tag if `main` has changes that are not ready, otherwise from `main`. No other change goes in, however small.
@@ -74,7 +74,7 @@ Use this when the game doesn't start with FableExt, or crashes in it, on the new
 6. **Upload the runtime zip to Nexus** with *Replace existing file*, so mod managers tell players.
 7. **Take the notice down** once the new file can be downloaded from Nexus.
 
-Never answer a report with a development build. If the fix is only on `main`, it isn't out yet.
+Don't promise players a date, in the notice or in replies. Never answer a report with a development build. If the fix is only on `main`, it isn't out yet.
 
 ## Reading the report
 

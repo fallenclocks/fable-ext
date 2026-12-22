@@ -1,6 +1,6 @@
 ---
 title: Release channels
-description: Which FableExt build to install, how fast fixes arrive after a game patch, and what development builds are for.
+description: Which FableExt build to install, what to expect after a game patch, and what development builds are for.
 ---
 
 Players only ever need the **stable** release. Development builds exist for mod authors who want to try a change early.
@@ -22,12 +22,12 @@ There is no nightly download. A nightly that players are told to use becomes the
 
 ## After a game patch
 
-These are targets, not promises. FableExt is made by volunteers.
+A patch can break two things, and each has its own fix. There is no set time for either: it depends on what the patch changed, and FableExt is made by volunteers.
 
-| What broke | What you need | Target |
-| :--- | :--- | :--- |
-| Mods can't find game functions (`FX-E304`) | A new ID table, a small separate download | Within 2 days of the patch |
-| FableExt itself doesn't start, or crashes the game | A new stable FableExt release | Within 3 days of the patch |
+| What broke | What you need |
+| :--- | :--- |
+| Mods can't find game functions (`FX-E304`) | A new ID table, a small separate download |
+| FableExt itself doesn't start, or crashes the game | A new stable FableExt release |
 
 Until the fix is out, the [Status](/status/) page says what is broken and whether we are working on it. [When Fable updates](/getting-started/game-updates/) explains how to keep playing in the meantime.
 
