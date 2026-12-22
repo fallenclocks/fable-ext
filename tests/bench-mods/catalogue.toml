@@ -271,3 +271,16 @@ level = "effect"
 mod = "bench_clock"
 needs = ["world.game_time_hours"]
 automatic = false
+
+[[check]]
+id = "saves.data_follows_save"
+system = "saves"
+title = "After a load, mod data is the data of that save (save and load a few times while it watches)"
+level = "lasting"
+mod = "bench_saves"
+needs = ["inventory.get_count", "world.game_time_hours"]
+needs_items = ["fable:gold"]
+changes_save = true
+runs = 1
+frames = 2000
+caught_by = ["mod_data_not_rolled_back", "mod_data_lost_on_load"]

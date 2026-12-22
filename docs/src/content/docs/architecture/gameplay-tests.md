@@ -38,6 +38,20 @@ The run folder gets two reports. They hold check names, results, counts and Fabl
 - `bench-report.json` has every check. The script compares it with the last good run in the same game, kept in `%LOCALAPPDATA%\FableExt\bench`, and reports what stopped working (`bench.compare`). A run replaces the last good one only if nothing failed and nothing was left unchecked, so a regression stays visible until it is fixed. See [`fablex bench`](/reference/cli/#fablex-bench).
 - `canary-report.json` has the four checks that [release evidence](/reference/address-library/#review-every-supported-build) needs. Its `origin` is `live` only inside the Steam copy of Fable, with a Fable ID table that lists that exact EXE. Everywhere else it is `stand_in`, and `fablex addrlib verify-release` refuses it.
 
+## What is covered
+
+| Test mod | Checks |
+| :--- | :--- |
+| `bench_files` | The game opens a replaced file. |
+| `bench_hooks` | Calling and hooking a function: wrong arguments, unhooking, two mods on one function, an error inside a hook. |
+| `bench_vitals` | Health, max health, god mode and the damage multiplier. |
+| `bench_items` | Gold and items: exact amounts, spending more than owned, unknown items. |
+| `bench_stats` | Every known stat, one at a time. |
+| `bench_clock` | The clock only moves forward. |
+| `bench_saves` | After a load, mod data is the data of that save. FableExt cannot make the game save or load yet, so save and load a few times when this check starts. It is `SKIP` if nobody does. |
+
+Resizing, alt-tab, HDR, upscaling and frame generation with a window open are part of the [overlay check](/architecture/in-game-self-test/).
+
 ## Add a check
 
 1. Add the check to a test mod in `tests/bench-mods/`, or make a new mod whose ID starts with `bench_`. Copy `scripts/bench.lua` from another test mod unchanged.
@@ -55,4 +69,4 @@ The run folder gets two reports. They hold check names, results, counts and Fabl
 
 Use only the public Lua API. Put no game values in failure messages, because reports are shared.
 
-In CI the tests also run inside a small Windows program with a made-up hero. All checks must pass there, and the release check must still refuse the report because the program is not the real game.
+In CI the tests also run inside a small Windows program with a made-up hero. Every check that needs neither a person nor a saved game must pass there, and the release check must still refuse the report because the program is not the real game.

@@ -72,7 +72,7 @@ fn run() {
     };
     let report = read(REPORT_FILE);
     let checks = report["checks"].as_array().unwrap();
-    assert_eq!(checks.len(), 26, "{report}");
+    assert_eq!(checks.len(), 27, "{report}");
     for check in checks {
         assert_eq!(check["status"], "NOT_MAPPED", "{report}");
     }

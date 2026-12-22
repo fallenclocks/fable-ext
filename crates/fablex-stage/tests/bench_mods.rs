@@ -13,7 +13,7 @@ use fablex_addrlib::{
 use fablex_bridge_api::{
     BridgeResult, BytePattern, CallbackFn, CallbackHandle, EngineBridge, FableRpgBridge,
     GameBuildInfo, GameplayBridge, GameplayOp, HookPoint, InMemoryGameplayBridge, MockEngineBridge,
-    OverrideHandle, OverrideSource, VPath,
+    OverrideHandle, OverrideSource, TimeSkipReason, VPath,
 };
 use fablex_core::bench::{
     Answer, BenchRunner, BuildFacts, Catalogue, Options, Outcome, Tick, FILES_MOD_ID, RESULT_TOPIC,
@@ -64,6 +64,10 @@ enum Fault {
     StatsLinked,
     ClockRunsBackwards,
     ClockNotANumber,
+    ModDataNotRolledBack,
+    ModDataLostOnLoad,
+    /// Not a fault: nobody saves or loads.
+    NobodySaves,
 }
 
 impl Fault {
@@ -93,6 +97,8 @@ impl Fault {
             "stats_linked" => Self::StatsLinked,
             "clock_runs_backwards" => Self::ClockRunsBackwards,
             "clock_not_a_number" => Self::ClockNotANumber,
+            "mod_data_not_rolled_back" => Self::ModDataNotRolledBack,
+            "mod_data_lost_on_load" => Self::ModDataLostOnLoad,
             other => panic!("the catalogue names an unknown broken version '{other}'"),
         }
     }
@@ -119,6 +125,8 @@ struct FaultyGameplay {
     undo: Mutex<Option<Snapshot>>,
     /// Health while [`Fault::HealthPassesMax`] keeps it above max health.
     too_healthy: Mutex<Option<f64>>,
+    /// Hours the loaded save is behind the mock's own clock.
+    clock_back: Mutex<f64>,
 }
 
 impl FaultyGameplay {
@@ -135,6 +143,7 @@ impl FaultyGameplay {
             writes: Mutex::new(0),
             undo: Mutex::new(None),
             too_healthy: Mutex::new(None),
+            clock_back: Mutex::new(0.0),
         }
     }
 
@@ -160,9 +169,12 @@ impl FaultyGameplay {
 
     fn next_frame(&self) {
         self.state.advance_game_time(0.001).unwrap();
-        let Some(old) = self.undo.lock().unwrap().take() else {
-            return;
-        };
+        if let Some(old) = self.undo.lock().unwrap().take() {
+            self.restore(old);
+        }
+    }
+
+    fn restore(&self, old: Snapshot) {
         let s = &self.state;
         s.set_player_max_health(old.max_health).unwrap();
         s.set_player_health(old.health).unwrap();
@@ -317,7 +329,7 @@ impl GameplayBridge for FaultyGameplay {
         self.state.known_stat_ids()
     }
     fn game_time_hours(&self) -> BridgeResult<f64> {
-        let hours = self.state.game_time_hours()?;
+        let hours = self.state.game_time_hours()? - *self.clock_back.lock().unwrap();
         Ok(match self.fault {
             Fault::ClockRunsBackwards => 1000.0 - hours,
             Fault::ClockNotANumber => f64::NAN,
@@ -538,6 +550,57 @@ fn run(fault: Fault, mapped: bool, options: Options) -> Run {
     run_in(fault, mapped, true, options)
 }
 
+/// Someone who saves twice with different gold and loads the saves in turn, one of them
+/// twice, while `bench_saves` watches.
+#[derive(Default)]
+struct Player {
+    since: Option<u64>,
+    saves: Vec<(Snapshot, f64, fablex_sdk::CoSaveStore)>,
+}
+
+impl Player {
+    fn act(&mut self, frame: u64, game: &FaultyGameplay, host: &ScriptHost) {
+        let Some(since) = self.since else { return };
+        match frame - since {
+            10 => self.save(game, host),
+            20 => {
+                game.state.add_item(GOLD, 7).unwrap();
+                game.state
+                    .skip_game_time(5.0, TimeSkipReason::Sleep)
+                    .unwrap();
+                self.save(game, host);
+            }
+            30 => self.load(0, game, host),
+            40 | 50 => self.load(1, game, host),
+            60 => self.load(0, game, host),
+            _ => {}
+        }
+    }
+
+    fn save(&mut self, game: &FaultyGameplay, host: &ScriptHost) {
+        assert!(host.dispatch_lifecycle_global("on_save", None).is_empty());
+        self.saves.push((
+            game.values(),
+            game.state.game_time_hours().unwrap(),
+            host.cosave().lock().unwrap().clone(),
+        ));
+    }
+
+    fn load(&self, slot: usize, game: &FaultyGameplay, host: &ScriptHost) {
+        let (values, hours, data) = &self.saves[slot];
+        game.restore(values.clone());
+        // The mock clock only goes forward, so remember how far back the save is.
+        let ahead = game.state.game_time_hours().unwrap() - hours;
+        *game.clock_back.lock().unwrap() = ahead;
+        match game.fault {
+            Fault::ModDataNotRolledBack => {}
+            Fault::ModDataLostOnLoad => *host.cosave().lock().unwrap() = Default::default(),
+            _ => *host.cosave().lock().unwrap() = data.clone(),
+        }
+        assert!(host.dispatch_lifecycle_global("on_load", None).is_empty());
+    }
+}
+
 /// Same, with or without a loaded save.
 fn run_in(fault: Fault, mapped: bool, world: bool, options: Options) -> Run {
     let game = Arc::new(FaultyGame {
@@ -577,8 +640,10 @@ fn run_in(fault: Fault, mapped: bool, world: bool, options: Options) -> Run {
     };
     let before = game.gameplay.values();
     let mut runner = BenchRunner::new(catalogue(), options, facts);
+    let mut player = Player::default();
     for frame in 1..20_000 {
         game.gameplay.next_frame();
+        player.act(frame, &game.gameplay, &host);
         host.run_frame(1.0 / 60.0);
         for answer in std::mem::take(&mut *inbox.lock().unwrap()) {
             runner.on_answer(&answer, frame);
@@ -597,6 +662,9 @@ fn run_in(fault: Fault, mapped: bool, world: bool, options: Options) -> Run {
             frame * 16,
         );
         if let Some(request) = request {
+            if request.id == "saves.data_follows_save" && fault != Fault::NobodySaves {
+                player.since = Some(frame);
+            }
             host.event_bus()
                 .emit(RUN_TOPIC, &request.payload())
                 .unwrap();
@@ -692,6 +760,13 @@ fn checks_that_need_no_save_run_at_the_main_menu() {
         };
         assert_eq!(run.outcomes()[&check.id], wanted, "{}", check.id);
     }
+}
+
+#[test]
+fn watching_for_saves_that_never_come_is_no_pass() {
+    // The healthy run saves and loads. Without that, there is nothing to judge.
+    let run = run(Fault::NobodySaves, true, throwaway());
+    assert_eq!(run.outcomes()["saves.data_follows_save"], Outcome::Skip);
 }
 
 #[test]
