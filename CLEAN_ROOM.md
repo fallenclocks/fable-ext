@@ -19,6 +19,16 @@ This applies to the repository, pull requests, issues, CI artifacts, CI logs, ca
 - **Names** of game functions, types and fields, and notes on what they do, written by us.
 - **Hashes** of game files (SHA-256 of the EXE, used to recognise builds).
 
+## Reading other projects' code
+
+Several open-source projects for Forza games, which share the ForzaTech engine, are licensed under the GPL. Examples are the `forzatech-formats` crate on crates.io (by another author, not part of FableExt) and Forza Mods AIO.
+
+- You may read them to learn facts about a file format: field order, sizes, magic numbers, compression.
+- You may not copy or translate their code into this repository. FableExt is MPL-2.0 and MIT, and GPL code can't be relicensed. That includes copying with changed names, and asking an AI assistant to port it.
+- Write down the fact in your own words first, then write the code from that note and from your own test files. Credit the project in `THIRD-PARTY.md`.
+
+The Blender add-on is the one exception: it is GPL-3.0-or-later itself and lives in its own folder.
+
 ## How tools keep to it
 
 - Recon, regeneration and self-test tools run on a maintainer's own machine or a self-hosted runner with a legally owned copy of the game. They write only IDs, hashes, names and our own reports. Hosted CI never sees the game.

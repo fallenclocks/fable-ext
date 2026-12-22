@@ -57,6 +57,26 @@ A settings-driven overlay window: a data patch players can tune, a settings page
 
 Shows: `config-driven patches`, `config.ui.toml color & visible_when`, `fablex.ui`, `fablex.input`, `fablex test`, `fomod.toml`.
 
+### Bounty Board
+
+**Intermediate** · [`examples/bounty-board`](https://github.com/fallenclocks/fable-ext/tree/main/examples/bounty-board)
+
+A library mod: other mods post and read bounties through a versioned interface. It keeps the list in the co-save and announces changes as events.
+
+Shows: `provides`, `fablex.interop.provide`, `fablex.cosave`, `fablex.events.emit`.
+
+### Bounty Hunter
+
+**Intermediate** · [`examples/bounty-hunter`](https://github.com/fallenclocks/fable-ext/tree/main/examples/bounty-hunter)
+
+Uses the Bounty Board library: declares what it needs in the manifest, calls the interface, and handles a refused call.
+
+Shows: `dependencies`, `requires_interfaces`, `fablex.interop.get`, `fablex.events.on`.
+
+```bash
+fablex run examples/bounty-board examples/bounty-hunter
+```
+
 ## Rust
 
 ### Playtime Tracker

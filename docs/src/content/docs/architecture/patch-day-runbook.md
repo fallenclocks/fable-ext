@@ -58,7 +58,23 @@ Nothing reaches players without the maintainer's merge. No game file ever enters
 8. Merge. Within a few minutes the `ids-v<N>` release appears with the table, `supported-builds.json` and `SHA256SUMS.txt`.
 9. Upload `fablex-ids-<build>.zip` to the Nexus page as a new version of the optional ID table file (until [`fablex update`](https://github.com/fallenclocks/fable-ext/issues/118) fetches it for players). It overrides the table bundled in the FableExt runtime zip, and the next FableExt release bundles it.
 
+If a new table is not enough because FableExt itself is broken on the new build, use the [hotfix path](#hotfix-when-fableext-itself-is-broken) below.
+
 If an optional ID cannot be fixed today, merging without it is fine: the build entry simply has no offset for it, the runtime tries its signatures, and only mods that need that ID are blocked, with a message naming it.
+
+## Hotfix: when FableExt itself is broken
+
+Use this when the game doesn't start with FableExt, or crashes in it, on the new build. The [target](/getting-started/release-channels/#after-a-game-patch) is a stable release within 3 days. It is shorter than a full release because nothing else goes in.
+
+1. **Tell players first.** Add a notice to `docs/src/data/notices.json` saying what is broken and that turning FableExt off (`_config/DISABLE_FABLEX`) lets them play. Pin the same text on the Nexus page.
+2. **Fix only that.** Branch from the last stable tag if `main` has changes that are not ready, otherwise from `main`. No other change goes in, however small.
+3. **Checks that stay:** green CI, the in-game self-test on the new build, and `verify_release.py` (the release workflow runs it).
+4. **Checks that can wait:** the release candidate, the gameplay tests, the Cyberpunk 2077 run, and VirusTotal, which can run right after publishing.
+5. **Tag the next patch version** (`v0.1.1`). The release workflow publishes it on GitHub. If the build came from a branch, merge the fix into `main` the same day.
+6. **Upload the runtime zip to Nexus** with *Replace existing file*, so mod managers tell players.
+7. **Take the notice down** once the new file can be downloaded from Nexus.
+
+Never answer a report with a development build. If the fix is only on `main`, it isn't out yet.
 
 ## Reading the report
 

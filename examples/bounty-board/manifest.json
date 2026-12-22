@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "mod_id": "bounty-board",
+  "name": "Bounty Board",
+  "version": "1.0.0",
+  "author": "FableExt Contributors",
+  "description": "A small library mod: it keeps a list of bounties that other mods read and add to through the interface bounty-board/bounties.",
+  "license": "MIT",
+  "provides": {
+    "bounties": "1.0.0"
+  },
+  "tiers": {
+    "scripts": [
+      "scripts/init.lua"
+    ]
+  }
+}

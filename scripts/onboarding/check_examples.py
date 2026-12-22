@@ -79,6 +79,9 @@ def load_gallery() -> list[dict]:
         if d in seen:
             fail(f"gallery.toml: {d} is listed twice")
         seen.add(d)
+        for other in e.get("with", []):
+            if not (EXAMPLES / other / "manifest.json").is_file():
+                fail(f"gallery.toml: {d}: 'with' names examples/{other}, which does not exist")
         if not (EXAMPLES / d / "manifest.json").is_file():
             fail(f"gallery.toml: examples/{d}/manifest.json does not exist")
     on_disk = {p.parent.name for p in EXAMPLES.glob("*/manifest.json")}
@@ -99,8 +102,10 @@ def build(mod_dir: Path, kind: str | None) -> None:
         run(["cmake", "--build", build_dir])
 
 
-def mock_run(fablex: Path, mod_dir: Path, expect: list[str], frames: int) -> None:
-    cmd: list[str | Path] = [fablex, "run", mod_dir, "--frames", str(frames)]
+def mock_run(
+    fablex: Path, mod_dir: Path, expect: list[str], frames: int, needs: tuple[Path, ...] = ()
+) -> None:
+    cmd: list[str | Path] = [fablex, "run", *needs, mod_dir, "--frames", str(frames)]
     for e in expect:
         cmd += ["--expect", e]
     run(cmd)
@@ -113,7 +118,8 @@ def check_examples(fablex: Path, only: str | None) -> None:
         print(f"\n== {e['dir']} ({e['language']})", flush=True)
         mod_dir = EXAMPLES / e["dir"]
         build(mod_dir, e.get("build"))
-        mock_run(fablex, mod_dir, e.get("expect", []), int(e.get("frames", 120)))
+        needs = tuple(EXAMPLES / other for other in e.get("with", []))
+        mock_run(fablex, mod_dir, e.get("expect", []), int(e.get("frames", 120)), needs)
 
 
 def check_cpp_wrapper() -> None:
@@ -324,6 +330,9 @@ def gallery_markdown(entries: list[dict]) -> str:
                 out += ["```bash", f"cmake -S examples/{e['dir']} -B examples/{e['dir']}/build",
                         f"cmake --build examples/{e['dir']}/build", f"fablex run examples/{e['dir']}",
                         "```", ""]
+            elif e.get("with"):
+                folders = " ".join(f"examples/{d}" for d in [*e["with"], e["dir"]])
+                out += ["```bash", f"fablex run {folders}", "```", ""]
     out += [
         "## Add your example",
         "",

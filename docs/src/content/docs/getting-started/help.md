@@ -16,6 +16,10 @@ description: Where to ask questions and report bugs, how decisions about FableEx
 
 There is no Discord server for now; GitHub Issues and the Nexus **Posts** tab are watched.
 
+## What we will ask you to install
+
+Only a stable release from Nexus Mods or GitHub releases. Nobody helping you should ask you to install a development build. If a fix exists only there, we owe you a release. See [Release channels](/getting-started/release-channels/).
+
 ## How decisions are made
 
 - Every change goes through a pull request on GitHub. Anyone can open one.

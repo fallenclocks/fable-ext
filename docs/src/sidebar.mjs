@@ -9,6 +9,7 @@ export const sidebar = [
       { label: 'What is FableExt?', slug: 'getting-started/what-is-fableext' },
       { label: 'Status', slug: 'status' },
       { label: 'Download & releases', slug: 'releases' },
+      { label: 'Release channels', slug: 'getting-started/release-channels' },
       { label: 'Install FableExt', slug: 'getting-started/install-for-players' },
       { label: 'Coming from Skyrim or Cyberpunk?', slug: 'getting-started/coming-from-other-games' },
       { label: 'Troubleshooting', slug: 'getting-started/troubleshooting' },

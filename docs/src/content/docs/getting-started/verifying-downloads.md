@@ -58,8 +58,25 @@ sha256sum -c FableExtMods/SHA256SUMS.txt
 Because the DLLs are new and unsigned, Windows Defender may hold `version.dll` or `fablex_core.dll` for a few seconds the first time the game starts while it runs a cloud check. The game launches normally once the check finishes. If your antivirus quarantines a file:
 
 1. Check the file's hash as shown above.
-2. If it matches, restore the file and add an exclusion for the game folder, or report a false positive to your antivirus vendor (for Defender, at the Microsoft Security Intelligence submission site).
+2. If it matches, restore the file and add an exclusion for the game folder, or report a false positive to your antivirus vendor (for Defender, on [Microsoft's file submission page](https://www.microsoft.com/wdsi/filesubmission)).
 3. If it does not match, do not restore it. Download a fresh copy.
+
+Please also [open an issue](https://github.com/fallenclocks/fable-ext/issues) with the FableExt version and the name of the detection, so we can report the release to the antivirus vendor for everyone.
+
+## Smart App Control (Windows 11)
+
+Smart App Control is a separate Windows 11 feature. It blocks apps and DLLs that Microsoft's cloud service doesn't recognize and that have no valid signature. Every new FableExt release starts out like that, so on a PC with Smart App Control on, Windows can block `version.dll`, `fablex_core.dll` or `fablex.exe`.
+
+**Is it on?** Open **Windows Security > App & browser control > Smart App Control settings**. It shows **On**, **Evaluation** or **Off**. In evaluation mode nothing is blocked, but Windows can turn it on by itself later.
+
+**What it looks like:** Windows shows a message that it blocked part of an app, and FableExt doesn't start or stops early. If `version.dll` could still run, `FableExtMods/_runtime/logs/proxy_boot.txt` says that a Windows code integrity policy blocked `fablex_core.dll` (error 4551). `fablex doctor` explains that line, but `fablex.exe` may be blocked too, so look at the file yourself.
+
+**What you can do:** [Microsoft says](https://support.microsoft.com/windows/smart-app-control-faq-285ea03d-fa88-4d56-882e-6698afdb7003) that there is no way to let a single app past Smart App Control. You can:
+
+- leave it on and play without FableExt for now, or
+- turn it off for the whole PC on the same settings page. That removes a protection from everything you run, not only from FableExt. Microsoft's page explains what changes and whether your Windows version lets you turn it back on.
+
+Only turn it off if you are comfortable with that. An exclusion in Windows Defender doesn't help here, and a newer FableExt release isn't recognized any sooner. Signed releases are the real fix.
 
 ## Code signing later
 
