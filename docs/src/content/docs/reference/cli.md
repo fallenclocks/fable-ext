@@ -40,9 +40,16 @@ fablex run [<mod_or_mods_dir>...] [--watch] [--frames <n>] [--world-ready-frame 
 - `--no-gameplay` leaves all of that out, like a game build FableExt has not mapped yet: `is_available()` returns `false` and gameplay calls fail. Use it to check what your mod does then. It does not go with `--repro`, `--record-repro` or `--canary-out`.
 - The mock clock starts at 08:00 on day 1 and runs one in-game minute per real second. Thirty frames after `on_world_ready` the mock player sleeps 8 hours, so `fablex.world.on_time_skipped` handlers run in every session. Lua windows (`fablex.ui.create_window`) are registered and listed with their hotkeys, but not drawn.
 - A session runs `on_init`, `on_world_pre_init`, then `--frames` frames (default 120 at 60 FPS) with `on_world_ready` on frame `--world-ready-frame` (default 1), then `on_shutdown`. Every `fablex.log` line and native log line is printed with its frame number.
-- `--watch` keeps running at about 60 FPS and hot-reloads a mod when you save a `.lua` file under `scripts/`, its `config.defaults.toml`, or its file in `_config/`. If an entry script has a syntax error, its line is reported and the previous version keeps running. If the new version loads but then stops on an error, none of the mod's scripts run until you save a fix. The `reload` line says which of the two happened.
-- `--expect` fails the run (exit `1`) unless some log line contains the text; repeat it for several lines. A plugin that fails to load or a script that stops on an error also fails the run, which makes `fablex run` a one-line CI test for a mod.
-- `--json` prints one JSON report on stdout when the session ends (`passed`, `errors`, `missing_expectations`, `loaded`, `plugins`, `frames` and every log line) and sends the progress lines to stderr. It does not go with `--watch`.
+- `--watch` keeps running at about 60 FPS and hot-reloads a mod when you save a `.lua` file under `scripts/`, its `config.defaults.toml`, or its file in `_config/`. If an entry script has a syntax error, its line is reported and the previous version keeps running. If the new version loads but then stops on an error, none of the mod's scripts run until you save a fix. The `reload` line says which of the two happened. A watch session runs until you stop it, so it only prints: nothing is kept, and it does not go with `--expect`, `--json`, `--repro`, `--record-repro`, `--permute` or `--canary-out`. To check for a line, run the mod once more without `--watch`:
+
+  ```bash
+  fablex run . --watch                    # while you edit
+  fablex run . --expect "God mode on"     # when you want a verdict
+  ```
+
+- `--expect` fails the run (exit `1`) unless some log line contains the text; repeat it for several lines. A plugin that fails to load or a script that stops on an error also fails the run, which makes `fablex run` a one-line CI test for a mod. With `--permute`, the line must appear in every load order.
+- The mock game reads new log lines once per frame and keeps up to 4,096 lines or 4 MiB in between. If a mod logs more than that at once, the oldest lines are lost and the output says how many. A watch session goes on; any other run fails, because it can no longer vouch for what was logged. It then writes no `--record-repro` archive, and a `--canary-out` report says `"passed": false`.
+- `--json` prints one JSON report on stdout when the session ends (`passed`, `errors`, `missing_expectations`, `lost_log_lines`, `loaded`, `plugins`, `frames` and every log line) and sends the progress lines to stderr. It does not go with `--watch`.
 - `fablex run` starts `fablex-mock`, which ships next to `fablex` in the SDK download. From a source checkout, build it with `cargo build -p fablex-stage --features mockgame --bin fablex-mock` (or set `FABLEX_MOCK` to its path).
 
 ## `fablex dev`

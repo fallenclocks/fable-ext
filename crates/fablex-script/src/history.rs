@@ -58,8 +58,9 @@ pub(crate) fn clip_string(text: String, max_bytes: usize) -> String {
     }
 }
 
-/// Text an entry keeps in memory.
-pub(crate) trait TextWeight {
+/// An entry of a [`BoundedHistory`].
+pub trait TextWeight {
+    /// Text the entry keeps in memory, in bytes.
     fn text_bytes(&self) -> usize;
 }
 
@@ -93,7 +94,7 @@ pub struct HistoryBatch<T> {
 
 /// Ring buffer limited by entries and by text bytes.
 #[derive(Debug)]
-pub(crate) struct BoundedHistory<T> {
+pub struct BoundedHistory<T> {
     entries: VecDeque<T>,
     /// Sequence number of the oldest entry held.
     first: u64,
@@ -103,7 +104,9 @@ pub(crate) struct BoundedHistory<T> {
 }
 
 impl<T: TextWeight + Clone> BoundedHistory<T> {
-    pub(crate) fn new(max_entries: usize, max_bytes: usize) -> Self {
+    /// An empty history with both limits.
+    #[must_use]
+    pub fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             entries: VecDeque::new(),
             first: 0,
@@ -114,7 +117,7 @@ impl<T: TextWeight + Clone> BoundedHistory<T> {
     }
 
     /// Adds `entry` and drops the oldest ones over the limits. The newest entry always stays.
-    pub(crate) fn push(&mut self, entry: T) {
+    pub fn push(&mut self, entry: T) {
         self.bytes += entry.text_bytes();
         self.entries.push_back(entry);
         while self.entries.len() > 1
@@ -128,11 +131,14 @@ impl<T: TextWeight + Clone> BoundedHistory<T> {
     }
 
     /// Sequence number the next entry will get. Never goes backwards.
-    pub(crate) fn next_seq(&self) -> u64 {
+    #[must_use]
+    pub fn next_seq(&self) -> u64 {
         self.first + self.entries.len() as u64
     }
 
-    pub(crate) fn since(&self, seq: u64) -> HistoryBatch<T> {
+    /// Entries from sequence number `seq` on, and how many of them are gone.
+    #[must_use]
+    pub fn since(&self, seq: u64) -> HistoryBatch<T> {
         let skip = usize::try_from(seq.saturating_sub(self.first)).unwrap_or(usize::MAX);
         HistoryBatch {
             entries: self.entries.iter().skip(skip).cloned().collect(),

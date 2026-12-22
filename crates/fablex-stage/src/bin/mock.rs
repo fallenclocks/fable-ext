@@ -29,8 +29,8 @@ struct Args {
     /// Keep running and hot-reload Lua and config files when you save them.
     #[arg(long)]
     watch: bool,
-    /// Fail unless some log line contains this text (repeatable).
-    #[arg(long, value_name = "TEXT")]
+    /// Fail unless some log line contains this text (repeatable). Not with --watch.
+    #[arg(long, value_name = "TEXT", conflicts_with = "watch")]
     expect: Vec<String>,
     /// Folder with players' `<mod_id>.toml` config overrides (default: `_config` next to the mods).
     #[arg(long, value_name = "DIR")]

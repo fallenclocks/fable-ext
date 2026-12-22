@@ -70,8 +70,9 @@ pub use frame::{
 };
 pub use gameplay::TIME_SKIPPED_TOPIC;
 pub use history::{
-    clip_text, HistoryBatch, MAX_CONSOLE_LOG_BYTES, MAX_CONSOLE_LOG_LINES, MAX_DIAGNOSTIC_BYTES,
-    MAX_DIAGNOSTIC_FIELD_BYTES, MAX_LOG_MESSAGE_BYTES, MAX_RETAINED_DIAGNOSTICS,
+    clip_text, BoundedHistory, HistoryBatch, TextWeight, MAX_CONSOLE_LOG_BYTES,
+    MAX_CONSOLE_LOG_LINES, MAX_DIAGNOSTIC_BYTES, MAX_DIAGNOSTIC_FIELD_BYTES, MAX_LOG_MESSAGE_BYTES,
+    MAX_RETAINED_DIAGNOSTICS,
 };
 pub use host::{default_entry_script, ScriptHost, ScriptHostOptions};
 pub use interop::{InterfaceInfo, InteropError, InteropInvoker, InteropRegistry, ProviderKind};
