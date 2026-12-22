@@ -44,6 +44,35 @@ pub const fn may_change_file(desired_access: u32, creation_disposition: u32) -> 
         )
 }
 
+/// The folders of the game that runs from `exe`: the one that holds `mods_dir`, and its Steam
+/// install folder, or the folder of the EXE outside Steam.
+#[must_use]
+pub fn game_folders(exe: Option<&Path>, mods_dir: Option<&Path>) -> Vec<PathBuf> {
+    let beside_mods = mods_dir
+        .and_then(|dir| std::path::absolute(dir).ok())
+        .and_then(|dir| dir.parent().map(Path::to_path_buf));
+    let install = exe.and_then(|exe| {
+        steam_install_dir(exe)
+            .map(|(_, install)| install)
+            .or_else(|| exe.parent())
+            .map(Path::to_path_buf)
+    });
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for folder in [beside_mods, install].into_iter().flatten() {
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    folders
+}
+
+/// Runs `f` with file redirects off for this thread, so that it sees the game's own files.
+/// FableExt's own detours and its Sledgehammer policy both leave opens alone during the call.
+pub fn without_redirects<R>(f: impl FnOnce() -> R) -> R {
+    let _guard = crate::vfs::InHookGuard::try_enter();
+    f()
+}
+
 /// The folders whose files mods may replace. Empty means no limit (tests and tools).
 #[derive(Debug, Default)]
 pub struct GameFolders {
@@ -52,22 +81,12 @@ pub struct GameFolders {
 }
 
 impl GameFolders {
-    /// The folders of the game that runs from `exe`: its Steam install folder, or the folder of
-    /// the EXE outside Steam, and the folder that holds `mods_dir`. Each is listed as given and
-    /// with links resolved, because the game may use either spelling.
+    /// The [`game_folders`], each as given and with links resolved, because the game may use
+    /// either spelling.
     #[must_use]
     pub fn for_game(exe: Option<&Path>, mods_dir: Option<&Path>) -> Self {
-        let install = exe.and_then(|exe| {
-            steam_install_dir(exe)
-                .map(|(_, install)| install)
-                .or_else(|| exe.parent())
-                .map(Path::to_path_buf)
-        });
-        let beside_mods = mods_dir
-            .and_then(|dir| std::path::absolute(dir).ok())
-            .and_then(|dir| dir.parent().map(Path::to_path_buf));
         let mut folders = Self::default();
-        for root in [install, beside_mods].into_iter().flatten() {
+        for root in game_folders(exe, mods_dir) {
             let real = std::fs::canonicalize(&root).ok();
             folders.add(&root);
             if let Some(real) = real {
@@ -308,5 +327,16 @@ mod tests {
         for disposition in [1, 2, 5] {
             assert!(may_change_file(READ, disposition), "{disposition}");
         }
+    }
+
+    #[test]
+    fn without_redirects_lasts_for_the_whole_call() {
+        let off = crate::tl_in_hook_active;
+        without_redirects(|| {
+            assert!(off());
+            without_redirects(|| assert!(off()));
+            assert!(off());
+        });
+        assert!(!off());
     }
 }

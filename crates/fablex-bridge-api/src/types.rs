@@ -48,8 +48,10 @@ pub enum SpillPolicy {
     /// Mod-authored bytes that may be spilled to `_runtime/cache/` by the loose-file VFS layer.
     #[default]
     Allowed,
-    /// Game-derived or decrypted bytes that must stay strictly in memory (D11): refused by
-    /// the loose-file layer and served only by an in-memory engine mount layer.
+    /// Bytes that must stay strictly in memory (D11), above all anything decrypted: refused by
+    /// the loose-file layer and served only by an in-memory engine mount layer. The game's plain
+    /// data files with patches applied are not in this group: the runtime keeps those on disk
+    /// while they are in use, because the game can only open a file.
     Never,
 }
 
@@ -85,8 +87,8 @@ impl OverrideSource {
 
     /// Constructs a memory-backed [`OverrideSource::InMemory`] with [`SpillPolicy::Never`].
     ///
-    /// Used for data derived from game assets (decision D11): the loose-file VFS layer
-    /// refuses to spill these bytes to disk.
+    /// Used for decrypted data (decision D11): the loose-file VFS layer refuses to spill these
+    /// bytes to disk.
     #[must_use]
     pub fn in_memory_no_spill(bytes: impl Into<Arc<[u8]>>) -> Self {
         Self::InMemory {

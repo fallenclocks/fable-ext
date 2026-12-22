@@ -28,6 +28,7 @@ pub mod native_loader;
 pub mod native_morphs;
 pub mod native_pipelines;
 pub mod notices;
+pub mod originals;
 pub mod runtime;
 pub mod runtime_log;
 pub mod safety_gate;
@@ -511,6 +512,259 @@ mod tests {
     #[test]
     fn sledgehammer_stage0_serves_later_patch_over_earlier_bxml_asset() {
         check_stage0_bxml("sledgehammer");
+    }
+
+    /// `#388`: patches whose original is the game's own file.
+    struct GameTables {
+        _tmp: tempfile::TempDir,
+        game: std::path::PathBuf,
+        mods: std::path::PathBuf,
+    }
+
+    impl GameTables {
+        const PRICES: &'static str = "Media/Data/Prices.bxml";
+
+        fn new(runtime_name: &str) -> Self {
+            let tmp = tempdir().unwrap();
+            let game = tmp.path().join("Game");
+            let mods = game.join("FableExtMods");
+            fs::create_dir_all(mods.join("_config")).unwrap();
+            fs::write(
+                mods.join("_config/fablex.toml"),
+                format!(
+                    "[core]\nruntime = \"{runtime_name}\"\n[boot]\nstage1_fallback_seconds = 0\n"
+                ),
+            )
+            .unwrap();
+            Self {
+                _tmp: tmp,
+                game,
+                mods,
+            }
+        }
+
+        fn table(attr: &str, value: i32) -> Vec<u8> {
+            use fablex_scene::{DataDocument, DataNode, TypedValue};
+            let mut root = DataNode::new("Prices");
+            root.attributes.insert(attr.into(), TypedValue::I32(value));
+            fablex_bxml::data_to_bxml_document(&DataDocument::new(root))
+                .unwrap()
+                .to_bytes()
+                .unwrap()
+        }
+
+        fn put(&self, file: &str, bytes: &[u8]) {
+            let path = self.game.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+
+        /// A mod with one patch file per `(file name, target, operation)`.
+        fn patch_mod(&self, id: &str, patches: &[(&str, &str, serde_json::Value)]) {
+            let dir = self.mods.join(id);
+            write_manifest(&dir, id, serde_json::json!({}));
+            fs::create_dir_all(dir.join("patches")).unwrap();
+            for (file, target, operation) in patches {
+                let patch = serde_json::json!({
+                    "schema_version": 1, "target": target, "operations": [operation]
+                });
+                fs::write(dir.join("patches").join(file), patch.to_string()).unwrap();
+            }
+        }
+
+        fn halve(attr: &str) -> serde_json::Value {
+            serde_json::json!({
+                "op": "multiply", "path": format!("Prices/@{attr}"),
+                "value": 0.5, "value_type": "i32"
+            })
+        }
+
+        /// Starts FableExt and returns the `cost` in the file the game gets, if redirected.
+        fn start(&self) -> impl Fn(&str) -> Option<i32> + '_ {
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&self.mods)).unwrap();
+            |file| {
+                let guard = runtime::lock_runtime();
+                let vfs = guard.as_ref().unwrap().bridge.vfs();
+                let path = self.game.join(file);
+                vfs.resolve_open_path(&path.to_string_lossy()).map(|p| {
+                    let served = forzatech_formats::BxmlDocument::from_bytes(&fs::read(p).unwrap());
+                    let table = fablex_bxml::bxml_to_data_document(&served.unwrap()).unwrap();
+                    match table.root.attributes["cost"] {
+                        fablex_scene::TypedValue::I32(cost) => cost,
+                        ref other => panic!("{other:?}"),
+                    }
+                })
+            }
+        }
+
+        fn log(&self, code: &str) -> Vec<String> {
+            fs::read_to_string(self.mods.join("_runtime/logs/fablex.jsonl"))
+                .unwrap()
+                .lines()
+                .filter(|l| l.contains(&format!("\"{code}\"")))
+                .map(str::to_owned)
+                .collect()
+        }
+
+        fn disabled() -> Vec<String> {
+            let guard = runtime::lock_runtime();
+            let disabled = &guard.as_ref().unwrap().disabled_mods;
+            disabled.iter().cloned().collect()
+        }
+    }
+
+    #[test]
+    fn a_patch_changes_the_games_own_loose_file() {
+        for runtime_name in ["fablex", "sledgehammer"] {
+            run_isolated(&format!("stage_game_file_{runtime_name}"), move || {
+                let t = GameTables::new(runtime_name);
+                let original = GameTables::table("cost", 100);
+                t.put(GameTables::PRICES, &original);
+                t.patch_mod(
+                    "half_price",
+                    &[(
+                        "a.patch.json",
+                        GameTables::PRICES,
+                        GameTables::halve("cost"),
+                    )],
+                );
+
+                let served = t.start();
+                assert_eq!(served(GameTables::PRICES), Some(50));
+                assert_eq!(fs::read(t.game.join(GameTables::PRICES)).unwrap(), original);
+
+                // A game update changes the table: the next start uses the new one, and the
+                // start after that removes the file nobody uses any more.
+                t.put(GameTables::PRICES, &GameTables::table("cost", 300));
+                assert_eq!(t.start()(GameTables::PRICES), Some(150));
+                let _ = t.start();
+                shutdown_runtime();
+                let shards = fs::read_dir(t.mods.join("_runtime/cache/objects")).unwrap();
+                let objects = shards
+                    .flat_map(|shard| fs::read_dir(shard.unwrap().path()).unwrap())
+                    .count();
+                assert_eq!(objects, 1);
+                assert!(t.log("FX-W217").is_empty() && t.log("FX-W218").is_empty());
+            });
+        }
+    }
+
+    #[test]
+    fn a_patch_changes_a_table_in_one_of_the_games_archives() {
+        use std::io::Write;
+        run_isolated("stage_game_archive", || {
+            let t = GameTables::new("sledgehammer");
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            zip.start_file(GameTables::PRICES, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&GameTables::table("cost", 100)).unwrap();
+            t.put(
+                "Media/Packages/Data.zip",
+                &zip.finish().unwrap().into_inner(),
+            );
+            t.patch_mod(
+                "half_price",
+                &[(
+                    "a.patch.json",
+                    GameTables::PRICES,
+                    GameTables::halve("cost"),
+                )],
+            );
+            for _ in 0..2 {
+                assert_eq!(t.start()(GameTables::PRICES), Some(50));
+            }
+            shutdown_runtime();
+        });
+    }
+
+    #[test]
+    fn a_patch_without_an_original_or_that_does_not_fit_is_named_and_skipped() {
+        run_isolated("stage_patch_misfit", || {
+            let t = GameTables::new("sledgehammer");
+            t.put(GameTables::PRICES, &GameTables::table("cost", 100));
+            t.put("Media/Data/Game.slt", b"SQLite format 3\0");
+            t.patch_mod(
+                "tweaks",
+                &[
+                    (
+                        "good.patch.json",
+                        GameTables::PRICES,
+                        GameTables::halve("cost"),
+                    ),
+                    (
+                        "moved.patch.json",
+                        GameTables::PRICES,
+                        GameTables::halve("tax"),
+                    ),
+                    (
+                        "gone.patch.json",
+                        "Media/Data/Gone.bxml",
+                        GameTables::halve("cost"),
+                    ),
+                    (
+                        "table.patch.json",
+                        "Media/Data/Game.slt",
+                        GameTables::halve("cost"),
+                    ),
+                ],
+            );
+            let served = t.start();
+            // The rest of the mod keeps working.
+            assert_eq!(served(GameTables::PRICES), Some(50));
+            assert!(GameTables::disabled().is_empty());
+            shutdown_runtime();
+
+            let without = t.log("FX-W217");
+            assert_eq!(without.len(), 2, "{without:?}");
+            assert!(without.iter().any(|l| l.contains("gone.patch.json")
+                && l.contains("tweaks")
+                && l.contains("Media/Data/Gone.bxml")));
+            assert!(without.iter().any(
+                |l| l.contains("table.patch.json") && l.contains("only change .bxml and .str")
+            ));
+            let misfit = t.log("FX-W218");
+            assert_eq!(misfit.len(), 1, "{misfit:?}");
+            assert!(misfit[0].contains("moved.patch.json") && misfit[0].contains("FX-E214"));
+        });
+    }
+
+    #[test]
+    fn a_patch_falls_back_to_the_games_file_when_the_mod_that_replaced_it_is_disabled() {
+        run_isolated("stage_original_after_remount", || {
+            let t = GameTables::new("fablex");
+            t.put(GameTables::PRICES, &GameTables::table("cost", 100));
+            // Stage 1 disables this mod, because its plugin does not load.
+            let replacer = t.mods.join("a_replacer");
+            write_manifest(
+                &replacer,
+                "a_replacer",
+                serde_json::json!({"tiers": {"assets": true, "plugins": ["plugins/bad.dll"]}}),
+            );
+            fs::create_dir_all(replacer.join("plugins")).unwrap();
+            fs::write(replacer.join("plugins/bad.dll"), b"not a library").unwrap();
+            fs::create_dir_all(replacer.join("assets/Media/Data")).unwrap();
+            fs::write(
+                replacer.join("assets").join(GameTables::PRICES),
+                GameTables::table("cost", 10),
+            )
+            .unwrap();
+            t.patch_mod(
+                "half_price",
+                &[(
+                    "a.patch.json",
+                    GameTables::PRICES,
+                    GameTables::halve("cost"),
+                )],
+            );
+
+            let served = t.start();
+            assert_eq!(served(GameTables::PRICES), Some(5));
+            boot_stage1().unwrap();
+            assert_eq!(GameTables::disabled(), ["a_replacer"]);
+            assert_eq!(served(GameTables::PRICES), Some(50));
+            shutdown_runtime();
+        });
     }
 
     fn check_stage0_bxml(runtime_name: &'static str) {

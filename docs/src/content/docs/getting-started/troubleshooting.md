@@ -279,6 +279,25 @@ An earlier mod removed something this mod wanted to change. Nothing broke; the c
 
 *For the mod's author:* Add a `when.mod_not_loaded` guard or document the load order your mod needs.
 
+### `FX-W217`: A mod's patch has nothing to change
+
+A mod wants to change a game file that FableExt cannot find or read, so that change does nothing. The rest of the mod still works.
+
+1. Check the mod's Nexus page for an update, above all after a game update.
+2. If the page says the mod needs another mod, install that one too.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* The log line names the file and the reason. Check the target path against the game's files. FableExt can change `.bxml` and `.str` files that are loose or in a plain `.zip`; it cannot read encrypted files.
+
+### `FX-W218`: A mod's patch no longer fits the game's file
+
+The game's file does not look the way this patch expects, often because the game was updated. FableExt skipped that patch. The rest of the mod still works.
+
+1. Check the mod's Nexus page for an update.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* The log line names the first operation that failed. Compare the selector and value with the game's current file, or set `"on_missing": "skip"` for optional operations.
+
 ### `FX-E220`: A mod's mesh is rigged to bones the character does not have
 
 Parts of that mesh would follow the wrong bone or none, so it can stretch or stay behind when the character moves.

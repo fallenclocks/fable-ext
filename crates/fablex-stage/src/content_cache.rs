@@ -1,9 +1,13 @@
 //! Content-addressed BLAKE3 cache, digest memo, and boot-age pruning (`F-70`).
 //!
-//! Only three things ever touch disk under `_runtime/cache/` (architecture plan §6.1, D11):
+//! Only four things ever touch disk under `_runtime/cache/` (architecture plan §6.1, D11):
 //! 1. Whole documents authored by a mod (never decrypted or game-derived bytes).
 //! 2. Patch plans (`fablex.patch-plan/1`: selectors and operands, zero game bytes).
-//! 3. The file digest memo (`digest_memo.json`: `(path, size, mtime) -> blake3`).
+//! 3. The game's own data files with patches applied, when the original is a plain file on this
+//!    PC. Nothing that had to be decrypted is ever written, and an object that the last start
+//!    did not use is deleted at the next one. The game can only open a file, so there is no way
+//!    to serve these from memory yet.
+//! 4. The file digest memo (`digest_memo.json`: `(path, size, mtime) -> blake3`).
 //!
 //! Objects live under `_runtime/cache/objects/<shard>/<blake3>` written via temporary file
 //! and atomic rename, verified by recomputing BLAKE3 on read (a corrupted object is deleted
@@ -45,6 +49,8 @@ pub enum CachedKind {
     PatchPlan,
     /// Whole document authored by a mod (serialized without any game-derived bytes).
     AuthoredDoc,
+    /// One of the game's own plain files with patches applied. Kept only while it is in use.
+    PatchedGameFile,
 }
 
 /// Computes the lowercase 64-hex BLAKE3 digest of `bytes`.
@@ -358,6 +364,7 @@ pub fn compute_cache_key(
     let kind_tag = match kind {
         CachedKind::PatchPlan => "patch_plan",
         CachedKind::AuthoredDoc => "authored_doc",
+        CachedKind::PatchedGameFile => "patched_game_file",
     };
     hasher.update(b"fablex.cache-key/1\0");
     hasher.update(kind_tag.as_bytes());
@@ -489,13 +496,21 @@ impl ContentCache {
         Ok((bytes, path, false))
     }
 
-    /// Prunes entries unused for more than `max_unused_boots` boots and deletes unreferenced
+    /// Prunes entries unused for more than `max_unused_boots` boots (patched game files: not
+    /// used by the last boot) and deletes unreferenced
     /// object files under `objects/`.
     pub fn prune_aged(&mut self, max_unused_boots: u64) -> PruneReport {
         let before = self.entries.len();
         let current = self.boot_seq;
-        self.entries
-            .retain(|_, rec| current.saturating_sub(rec.last_used_boot) <= max_unused_boots);
+        self.entries.retain(|_, rec| {
+            let limit = match rec.kind {
+                // `boot_seq` still counts the last start here, so this start removes what that
+                // one did not use.
+                CachedKind::PatchedGameFile => 0,
+                CachedKind::PatchPlan | CachedKind::AuthoredDoc => max_unused_boots,
+            };
+            current.saturating_sub(rec.last_used_boot) <= limit
+        });
         if self.entries.len() != before {
             self.dirty = true;
         }

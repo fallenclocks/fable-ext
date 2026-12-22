@@ -1,0 +1,169 @@
+//! Patches on the game's own files (`#388`): what happens when a patch does not fit.
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use fablex_bridge_api::VPath;
+use fablex_bxml::{bxml_to_data_document, check_mods_dir, data_to_bxml_document};
+use fablex_scene::check::{GameOriginal, GameOriginals};
+use fablex_scene::{
+    DataDocument, DataNode, Diagnostic, ErrorCode, SceneCheckOptions, SceneCheckOutcome, TypedValue,
+};
+use forzatech_formats::BxmlDocument;
+use serde_json::{json, Value};
+
+const TARGET: &str = "Media/Data/Prices.bxml";
+
+/// A game with one file, at every path.
+#[derive(Debug)]
+struct OneFile(Vec<u8>);
+
+impl GameOriginals for OneFile {
+    fn read(&self, _: &VPath) -> GameOriginal {
+        GameOriginal::Found(self.0.clone())
+    }
+}
+
+fn prices() -> Vec<u8> {
+    let mut root = DataNode::new("Prices");
+    root.attributes.insert("cost".into(), TypedValue::I32(100));
+    data_to_bxml_document(&DataDocument::new(root))
+        .unwrap()
+        .to_bytes()
+        .unwrap()
+}
+
+/// Mods load in the order of their IDs.
+fn patch(mods: &Path, id: &str, file: &str, document: Value) {
+    let dir = mods.join(id);
+    fs::create_dir_all(dir.join("patches")).unwrap();
+    fs::write(
+        dir.join("manifest.json"),
+        json!({
+            "schema_version": 1, "mod_id": id, "name": id, "version": "1.0.0", "author": "Test",
+            "abi_version": format!("{}.{}", fablex_abi::FABLEX_ABI_MAJOR, fablex_abi::FABLEX_ABI_MINOR),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut full = json!({ "schema_version": 1, "target": TARGET });
+    for (key, value) in document.as_object().unwrap() {
+        full[key] = value.clone();
+    }
+    fs::write(dir.join("patches").join(file), full.to_string()).unwrap();
+}
+
+fn add(path: &str, value: i32) -> Value {
+    json!({ "op": "add", "path": path, "value": value, "value_type": "i32" })
+}
+
+fn check(mods: &Path, original: Option<Vec<u8>>) -> SceneCheckOutcome {
+    let options = SceneCheckOptions {
+        originals: original.map(|bytes| Arc::new(OneFile(bytes)) as Arc<dyn GameOriginals>),
+        ..SceneCheckOptions::default()
+    };
+    check_mods_dir(mods, &options)
+}
+
+fn with_code(outcome: &SceneCheckOutcome, code: ErrorCode) -> Vec<&Diagnostic> {
+    let all = outcome.report.diagnostics.iter();
+    all.filter(|d| d.code == code).collect()
+}
+
+fn cost(outcome: &SceneCheckOutcome) -> TypedValue {
+    let bytes = &outcome.patched_originals[&VPath::new(TARGET).unwrap()];
+    let table = bxml_to_data_document(&BxmlDocument::from_bytes(bytes).unwrap()).unwrap();
+    table.root.attributes["cost"].clone()
+}
+
+#[test]
+fn a_patch_that_builds_on_a_skipped_one_is_skipped_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let node = json!({ "tag": "Tax", "attrs": { "rate": 1 } });
+    // The first patch adds <Tax>, but its second operation does not fit. Its cost change must
+    // not be applied alone, and the patch of the next mod then has no <Tax>.
+    patch(
+        tmp.path(),
+        "a_tax",
+        "tax.patch.json",
+        json!({ "operations": [
+            { "op": "append", "path": "Prices", "value": node },
+            add("Prices/@cost", 1000),
+            add("Prices/Moved/@x", 1),
+        ]}),
+    );
+    patch(
+        tmp.path(),
+        "b_more_tax",
+        "more.patch.json",
+        json!({ "operations": [add("Prices/Tax/@rate", 5)] }),
+    );
+    patch(
+        tmp.path(),
+        "c_cost",
+        "cost.patch.json",
+        json!({ "operations": [add("Prices/@cost", 5)] }),
+    );
+    let outcome = check(tmp.path(), Some(prices()));
+    assert!(outcome.report.ok, "{:?}", outcome.report.diagnostics);
+    let skipped = with_code(&outcome, ErrorCode::FxW218);
+    let mods: Vec<_> = skipped.iter().map(|d| d.mods[0].as_str()).collect();
+    assert_eq!(mods, ["a_tax", "b_more_tax"], "{skipped:?}");
+    assert_eq!(cost(&outcome), TypedValue::I32(105));
+}
+
+#[test]
+fn a_conflict_between_mods_is_still_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    for id in ["mod_a", "mod_b"] {
+        patch(
+            tmp.path(),
+            id,
+            "p.patch.json",
+            json!({ "exclusive": true, "operations": [add("Prices/@cost", 1)] }),
+        );
+    }
+    let outcome = check(tmp.path(), Some(prices()));
+    assert_eq!(with_code(&outcome, ErrorCode::FxE209).len(), 1);
+    assert!(with_code(&outcome, ErrorCode::FxW218).is_empty());
+    assert!(outcome.patched_originals.is_empty());
+}
+
+#[test]
+fn a_damaged_original_is_reported_and_left_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    patch(
+        tmp.path(),
+        "mod_a",
+        "p.patch.json",
+        json!({ "operations": [add("Prices/@cost", 1)] }),
+    );
+    let outcome = check(tmp.path(), Some(b"damaged".to_vec()));
+    let without = with_code(&outcome, ErrorCode::FxW217);
+    assert_eq!(without.len(), 1);
+    assert!(
+        without[0].what.contains("cannot be read"),
+        "{}",
+        without[0].what
+    );
+    assert!(outcome.report.ok && outcome.patched_originals.is_empty());
+
+    // `fablex check` has no game to look in, so it does not warn.
+    assert!(with_code(&check(tmp.path(), None), ErrorCode::FxW217).is_empty());
+}
+
+#[test]
+fn a_patch_that_is_switched_off_does_not_warn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut only_with = add("Prices/@cost", 1);
+    only_with["when"] = json!({ "mod_loaded": "not_installed" });
+    patch(
+        tmp.path(),
+        "mod_a",
+        "p.patch.json",
+        json!({ "operations": [only_with] }),
+    );
+    let outcome = check(tmp.path(), Some(b"damaged".to_vec()));
+    assert!(with_code(&outcome, ErrorCode::FxW217).is_empty());
+}

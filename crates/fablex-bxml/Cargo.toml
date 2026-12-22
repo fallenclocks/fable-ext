@@ -11,5 +11,10 @@ fablex-scene.workspace = true
 forzatech-formats.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+fablex-abi.workspace = true
+fablex-bridge-api.workspace = true
+tempfile.workspace = true
+
 [lints]
 workspace = true

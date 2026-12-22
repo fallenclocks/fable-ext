@@ -54,7 +54,8 @@ impl InHookGuard {
                 true
             }
         });
-        entered.then_some(Self { _private: () })
+        // Built only when entered: dropping a second guard would clear the outer one's flag.
+        entered.then(|| Self { _private: () })
     }
 }
 

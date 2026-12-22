@@ -40,6 +40,20 @@ check the `CreateFileW` and DirectStorage logs:
 3. **Archives are encrypted per file.** Layer 1 has to hook after decryption, so the bytes the
    game receives are the mod's plain bytes. FableExt never needs to encrypt anything.
 
+## Where a patch gets its original
+
+A patch changes single values, so it needs the original file. If a mod ships the file, the patch is applied to that mod's copy. Otherwise FableExt looks for the game's own file at start-up, in this order:
+
+1. The loose file at the target path, in the folder that holds `FableExtMods` or in the game's install folder.
+2. A loose file in those folders whose path ends with the target.
+3. A file in one of the game's `.zip` archives. The target must be the file's full path: inside the archive, from the archive's folder, or with the archive's name as a folder.
+
+If several different files fit, FableExt uses none of them and logs `FX-W217`, because it can't know which one the game reads. It never decrypts a file, so a patch for an encrypted table logs `FX-W217` too. The original is read again at every start, so a game update takes effect at once. If a patch no longer fits the new file, that patch file is skipped with `FX-W218`.
+
+Steps 2 and 3 read the list of files in the install folder. The game waits for this, so the search stops after 10 seconds.
+
+A patched table from an archive is served through layer 2 until layer 1 exists. That works only if the game looks for a loose file before it reads the archive.
+
 ## Hook-path rules
 
 File hooks run on the game's streaming threads, so they must be cheap and must not re-enter.
@@ -63,7 +77,7 @@ File hooks run on the game's streaming threads, so they must be cheap and must n
   `\??\` prefixes are ignored.
 - **Re-entrancy.** `TL_IN_HOOK` stops a redirected open from being redirected again, which also
   keeps MO2's USVFS working.
-- **Pre-materialized data.** Patched `.bxml` files are written to `_runtime/cache/` at boot, as
+- **Pre-materialized data.** Patched `.bxml` and `.str` files are written to `_runtime/cache/` at boot, as
   real `.bxml`, before streaming starts. Nothing is merged inside a hook.
 
 ## Proving a replacement was served

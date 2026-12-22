@@ -7,6 +7,7 @@ pub mod dxgi_classify;
 pub mod frame;
 pub mod game_folder;
 pub mod multiplexer;
+pub mod original_files;
 #[cfg(windows)]
 pub mod overlay_fonts;
 #[cfg(windows)]
@@ -128,6 +129,10 @@ mod tests {
             assert!(
                 InHookGuard::try_enter().is_none(),
                 "nested enter must be rejected while TL_IN_HOOK is active"
+            );
+            assert!(
+                tl_in_hook_active(),
+                "a rejected enter must leave the outer guard in place"
             );
             drop(guard);
         }
