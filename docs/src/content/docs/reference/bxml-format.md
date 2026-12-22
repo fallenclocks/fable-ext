@@ -5,7 +5,7 @@ description: The ForzaTech binary XML layout FableExt reads and writes, and how 
 
 ForzaTech stores many data tables as binary XML (`.bxml`). FableExt reads and writes the layout
 documented by the open-source [ForzaTools](https://github.com/Nenkai/ForzaTools) project (MIT).
-The Rust codec in `forzatech-formats` is an independent implementation.
+The Rust codec in `fablex-formats` is an independent implementation.
 
 ## Layout
 

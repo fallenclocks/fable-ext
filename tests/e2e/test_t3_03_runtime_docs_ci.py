@@ -43,12 +43,12 @@ def _tree_names(stdout: str) -> set[str]:
 
 
 @pytest.mark.tier3
-def test_t3_workspace_dag_isolates_core_from_win32_and_forzatech_formats(
+def test_t3_workspace_dag_isolates_core_from_win32_and_fablex_formats(
     repo_root: Path,
 ) -> None:
     core_crates = (
         "fablex-abi",
-        "forzatech-formats",
+        "fablex-formats",
         "fablex-sdk",
         "fablex-bridge-api",
         "fablex-addrlib",
@@ -67,7 +67,7 @@ def test_t3_workspace_dag_isolates_core_from_win32_and_forzatech_formats(
     for crate in ("fablex-abi", "fablex-sdk", "fablex-bridge-api", "fablex-scene", "fablex-script"):
         res = run_cargo_tree(repo_root, crate, edges="normal,build")
         assert res.returncode == 0, res.stderr
-        assert "forzatech-formats" not in _tree_names(res.stdout)
+        assert "fablex-formats" not in _tree_names(res.stdout)
 
 
 @pytest.mark.tier3
@@ -205,7 +205,7 @@ def test_t3_mo2_python_suite_quality_matches_ci_python_job(repo_root: Path) -> N
 
 
 @pytest.mark.tier3
-def test_t3_forzatech_formats_inspect_and_check_mixed_assets_pipeline(
+def test_t3_fablex_formats_inspect_and_check_mixed_assets_pipeline(
     repo_root: Path,
     fablex_bin: Path,
     tmp_mods_dir: Path,

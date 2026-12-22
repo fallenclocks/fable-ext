@@ -21,7 +21,7 @@ LINUX_TARGET = "x86_64-unknown-linux-gnu"
 
 CORE_CRATES: tuple[str, ...] = (
     "fablex-abi",
-    "forzatech-formats",
+    "fablex-formats",
     "fablex-sdk",
     "fablex-bridge-api",
     "fablex-addrlib",
@@ -86,8 +86,8 @@ def test_scene_and_script_zero_formats_leakage(repo_root: Path) -> None:
         tree_res = run_cargo_tree(repo_root, crate, edges="normal,build")
         assert tree_res.returncode == 0, f"cargo tree -p {crate} failed:\n{tree_res.stderr}"
         tree_pkgs = _tree_package_names(tree_res.stdout)
-        assert "forzatech-formats" not in tree_pkgs, (
-            f"Crate {crate!r} must NEVER depend on forzatech-formats (engine-agnostic core boundary)"
+        assert "fablex-formats" not in tree_pkgs, (
+            f"Crate {crate!r} must NEVER depend on fablex-formats (engine-agnostic core boundary)"
         )
 
 
@@ -146,7 +146,7 @@ def test_forbidden_crates_absent_workspace_wide(
 @pytest.mark.tier2
 def test_zero_unsafe_crates_strict_lint_inheritance(repo_root: Path) -> None:
     zero_unsafe_crates = (
-        "forzatech-formats",
+        "fablex-formats",
         "fablex-bridge-api",
         "fablex-scene",
         "fablex-script",

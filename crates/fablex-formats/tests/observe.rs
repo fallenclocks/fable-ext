@@ -1,12 +1,12 @@
 //! One positive fixture and one counterexample per observation reader. All generated.
 
-use forzatech_formats::archive::{build_synthetic_zip, SyntheticZipEntry};
-use forzatech_formats::observe::{
+use fablex_formats::archive::{build_synthetic_zip, SyntheticZipEntry};
+use fablex_formats::observe::{
     canonical_selector, observe, safe_member_path, AttrFact, Budget, BxmlRule, DomainPrefix,
     Extraction, Fact, LanguagePrefix, Limits, Reason, Rules, Status,
 };
-use forzatech_formats::str_table::encode_lsb2_fixture;
-use forzatech_formats::{BxmlDocument, BxmlNode, Endianness};
+use fablex_formats::str_table::encode_lsb2_fixture;
+use fablex_formats::{BxmlDocument, BxmlNode, Endianness};
 
 fn rules() -> Rules {
     Rules {
@@ -351,7 +351,7 @@ fn selectors_are_canonical_or_left_out_and_domains_follow_paths() {
 
 #[test]
 fn keyless_strings_use_the_hash_at_the_table_width() {
-    use forzatech_formats::{StrEncoding, StrEntry, StrFormatKind, StrTable};
+    use fablex_formats::{StrEncoding, StrEntry, StrFormatKind, StrTable};
     let table = StrTable {
         dialect: StrFormatKind::FstrUtf8,
         version: 1,

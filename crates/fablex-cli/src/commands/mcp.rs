@@ -6,9 +6,9 @@
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
+use fablex_formats::inspect_file;
 use fablex_scene::discover_mods_dir;
 use fablex_script::lua_api;
-use forzatech_formats::inspect_file;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 

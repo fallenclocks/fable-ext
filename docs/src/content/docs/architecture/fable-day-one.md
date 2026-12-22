@@ -80,6 +80,8 @@ The self-test itself does not need this table: it makes a stand-in table from th
 - [ ] If it could not pick the game EXE, run `.\selftest.ps1 -Game fable -ExeRel "<exe>"` from PowerShell in the bundle folder.
 - [ ] Paste the copied pull request comment (summary and `ingame-report.json`) into the tracking issue, or on the pull request from step 8. Attach the newest `local\selftest` folder only if something failed, and only to people you trust.
 
+**Read the `integrity.*` results first.** If either says `reads seen from`, or the game closes during one, Fable checks its own code. Then prefer data changes over hooks, and if the game closes, ship the hotfix with `[safety] block_game_hooks = true` in the instructions.
+
 Expected on day one: `domains.contract` skips (the gameplay domains are still mock-backed). Until the lifecycle IDs from step 4 are in the table, `world.hook` skips and world-dependent cases rely on `dev.world_ready_after_frames`; once they are, `world.hook` must pass.
 
 ### 6. Overlay check (needs you watching)

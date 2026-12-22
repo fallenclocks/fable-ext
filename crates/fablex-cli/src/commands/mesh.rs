@@ -4,10 +4,10 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-use fablex_scene::{CheckReport, Diagnostic};
-use forzatech_formats::{
+use fablex_formats::{
     extract_zip_entry_from_file, normalize_zip_entry_path, GrubBundle, DEFAULT_MAX_ZIP_ENTRY_BYTES,
 };
+use fablex_scene::{CheckReport, Diagnostic};
 use serde_json::Value;
 
 use crate::cli::{MeshArgs, MeshCommand};

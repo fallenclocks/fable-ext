@@ -5,8 +5,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use fablex_formats::{BxmlDocument, BxmlNode};
 use fablex_sdk::validate_mod_id;
-use forzatech_formats::{BxmlDocument, BxmlNode};
 
 use crate::cli::{ModLang, ModTier, NewArgs};
 use crate::schemas::{SchemaKind, SchemaSuite};

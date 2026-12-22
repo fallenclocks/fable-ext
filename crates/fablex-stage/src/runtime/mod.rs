@@ -958,6 +958,7 @@ pub(crate) fn stage0_armed(
             "message": "Stage 0 boot",
             "fablex_version": env!("CARGO_PKG_VERSION"),
             "fablex_commit": crate::boot_state::build_commit_hash(),
+            "channel": crate::boot_state::release_channel(),
             "mods_dir": mods_dir.to_string_lossy(),
             "exe": exe_name,
             "boot_thread": std::thread::current().name().unwrap_or("unnamed"),
@@ -1219,6 +1220,17 @@ pub(crate) fn stage0_armed(
             if installed_save_owners.ids.contains(id) && disabled_mods.insert(id.clone()) {
                 disabled_reasons
                     .insert(id.clone(), "Disabled by player in Mod Settings".to_owned());
+                emit_log(
+                    &mods_dir,
+                    cw,
+                    &serde_json::json!({
+                        "level": "info",
+                        "component": "fablex-stage",
+                        "mod_id": id,
+                        "message": format!("Mod '{id}' is switched off by the player, so it was not loaded"),
+                    })
+                    .to_string(),
+                );
             }
         }
         for diag in &outcome.report.diagnostics {
@@ -2658,7 +2670,13 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
 
     // Lua: `tick` hooks, `on_tick`, timers and tasks, inside the shared frame budget.
     rt.notices.set_frame(rt.frames_ticked);
-    let frame = live.script_host.run_frame(dt_seconds);
+    // The self-test pauses all mods for a moment to measure FableExt without them.
+    let mods_paused = crate::frame_cost::mods_paused();
+    let frame = if mods_paused {
+        fablex_script::FrameReport::default()
+    } else {
+        live.script_host.run_frame(dt_seconds)
+    };
     for ev in &frame.events {
         emit_log(
             &rt.mods_dir,
@@ -2709,8 +2727,10 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
     }
     let mut hook_ctx = HookContext::tick(dt_seconds);
     rt.bridge.dispatch_hook(HookPoint::Tick, &mut hook_ctx);
-    live.native_plugins
-        .tick_all_at_frame(rt.frames_ticked, dt_seconds);
+    if !mods_paused {
+        live.native_plugins
+            .tick_all_at_frame(rt.frames_ticked, dt_seconds);
+    }
     let slow_mod = live.script_host.frame_settings().slow_mod;
     for (mod_id, avg_ms) in live.native_plugins.finish_timing_frame(slow_mod) {
         let msg =
@@ -2790,7 +2810,9 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
         rt.log_startup_total();
     }
     if crate::selftest::is_active() {
+        let own_time = tick_started.elapsed();
         selftest_tick_locked(rt, dt_seconds);
+        crate::frame_cost::selftest_step(own_time, rt.frames_ticked);
     }
     if crate::bench::is_active() {
         bench_tick_locked(rt, tick_started.elapsed(), frame.lua_time);
@@ -3036,6 +3058,7 @@ fn selftest_tick_locked(rt: &StageRuntime, dt_seconds: f32) {
         },
     );
     crate::explorer_window::selftest_step(rt.frames_ticked);
+    crate::integrity_canary::selftest_step(rt.frames_ticked);
     crate::hook_threads_selftest::selftest_step(
         crate::addressing::active().map(|a| a as Arc<dyn fablex_addrlib::Addressing>),
         &live.script_host,

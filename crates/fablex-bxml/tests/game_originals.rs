@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use fablex_bridge_api::VPath;
 use fablex_bxml::{bxml_to_data_document, check_mods_dir, data_to_bxml_document};
+use fablex_formats::BxmlDocument;
 use fablex_scene::check::{GameOriginal, GameOriginals};
 use fablex_scene::{
     DataDocument, DataNode, Diagnostic, ErrorCode, SceneCheckOptions, SceneCheckOutcome, TypedValue,
 };
-use forzatech_formats::BxmlDocument;
 use serde_json::{json, Value};
 
 const TARGET: &str = "Media/Data/Prices.bxml";

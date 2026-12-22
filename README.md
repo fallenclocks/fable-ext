@@ -23,7 +23,7 @@ FableExt strictly separates cross-platform core logic from Windows x64 / DirectX
 | Tier | Crate / Member | Purpose | Platform Scope |
 | :--- | :--- | :--- | :--- |
 | **T0** | `crates/fablex-abi` | Pure `#[repr(C)]` C ABI, `query_domain`, 6 `0.x-experimental` domain vtables, `cbindgen` header (`#![deny(missing_docs)]`) | Cross-platform |
-| **T0** | `crates/forzatech-formats` | Zero-`unsafe` ForzaTech binary parsers/inspectors (`.modelbin`, `.swatchbin`/`.pb`, `.materialbin`, `.shaderbin`, `.bxml` read/write, `.str`, `.zip`/`.minizip`, `.slt`/SQLite) | Cross-platform |
+| **T0** | `crates/fablex-formats` | Zero-`unsafe` ForzaTech binary parsers/inspectors (`.modelbin`, `.swatchbin`/`.pb`, `.materialbin`, `.shaderbin`, `.bxml` read/write, `.str`, `.zip`/`.minizip`, `.slt`/SQLite) | Cross-platform |
 | **T0** | `crates/fablex-proxy` | FableExt's own `version.dll` / `winhttp.dll` proxy, for CI and self-test comparison runs; deferred post-loader-lock IAT bootstrap | Windows x64 (`cfg(windows)`) |
 | **T0** | `crates/fablex-proxy-sledgehammer` | The `version.dll` / `winhttp.dll` proxy that ships, built on Sledgehammer's `sledgehammer-proxy` | Windows x64 (`cfg(windows)`) |
 | **T0** | `tests/dummy-dx12-host` | Headless WARP DX12 + proxy + HDR resize + Lua hot-reload + SEH crash CI harness | Windows x64 (`cfg(windows)`) |
@@ -32,10 +32,10 @@ FableExt strictly separates cross-platform core logic from Windows x64 / DirectX
 | **T2** | `crates/fablex-bridge-api` | Engine-agnostic `EngineBridge` + `FableRpgBridge` domain traits & `MockEngineBridge` (`#![deny(missing_docs)]`) | Cross-platform |
 | **T3** | `crates/fablex-addrlib` | Address library: named IDs, the versioned ID table (`fablex-ids.json`), signature fallback resolver, regeneration and patch-day tools on Sledgehammer's scanner | Cross-platform |
 | **T3** | `crates/forzatech-bridge` | DX12 ImGui overlay (SDR/HDR10/scRGB, `DIRECT` queue filter, input gating), USVFS-safe VFS & recon mode | Windows x64 (`cfg(windows)`) |
-| **T4** | `crates/fablex-scene` | Load-order solver, keyed-path composable `.bxml` patch engine + provenance tracer, `ArcSwap` multiplexer, VFS registry, rollback log | Cross-platform (zero `forzatech-formats` dep) |
+| **T4** | `crates/fablex-scene` | Load-order solver, keyed-path composable `.bxml` patch engine + provenance tracer, `ArcSwap` multiplexer, VFS registry, rollback log | Cross-platform (zero `fablex-formats` dep) |
 | **T5** | `crates/fablex-character` | Character data: actor tags, conditions, rules and body packages | Cross-platform |
 | **T5** | `crates/fablex-bxml` | Shared `.bxml` ↔ `DataDocument` adapter with lossless typed view, used by the CLI and the runtime | Cross-platform |
-| **T6** | `crates/fablex-script` | Per-mod sandboxed Lua 5.4 (`mlua`) VMs, RAM/instruction quotas, `fablex.events` bus, atomic hot-reload, LuaLS stub generator | Cross-platform (zero `forzatech-formats` dep) |
+| **T6** | `crates/fablex-script` | Per-mod sandboxed Lua 5.4 (`mlua`) VMs, RAM/instruction quotas, `fablex.events` bus, atomic hot-reload, LuaLS stub generator | Cross-platform (zero `fablex-formats` dep) |
 | **T7** | `crates/fablex-settings-menu` | Optional in-game mod settings menu (MCM-style) built from each mod's `config.ui.toml`; overlay window now, native pause-menu adapter later | Cross-platform |
 | **T7** | `crates/fablex-cli` | Unified `fablex` CLI (`new`, `run`, `dev`, `check --json`, `inspect --trace`, `pack --fomod`, `doctor`, `addrlib`, `save`, `codegen`; full list at [fablex.dev/reference/cli](https://fablex.dev/reference/cli/)) | Cross-platform |
 | **T8** | `crates/fablex-stage` | `fablex_core.dll` runtime orchestrator, MSVC C SEH attribution shim, `fablex-crashwatch.exe`, USVFS-safe `PollWatcher`; runs on Sledgehammer, with its own plumbing as a fallback (`[core] runtime`) | Windows x64 (`cfg(windows)`) |

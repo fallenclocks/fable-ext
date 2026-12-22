@@ -99,7 +99,7 @@ def test_t1_11_03_architecture_handoff_updated_to_astro_starlight(repo_root: Pat
     assert handoff_path.is_file(), f"Missing {handoff_path}"
     text = handoff_path.read_text(encoding="utf-8")
 
-    for term in ("Astro", "Starlight", "Cloudflare Pages", "forzatech-formats"):
+    for term in ("Astro", "Starlight", "Cloudflare Pages", "fablex-formats"):
         assert term.lower() in text.lower(), (
             f"docs/ARCHITECTURE_HANDOFF.md must document {term!r}"
         )

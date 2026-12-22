@@ -5,7 +5,7 @@
 //! `mock`.
 //!
 //! This crate forbids `unsafe` code completely and has zero OS, DX12, or
-//! `forzatech-formats` dependencies.
+//! `fablex-formats` dependencies.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

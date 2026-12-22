@@ -137,7 +137,7 @@ fablex inspect Media/Packages/Data.zip \
   --json
 ```
 
-Supported `forzatech-formats` containers and tables:
+Supported `fablex-formats` containers and tables:
 
 - `.modelbin` (`Grub` bundle & chunk walker: `Modl`, `Skel`, `Mrph`, `Skin`, `Mesh`, `VLay`, `VerB`, `IndB`, `MatI`)
 - `.swatchbin` / `.pb` (`TXCB` / `TXCH` DXGI texture metadata)
@@ -151,7 +151,7 @@ For a `.modelbin`, `fablex inspect` prints the blob table and points at `fablex 
 
 ### Offline SQLite row patches in Rust
 
-For a synthetic in-memory SQLite database, use `fablex_bxml::patch_plan_to_slt_plan` on a plan built for the final mod selection. Call `forzatech_formats::compile_slt_plan`, review its `warnings`, then pass the complete statement slice to `execute_slt_statements` on the same connection. Keep compiled batches local because they include original cell values. The CLI inspector remains read-only.
+For a synthetic in-memory SQLite database, use `fablex_bxml::patch_plan_to_slt_plan` on a plan built for the final mod selection. Call `fablex_formats::compile_slt_plan`, review its `warnings`, then pass the complete statement slice to `execute_slt_statements` on the same connection. Keep compiled batches local because they include original cell values. The CLI inspector remains read-only.
 
 A selector such as `Prices[@id='item']/@cost` must match one row by default. Set `expect_matches` to an exact count or use `0` to allow any positive count. Missing rows fail unless `on_missing` is `warn` or `skip`. Structural edits, explicit `value_type`, and guards requiring target data or build evidence are unsupported. Integral edits use checked signed 64-bit arithmetic. Floating-point edits require values within the safe integer range of binary64.
 

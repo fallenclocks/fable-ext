@@ -1,7 +1,7 @@
 //! Engine-agnostic typed data DOM (`DataDocument`, `DataNode`, `TypedValue`) and
 //! ForzaTech value coercion / arithmetic helpers (`FX-E202`).
 //!
-//! This module has zero `forzatech-formats` dependency; adapters in `fablex-cli` and
+//! This module has zero `fablex-formats` dependency; adapters in `fablex-cli` and
 //! `forzatech-bridge` map cleanly between `BxmlDocument` and `DataDocument`.
 
 use std::collections::BTreeMap;

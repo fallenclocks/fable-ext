@@ -49,7 +49,7 @@ fablex.addr.unhook(handle)
 
 Script hooks require the function ID to declare a `prototype` in `fablex-ids.json` (up to 8 arguments from `ptr`, `int`, `f32`, `f64`, `bool`, and a return type from that set or `void`). An ID without a `prototype` — or with more than 8 arguments — is refused by `fablex.addr.hook` so registers are never silently corrupted; use a Tier 3 native plugin for wider or custom calling conventions.
 
-On Windows x64, script hooks run through a dynamic W^X stub pool (no fixed 32-hook limit) and a register- and stack-preserving trampoline that carries integer registers, `xmm0`–`xmm3` floating-point registers, stack arguments 5–8, and integer/float return values according to `prototype`. Multiple Lua mods may hook the same function: callbacks chain in load order (with one overlap warning naming the mods), callback time is always counted toward each mod's frame cost, and calls arriving off FableExt's frame thread pass straight through to the original without touching the Lua VM so worker threads cannot race or deadlock against frame ticks. If a hook callback errors, the mod's fault supervisor suspends or quarantines it (`FX-E401`), its hooks are removed, and the game's original function runs.
+On Windows x64, script hooks run through a dynamic W^X stub pool (no fixed 32-hook limit) and a register- and stack-preserving trampoline that carries integer registers, `xmm0`–`xmm3` floating-point registers, stack arguments 5–8, and integer/float return values according to `prototype`. Multiple Lua mods may hook the same function: callbacks chain in load order (with one overlap warning naming the mods), callback time is always counted toward each mod's frame cost, and the callback runs on whichever game thread called the function. One thread runs Lua at a time, so a call that would have to wait too long goes on without the callback (`FX-W414`). If a hook callback errors, the mod's fault supervisor suspends or quarantines it (`FX-E401`), its hooks are removed, and the game's original function runs.
 
 #### Call a game function
 
@@ -126,6 +126,19 @@ unsafe { health.write(player_ptr, hp.max(50.0))? };
 ### Conflicts and chaining
 
 Native plugins own a target exclusively: a second native hook on the same function (or a script hook colliding with a native hook or core pipeline seam) fails with `ErrConflict` naming the owning mod. Multiple Lua mods **may** hook the same function through `fablex.addr.hook`: their callbacks chain in load order, each receives the arguments passed on by the previous mod, and FableExt logs one overlap warning naming the mods. Unhooking one mod leaves the remaining mods active.
+
+### Hook as little code as you can
+
+A hook on a game function changes the first bytes of that function. A game that checks its own code can notice this, and a function that changed in a game update can break the hook. So use the first of these that does the job:
+
+1. An event or function FableExt already has (`on_world_ready`, `fablex.events`, the gameplay functions).
+2. A data change: a file replacement, a `.bxml` patch, or a [field ID](#fields-field_offset-ids).
+3. A swapped vtable entry, in a native plugin that finds the table with a `vtable` ID. It changes data and no code. You have to put the old value back yourself.
+4. A hook on the function (`fablex.addr.hook`, `hook_install`). Every hook these install is of this kind.
+
+The log has one line for each hook on a game function, with the mod, `kind` (`inline`) and the place in the EXE. FableExt's own hooks change import tables, Windows files and DirectX files, never a game function, apart from `game.update` and the [lifecycle functions](#lifecycle-ids).
+
+If the game closes itself because its code changed, a player can set `block_game_hooks = true` under `[safety]` in [`fablex.toml`](/reference/runtime-config/). FableExt then refuses every hook on a game function with a message that names the setting, and mods that don't need one keep working. A refused hook raises an error in Lua, so call `fablex.addr.hook` through `pcall` if your mod can do the rest of its work without it. The self-test cases `integrity.inline_hook` and `integrity.vtable_hook` show whether a game [reads its own code](/architecture/in-game-self-test/).
 
 ## The ID table (`fablex-ids.json`)
 

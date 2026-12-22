@@ -7,7 +7,7 @@
 ## 1. Mission & Architectural Invariants
 
 1. **Steam-First Windows x64 Target (Plus Steam Deck / Proton Support):** We target the Steam release exclusively. A thin, interchangeable Win32 DLL proxy shim (`version.dll` primary, `winhttp.dll` fallback) loads `FableExtMods/_bin/fablex_core.dll` via a **deferred post-loader-lock bootstrap**, avoiding `DllMain` deadlocks while remaining cleanly compatible with Steam AppID launch flows and MO2 USVFS virtualization. On **Steam Deck / SteamOS / Proton** (Linux), native Windows DLL proxies require an explicit Wine DLL override in Steam Launch Options (`WINEDLLOVERRIDES="version=n,b" %command%`, or `WINEDLLOVERRIDES="winhttp=n,b" %command%` when using the `winhttp.dll` fallback).
-2. **Strict Engine & OS Isolation:** Core orchestration, manifest validation, load-order solving, conflict resolution, scripting, and CLI tooling (`fablex-abi`, `forzatech-formats`, `fablex-sdk`, `fablex-bridge-api`, `fablex-scene`, `fablex-script`, `fablex-cli`) never import Windows APIs, DirectX 12 types, memory addresses, or game memory APIs directly. Furthermore, `fablex-scene` and `fablex-script` operate on an engine-agnostic `DataDocument` DOM with zero dependency on `forzatech-formats`. All game and OS interaction lives in `forzatech-bridge` behind the OS-agnostic `fablex-bridge-api` trait boundary.
+2. **Strict Engine & OS Isolation:** Core orchestration, manifest validation, load-order solving, conflict resolution, scripting, and CLI tooling (`fablex-abi`, `fablex-formats`, `fablex-sdk`, `fablex-bridge-api`, `fablex-scene`, `fablex-script`, `fablex-cli`) never import Windows APIs, DirectX 12 types, memory addresses, or game memory APIs directly. Furthermore, `fablex-scene` and `fablex-script` operate on an engine-agnostic `DataDocument` DOM with zero dependency on `fablex-formats`. All game and OS interaction lives in `forzatech-bridge` behind the OS-agnostic `fablex-bridge-api` trait boundary.
 3. **Three-Tier Mod Authoring Ergonomics:** Creators on Nexus Mods can build at their preferred complexity level without fighting a C++/Rust compiler unless they need low-level native plugins:
    - **Tier 1 (Zero-Code):** Virtual asset overrides (`assets/`) + declarative composable `.bxml` / data-table diffs (`patches/*.patch.json`).
    - **Tier 2 (Embedded Scripting):** Hot-reloadable **Lua 5.4** scripts (`scripts/*.lua`) running in isolated per-mod sandboxed `mlua` VMs with memory/CPU quotas and generated LuaLS autocomplete.
@@ -63,7 +63,7 @@ fable-ext/
 │   └── e2e/                    # Opaque-box 4-tier E2E verification suite
 └── crates/
     ├── fablex-abi/             # Pure #[repr(C)] ABI structs, handles, & COM-style domain vtables (no heavy deps)
-    ├── forzatech-formats/      # Phase 0 pure binary parsers/writers (.modelbin, .swatchbin, .materialbin, .shaderbin, .bxml, .str, .zip/.minizip, .slt)
+    ├── fablex-formats/      # Phase 0 pure binary parsers/writers (.modelbin, .swatchbin, .materialbin, .shaderbin, .bxml, .str, .zip/.minizip, .slt)
     ├── fablex-sdk/             # Safe Rust wrapper traits over fablex-abi, config/keybind/co-save helpers
     ├── fablex-bridge-api/      # OS/engine-agnostic EngineBridge + FableRpgBridge traits + MockEngineBridge
     ├── fablex-scene/           # VFS overlay registry, patch conflict/merge engine, load-order solver, rollback log
@@ -76,17 +76,17 @@ fable-ext/
 
 ### Dependency Direction (Strict DAG — Zero Circular Edges, Zero OS/Engine Leakage into Core)
 - `fablex-abi` → *(zero internal workspace dependencies; zero OS/scripting deps)*
-- `forzatech-formats` → *(zero internal workspace dependencies; pure byte-slice parsers + SQLite `.slt` inspector; zero `unsafe`)*
+- `fablex-formats` → *(zero internal workspace dependencies; pure byte-slice parsers + SQLite `.slt` inspector; zero `unsafe`)*
 - `fablex-sdk` → `fablex-abi`
 - `fablex-bridge-api` → `fablex-abi`, `fablex-sdk`
-- `fablex-scene` → `fablex-abi`, `fablex-sdk`, `fablex-bridge-api` *(zero `forzatech-formats` dependency)*
-- `fablex-script` → `fablex-abi`, `fablex-sdk`, `fablex-bridge-api`, `fablex-scene` *(zero `forzatech-formats` dependency)*
-- `forzatech-bridge` *(Windows x64 runtime gated via `cfg(windows)`)* → `fablex-abi`, `fablex-bridge-api`, `forzatech-formats`
+- `fablex-scene` → `fablex-abi`, `fablex-sdk`, `fablex-bridge-api` *(zero `fablex-formats` dependency)*
+- `fablex-script` → `fablex-abi`, `fablex-sdk`, `fablex-bridge-api`, `fablex-scene` *(zero `fablex-formats` dependency)*
+- `forzatech-bridge` *(Windows x64 runtime gated via `cfg(windows)`)* → `fablex-abi`, `fablex-bridge-api`, `fablex-formats`
 - `fablex-proxy` *(Windows x64 runtime gated via `cfg(windows)`)* → *(minimal Win32 FFI; dynamically loads `FableExtMods/_bin/fablex_core.dll`)*
 - `fablex-stage` *(Windows x64 runtime gated via `cfg(windows)`)* → `fablex-abi`, `fablex-sdk`, `fablex-bridge-api`, `fablex-scene`, `fablex-script`, `forzatech-bridge`
-- `fablex-cli` *(cross-platform)* → `fablex-abi`, `fablex-sdk`, `forzatech-formats`, `fablex-bridge-api`, `fablex-scene`, `fablex-script`
+- `fablex-cli` *(cross-platform)* → `fablex-abi`, `fablex-sdk`, `fablex-formats`, `fablex-bridge-api`, `fablex-scene`, `fablex-script`
 
-> **Isolation Verification:** `fablex-scene`, `fablex-script`, `fablex-bridge-api`, `fablex-sdk`, `fablex-abi`, `forzatech-formats`, and `fablex-cli` compile and run full test suites cleanly on both Windows and Linux CI without importing Win32, DirectX 12, or game memory code.
+> **Isolation Verification:** `fablex-scene`, `fablex-script`, `fablex-bridge-api`, `fablex-sdk`, `fablex-abi`, `fablex-formats`, and `fablex-cli` compile and run full test suites cleanly on both Windows and Linux CI without importing Win32, DirectX 12, or game memory code.
 
 ---
 
@@ -207,14 +207,14 @@ MO2's `game_fable.py` sets `dataDirectory` strictly to `<SteamGameRoot>\FableExt
   - Launches `fablex-crashwatch.exe` (out-of-process crash monitor attached via shared ring buffer + event handle).
   - Executes boot sequence: `Discover Mods` → `Read Load Order (MO2 or fallback)` → `Validate Manifests` → `Resolve Graph` → `Check Required Domains` → `Pre-Merge .bxml Patches into _runtime/cache/` → `Mount VFS Overrides` → `Boot Per-Mod Lua 5.4 VMs & Load Native Plugins` → `Bind Static Hook Multiplexers` → `Enter Tick / Polling Hot-Reload Loop`.
 
-### 4.6 `crates/fablex-cli` & `crates/forzatech-formats`
+### 4.6 `crates/fablex-cli` & `crates/fablex-formats`
 - **`fablex-cli` (`fablex`):**
   - `fablex new <mod_id> --tier <asset|script|native>`: Scaffolds `manifest.json`, `config.defaults.toml`, sample patch/Lua/native entry point, `.luarc.json`, and `MockEngineBridge` test harness.
   - `fablex check <mods_dir> [--json]`: Validates `manifest.json`, `patches/*.patch.json`, and `fablex_load_order.json`; syntax/type-checks Lua 5.4 scripts; verifies ForzaTech asset headers; runs `fablex-scene` conflict/merge simulation (consumed by both CI and `fablex_diagnose.py`).
   - `fablex inspect <file_or_archive> [--trace]`: Dumps chunk trees, headers, `.bxml` patch provenance traces, and SQLite/`.slt` table schemas.
   - `fablex pack <mod_dir> [--fomod]`: Packages a clean, Nexus-ready `.zip` archive with optional FOMOD installer metadata.
   - `fablex codegen [--check]`: Generates and verifies `sdk-types/fablex_sdk.h` and `sdk-types/fablex_api.lua`.
-- **`forzatech-formats` (Implemented in Phase 0, Zero `unsafe`, Zero Internal Deps):**
+- **`fablex-formats` (Implemented in Phase 0, Zero `unsafe`, Zero Internal Deps):**
   - **Containers:** LZX-compressed `.zip` packages (recognizing ForzaTech LZX methods 21/22) and `PGZP` `.minizip` world/stream packages.
   - **3D & Rigging:** Version-tolerant `.modelbin` chunk walker & builder (`Grub`, `Modl`, `Skel`, `Mrph`, `Skin`, `Mesh`, `VLay`, `VerB`, `IndB`, `MatI`) reporting unknown tags or bumped struct versions cleanly without panicking.
   - **Textures & Shaders:** `.swatchbin` / `.pb` (`TXCB` + `TXCH`) DXGI metadata & BC1–BC7 headers, `.materialbin`, and `.shaderbin`.
@@ -286,12 +286,12 @@ Every diagnostic emits **What failed**, **Mod(s) involved**, **Why**, and **How 
 
 ## 8. AI-Accelerated Phased Implementation Plan
 
-> **Velocity Premise:** With AI-assisted implementation, the entire engine-agnostic core, schemas, Lua 5.4 host, proxy/DX12/SEH harness, MO2 plugins, and Phase 0 `forzatech-formats` suite can be built and verified in **weeks rather than months**—completing well ahead of the Feb 18, 2027 Early Access date so pre-launch time goes into hardening and automated Day-1 recon tooling. Only live binary inspection and memory-struct discovery are physically gated by Feb 18.
+> **Velocity Premise:** With AI-assisted implementation, the entire engine-agnostic core, schemas, Lua 5.4 host, proxy/DX12/SEH harness, MO2 plugins, and Phase 0 `fablex-formats` suite can be built and verified in **weeks rather than months**—completing well ahead of the Feb 18, 2027 Early Access date so pre-launch time goes into hardening and automated Day-1 recon tooling. Only live binary inspection and memory-struct discovery are physically gated by Feb 18.
 
-### Phase 0: Complete Core Stack, `forzatech-formats`, Proxy, DX12 Harness, MO2 Suite & Astro Docs (Dec 9–23, 2026)
-- [x] Initialize `C:\dev\fable-ext` Cargo workspace with strict OS/engine DAG separation (`fablex-abi`, `forzatech-formats`, `fablex-sdk`, `fablex-bridge-api`, `fablex-scene`, `fablex-script`, `fablex-proxy`, `forzatech-bridge`, `fablex-stage`, `fablex-cli`) and `#![deny(missing_docs)]` on public SDK crates.
+### Phase 0: Complete Core Stack, `fablex-formats`, Proxy, DX12 Harness, MO2 Suite & Astro Docs (Dec 9–23, 2026)
+- [x] Initialize `C:\dev\fable-ext` Cargo workspace with strict OS/engine DAG separation (`fablex-abi`, `fablex-formats`, `fablex-sdk`, `fablex-bridge-api`, `fablex-scene`, `fablex-script`, `fablex-proxy`, `forzatech-bridge`, `fablex-stage`, `fablex-cli`) and `#![deny(missing_docs)]` on public SDK crates.
 - [x] Lock `schemas/manifest.schema.json`, `schemas/patch.schema.json` (keyed selectors + composable algebra), and `schemas/load_order.schema.json`.
-- [x] Implement `forzatech-formats` Phase 0 suite (pure zero-`unsafe` byte-slice parsers/writers for `.modelbin`, `.swatchbin`/`.pb`, `.materialbin`/`.shaderbin`, `.bxml`, `.str`, `.zip`/`.minizip`, plus SQLite/`.slt` schema inspection & TFIT encryption detection).
+- [x] Implement `fablex-formats` Phase 0 suite (pure zero-`unsafe` byte-slice parsers/writers for `.modelbin`, `.swatchbin`/`.pb`, `.materialbin`/`.shaderbin`, `.bxml`, `.str`, `.zip`/`.minizip`, plus SQLite/`.slt` schema inspection & TFIT encryption detection).
 - [x] Implement `fablex-abi` (`#[repr(C)]` + `query_domain` + `cbindgen` header), `fablex-sdk` (Rust wrappers + co-save API), `fablex-bridge-api` (`MockEngineBridge`), and `fablex-scene` (solver, patch merger + provenance tracer, static callback registry, rollback log).
 - [x] Implement `fablex-script` (per-mod Lua 5.4 `mlua` VMs, RAM/instruction quotas, event bus, hot-reload, `fablex_api.lua` generator) and `fablex-cli` (`new`, `check --json`, `inspect --trace`, `pack --fomod`, `codegen`).
 - [x] Implement `fablex-proxy` (`version.dll` + `winhttp.dll` fallback, deferred post-loader-lock bootstrap), `fablex-stage` (C SEH attribution shim + `fablex-crashwatch.exe` + polling hot-reloader), and `forzatech-bridge` DX12 ImGui overlay (HDR/resize/Direct-queue filtering + input gating).
@@ -299,7 +299,7 @@ Every diagnostic emits **What failed**, **Mod(s) involved**, **Why**, and **How 
 - [x] Implement `mo2-plugin/` (`game_fable.py`, `fablex_mo2_sync.py`, `fablex_diagnose.py`), static **Astro 7.4 + Starlight 0.43** docs in `docs/` configured for **Cloudflare Pages**, and dual-OS GitHub Actions CI/CD (`.github/workflows/ci.yml` and `.github/workflows/docs.yml`).
 
 ### Phase 1: Live Fixture Validation, Recon Mode & Pre-Launch Hardening (Dec 24, 2026 – Feb 17, 2027)
-- [x] *(Late Dec – Early Jan)* Validate `forzatech-formats` against expanded community ForzaTech sample fixtures and wire live patch previews into `fablex inspect` (`--entry`, `--diff`, `--write-preview`, `--game-build`).
+- [x] *(Late Dec – Early Jan)* Validate `fablex-formats` against expanded community ForzaTech sample fixtures and wire live patch previews into `fablex inspect` (`--entry`, `--diff`, `--write-preview`, `--game-build`).
 - [x] *(Early Jan)* Stress-test `forzatech-bridge` **Recon Mode** (automated dump of module imports, `CreateFileW` / `IDStorageFactory::OpenFile` traces, DX12 swapchain/Streamline state, `recon_report.json` Day-1 triage, and `fablex recon` live/offline PE64 CLI analyzer).
 - [x] *(Mid Jan)* Build and automate CLI validation + FOMOD packaging tests for the 3 reference starter mods across all three authoring tiers (`examples/bxml-economy-rebalance`, `examples/lua-npc-inspector`, `examples/hero-morph-unlocker`), and publish the Astro Starlight **Day-1 Recon Triage Playbook** (`docs/src/content/docs/architecture/day1-recon-playbook.md`) for Cloudflare Pages docs.
 - [ ] *(Late Jan – Feb 17)* Stress-test MO2 USVFS + Steam AppID launch + Steam Deck/Proton `WINEDLLOVERRIDES` + ReShade/FrameGen coexistence on live test DX12 titles end-to-end.

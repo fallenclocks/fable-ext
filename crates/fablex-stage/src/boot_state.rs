@@ -368,8 +368,32 @@ pub fn build_commit_hash() -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Release channel of this build: `stable`, `candidate` or `development`.
+#[must_use]
+pub fn release_channel() -> &'static str {
+    channel_of(option_env!("FABLEX_RELEASE_TAG").unwrap_or_default())
+}
+
+/// Channel of a release tag. Only tagged builds carry one (see `build.rs`).
+fn channel_of(tag: &str) -> &'static str {
+    if tag.is_empty() {
+        "development"
+    } else if tag.contains('-') {
+        "candidate"
+    } else {
+        "stable"
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn channel_follows_the_release_tag() {
+        assert_eq!(super::channel_of(""), "development");
+        assert_eq!(super::channel_of("v0.1.0-rc.1"), "candidate");
+        assert_eq!(super::channel_of("v0.1.0"), "stable");
+    }
+
     use super::*;
     use tempfile::tempdir;
 

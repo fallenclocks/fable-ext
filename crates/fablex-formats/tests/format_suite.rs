@@ -14,33 +14,33 @@
 
 use std::io::Write;
 
-use forzatech_formats::archive::{
+use fablex_formats::archive::{
     build_synthetic_minizip, build_synthetic_zip, parse_minizip, parse_zip_archive,
     SyntheticMiniZipEntry, SyntheticZipEntry, ZipCompressionMethod, ZIP64_EOCD_LOCATOR_SIG,
     ZIP64_EOCD_RECORD_SIG, ZIP_CD_HEADER_SIG, ZIP_EOCD_SIG,
 };
-use forzatech_formats::bxml::{BxmlDocument, BxmlNode, MAX_BXML_DEPTH};
-use forzatech_formats::detect::{
+use fablex_formats::bxml::{BxmlDocument, BxmlNode, MAX_BXML_DEPTH};
+use fablex_formats::detect::{
     detect_format, inspect_bytes, inspect_file, AssetFormat, AssetInspection,
 };
-use forzatech_formats::error::FormatError;
-use forzatech_formats::material::{
+use fablex_formats::error::FormatError;
+use fablex_formats::material::{
     encode_direct_shader, encode_dxbc_container, encode_materialbin_grub,
     encode_standalone_material, parse_materialbin, parse_shaderbin, MaterialContainerKind,
     ShaderContainerKind, DXIL_MAGIC, SHDR_MAGIC,
 };
-use forzatech_formats::modelbin::{parse_modelbin, GrubBundleBuilder, ModelBinTag, GRUB_MAGIC_LE};
-use forzatech_formats::slt::{
+use fablex_formats::modelbin::{parse_modelbin, GrubBundleBuilder, ModelBinTag, GRUB_MAGIC_LE};
+use fablex_formats::slt::{
     inspect_slt_bytes, inspect_slt_file, open_slt_schema, SltInspection, SQLITE_MAGIC,
 };
-use forzatech_formats::str_table::{
+use fablex_formats::str_table::{
     encode_lsb2_fixture, StrEncoding, StrEntry, StrFormatKind, StrTable,
 };
-use forzatech_formats::swatchbin::{
+use fablex_formats::swatchbin::{
     encode_direct_txcb, encode_swatchbin_grub_durango, encode_swatchbin_grub_pc, parse_swatchbin,
     DxgiFormat, SwatchBinSpec, SwatchContainerKind,
 };
-use forzatech_formats::Endianness;
+use fablex_formats::Endianness;
 
 // ---------------------------------------------------------------------------
 // 1. .modelbin ('Grub') tests
@@ -454,9 +454,9 @@ fn bxml_writer_enforces_format_limits() {
 
     let mut dup = BxmlNode::new("Root");
     dup.attributes
-        .push(forzatech_formats::BxmlAttribute::new("k", "1"));
+        .push(fablex_formats::BxmlAttribute::new("k", "1"));
     dup.attributes
-        .push(forzatech_formats::BxmlAttribute::new("k", "2"));
+        .push(fablex_formats::BxmlAttribute::new("k", "2"));
     assert!(matches!(
         BxmlDocument::new(dup).to_bytes(),
         Err(FormatError::CorruptArchive { .. })

@@ -18,7 +18,7 @@ use fablex_cli::mesh::model::{Bone, Influence, MeshModel, Transform};
 use fablex_cli::mesh::sample;
 use fablex_cli::mesh::sidecar::MeshSidecar;
 use fablex_cli::schemas::{SchemaKind, SchemaSuite};
-use forzatech_formats::{Endianness, GrubBundle, GrubBundleBuilder};
+use fablex_formats::{Endianness, GrubBundle, GrubBundleBuilder};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 

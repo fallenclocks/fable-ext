@@ -715,7 +715,7 @@ def test_t4_s09_astro_starlight_docs_build_links_and_cloudflare_pages_readiness(
     assert (docs_dir / "public" / "_headers").is_file()
 
     handoff = (docs_dir / "ARCHITECTURE_HANDOFF.md").read_text(encoding="utf-8").lower()
-    assert "astro" in handoff and "starlight" in handoff and "cloudflare pages" in handoff and "forzatech-formats" in handoff
+    assert "astro" in handoff and "starlight" in handoff and "cloudflare pages" in handoff and "fablex-formats" in handoff
 
     # Verify built dist artifacts and full 24-code FX-E* coverage
     assert (built_docs_dist / "index.html").is_file()

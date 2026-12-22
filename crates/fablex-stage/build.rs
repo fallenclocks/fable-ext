@@ -1,5 +1,5 @@
-//! Compiles the MSVC C SEH attribution shim on Windows targets, embeds `FABLEX_GIT_SHA`,
-//! and attaches PE `VERSIONINFO` resources to `fablex_core.dll`, `fablex-crashwatch.exe`,
+//! Compiles the MSVC C SEH attribution shim on Windows targets, embeds `FABLEX_GIT_SHA`
+//! and the release tag, and attaches PE `VERSIONINFO` resources to `fablex_core.dll`, `fablex-crashwatch.exe`,
 //! and `fablex-mock.exe`.
 
 use std::env;
@@ -9,6 +9,8 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=src/seh_guard.c");
     println!("cargo:rerun-if-env-changed=FABLEX_GIT_SHA");
+    println!("cargo:rerun-if-env-changed=FABLEX_RELEASE_TAG");
+    println!("cargo:rerun-if-env-changed=RELEASE_TAG");
     println!("cargo:rerun-if-env-changed=FABLEX_REQUIRE_PE_VERSIONINFO");
 
     let git_sha = env::var("FABLEX_GIT_SHA")
@@ -26,6 +28,16 @@ fn main() {
         })
         .unwrap_or_else(|| "unknown".to_owned());
     println!("cargo:rustc-env=FABLEX_GIT_SHA={git_sha}");
+
+    // Only real release tags count, as in `fablex-cli/build.rs` (#282, #123).
+    let release_tag = ["FABLEX_RELEASE_TAG", "RELEASE_TAG"]
+        .iter()
+        .filter_map(|name| env::var(name).ok())
+        .map(|tag| tag.trim().to_owned())
+        .find(|tag| !tag.is_empty())
+        .filter(|tag| tag.starts_with('v') && !tag.contains("snapshot"))
+        .unwrap_or_default();
+    println!("cargo:rustc-env=FABLEX_RELEASE_TAG={release_tag}");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();

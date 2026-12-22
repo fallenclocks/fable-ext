@@ -6,7 +6,7 @@
 //! end before the game's own layout is known. The game cannot load it, and `fablex check` reports
 //! any shipped file in this layout as `FX-E236`.
 
-use forzatech_formats::{Endianness, GrubBundle, GrubBundleBuilder};
+use fablex_formats::{Endianness, GrubBundle, GrubBundleBuilder};
 
 use super::ModelbinLayout;
 use crate::mesh::model::{

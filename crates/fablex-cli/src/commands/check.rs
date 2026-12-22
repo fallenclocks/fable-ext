@@ -6,11 +6,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fablex_bridge_api::VPath;
+use fablex_formats::{inspect_file, AssetInspection, SltInspection};
 use fablex_scene::{
     check_mods_dir, CheckReport, Diagnostic, ErrorCode, ModManifest, PatchDocument,
     SceneCheckOptions, Severity,
 };
-use forzatech_formats::{inspect_file, AssetInspection, SltInspection};
 
 use crate::cli::CheckArgs;
 use crate::schemas::{SchemaKind, SchemaSuite};
@@ -853,7 +853,7 @@ pub fn check_field_ids(
     vec![diag]
 }
 
-/// Validates a single mod's `assets/` and `new_assets/` trees via `forzatech-formats`, emitting
+/// Validates a single mod's `assets/` and `new_assets/` trees via `fablex-formats`, emitting
 /// `FX-E203` on invalid, truncated, or corrupt ForzaTech binary asset headers.
 pub fn validate_mod_assets(mod_id: &str, mod_dir: &Path, diagnostics: &mut Vec<Diagnostic>) {
     for folder_name in ["assets", fablex_scene::NEW_ASSETS_DIR] {
@@ -957,11 +957,11 @@ fn validate_asset_tree(
             }
             Ok(AssetInspection::SwatchBin(ref summary)) => {
                 for finding in
-                    forzatech_formats::lint_texture_summary(summary, abs_file.to_str(), false)
+                    fablex_formats::lint_texture_summary(summary, abs_file.to_str(), false)
                 {
                     let sev = match finding.severity {
-                        forzatech_formats::TextureLintSeverity::Error => Severity::Error,
-                        forzatech_formats::TextureLintSeverity::Warning => Severity::Warning,
+                        fablex_formats::TextureLintSeverity::Error => Severity::Error,
+                        fablex_formats::TextureLintSeverity::Warning => Severity::Warning,
                     };
                     diagnostics.push(
                         Diagnostic::new(
@@ -997,7 +997,7 @@ fn validate_asset_tree(
                                 .unwrap_or("asset")
                         ),
                         vec![mod_id.to_owned()],
-                        format!("forzatech-formats rejected '{}': {err}", abs_file.display()),
+                        format!("fablex-formats rejected '{}': {err}", abs_file.display()),
                         format!(
                             "Repair or re-export the corrupt ForzaTech asset file under {folder_label}/."
                         ),

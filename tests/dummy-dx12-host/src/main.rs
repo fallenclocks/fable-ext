@@ -35,6 +35,8 @@ struct CliArgs {
     /// File next to the EXE that `--mode selftest` opens again and again, as a game would.
     open_file: Option<String>,
     refuse_module: Option<String>,
+    /// `--mode selftest`: hash this EXE's own code all the time, as anti-tamper would.
+    hash_code: bool,
 }
 
 fn parse_cli_args() -> Result<CliArgs, String> {
@@ -44,6 +46,7 @@ fn parse_cli_args() -> Result<CliArgs, String> {
     let mut expect_module: Option<String> = None;
     let mut open_file: Option<String> = None;
     let mut refuse_module: Option<String> = None;
+    let mut hash_code = false;
 
     let mut iter = std::env::args().skip(1);
     while let Some(flag) = iter.next() {
@@ -66,6 +69,8 @@ fn parse_cli_args() -> Result<CliArgs, String> {
             expect_module = Some(val);
         } else if flag == "--open-file" {
             open_file = Some(iter.next().ok_or("missing value for --open-file")?);
+        } else if flag == "--hash-code" {
+            hash_code = true;
         } else if flag == "--refuse-module" {
             let val = iter.next().ok_or("missing value for --refuse-module")?;
             refuse_module = Some(val);
@@ -90,6 +95,7 @@ fn parse_cli_args() -> Result<CliArgs, String> {
         expect_module,
         open_file,
         refuse_module,
+        hash_code,
     })
 }
 
@@ -134,6 +140,32 @@ mod win_host {
     };
 
     use super::{CliArgs, HostMode};
+
+    /// Reads this EXE's `.text` section over and over, like a game that checks its own code.
+    fn hash_own_code() {
+        // SAFETY: NULL asks for this EXE, which stays loaded.
+        let Ok(module) = (unsafe { GetModuleHandleW(PCWSTR::null()) }) else {
+            return;
+        };
+        let base = module.0 as usize;
+        // SAFETY: the headers and sections of a loaded module are mapped and readable.
+        let read_u32 = |rva: usize| unsafe { ((base + rva) as *const u32).read_unaligned() };
+        let pe = read_u32(0x3C) as usize;
+        let optional_size = (read_u32(pe + 20) & 0xFFFF) as usize;
+        // `.text` is the first section of the EXE: size at +8, address at +12.
+        let section = pe + 24 + optional_size;
+        let (size, start) = (
+            read_u32(section + 8) as usize,
+            read_u32(section + 12) as usize,
+        );
+        loop {
+            let hash = (0..size / 4).fold(0u32, |hash, i| {
+                hash.rotate_left(5) ^ std::hint::black_box(read_u32(start + i * 4))
+            });
+            std::hint::black_box(hash);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     /// Hook targets for `--mode addrlib-hook`. Each starts with a unique 7-byte NOP
     /// marker (`0F 1F 80 58 4C 42 xx`) so the test ID table can find it with a byte
@@ -996,6 +1028,9 @@ mod win_host {
                 // Keeps the function in the EXE.
                 std::hint::black_box(returns_one as extern "C" fn() -> i32);
                 hero::keep();
+                if args.hash_code {
+                    std::thread::spawn(hash_own_code);
+                }
                 let game_file = args.open_file.as_ref().map(|rel| {
                     let exe = std::env::current_exe().unwrap_or_default();
                     exe.with_file_name(rel)
@@ -1329,7 +1364,7 @@ fn main() {
             args.expect_module,
             args.refuse_module
         );
-        let _ = &args.open_file;
+        let _ = (&args.open_file, args.hash_code);
     }
 }
 

@@ -71,7 +71,7 @@ const FILE_FRAMES: u64 = 600;
 /// Frames measured for [`CHECK_FRAME_COST`], while no other check runs.
 const COST_FRAMES: usize = 600;
 /// The most a normal (median) tick may take: the default `[lua] frame_budget_ms`.
-const MAX_TICK_COST: Duration = Duration::from_millis(2);
+pub(crate) const MAX_TICK_COST: Duration = Duration::from_millis(2);
 /// Longest detail kept from a test mod.
 const MAX_DETAIL_BYTES: usize = 200;
 
@@ -402,13 +402,13 @@ impl Answer {
 
 /// Median and 99th percentile, in milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-struct Spread {
-    median_ms: f64,
-    p99_ms: f64,
+pub(crate) struct Spread {
+    pub(crate) median_ms: f64,
+    pub(crate) p99_ms: f64,
 }
 
 impl Spread {
-    fn of(mut samples: Vec<Duration>) -> Self {
+    pub(crate) fn of(mut samples: Vec<Duration>) -> Self {
         samples.sort_unstable();
         // Nearest rank; whole microseconds are plenty.
         let at = |percent: usize| {

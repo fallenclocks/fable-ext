@@ -4,7 +4,7 @@
 //! LuaLS type stub generation and the matching `fablex_api.json` API reference.
 //!
 //! This crate forbids `unsafe` code completely and has zero Win32, DirectX 12,
-//! or `forzatech-formats` dependencies.
+//! or `fablex-formats` dependencies.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
