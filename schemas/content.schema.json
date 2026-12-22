@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fable-ext.dev/schemas/content.schema.json",
+  "$id": "https://fablex.dev/schemas/content.schema.json",
   "title": "FableExt content records",
   "description": "A mod's `content/*.json`: new items it adds to the game, and `ext` data it adds to other mods' items. Full IDs are `<mod_id>:<name>`; a mod declares IDs in its own namespace only. Checked by `fablex check` (FX-E240 to FX-W244).",
   "type": "object",

@@ -53,7 +53,7 @@ Shows: `character/morphs.json`, `fablex.morphs`, `fablex.actors.player`, `fablex
 
 **Intermediate** · [`examples/guild-hud-toolkit`](https://github.com/fallenclocks/fable-ext/tree/main/examples/guild-hud-toolkit)
 
-Flagship toolkit combining config-driven Tier-1 patches, color & visible_when settings UI, tabbed fablex.ui widgets, fablex.input keybinds, offline fablex test unit tests, and declarative fomod.toml packaging.
+A settings-driven overlay window: a data patch players can tune, a settings page with a color picker, tabs and text boxes, a keybind, unit tests and an installer with optional parts.
 
 Shows: `config-driven patches`, `config.ui.toml color & visible_when`, `fablex.ui`, `fablex.input`, `fablex test`, `fomod.toml`.
 

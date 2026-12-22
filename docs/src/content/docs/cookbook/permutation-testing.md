@@ -49,7 +49,7 @@ FableExt ships a composite GitHub Action at `.github/actions/fablex-permute`. It
     permutations: "100"
 ```
 
-`run-mock: "true"` also needs `fablex-mock`, which the Linux download does not include yet: build it from source (see [The tools](/tutorials/#the-tools)) or run that job on Windows with the `win64-sdk-cli` zip.
+`run-mock: "true"` also needs `fablex-mock`. The Linux download above includes it.
 
 ## Record and replay `.fablex-repro` bug reports
 

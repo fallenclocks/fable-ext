@@ -30,7 +30,7 @@ These Lua namespaces touch the game and were designed against a mock before laun
 
 | Surface | Why it is in preview |
 | :--- | :--- |
-| Game-facing Lua API (`fablex.player`, `fablex.inventory`, `fablex.stats`, `fablex.world`, `fablex.actors`, `fablex.morphs`, `fablex.bodies`, `fablex.leases`, `fablex.tags`, `fablex.content`, `fablex.addr`, `fablex.act`, `fablex.ui`) | Designed against the mock game before launch; names, arguments or return shapes may adjust once mapped to Fable's real engine structures. Every change to a preview function is called out in the release notes with its replacement. |
+| Game-facing Lua API (`fablex.player`, `fablex.inventory`, `fablex.stats`, `fablex.world`, `fablex.actors`, `fablex.morphs`, `fablex.bodies`, `fablex.leases`, `fablex.tags`, `fablex.content`, `fablex.addr`, `fablex.act`, `fablex.ui`, `fablex.input`) | Designed against the mock game before launch; names, arguments or return shapes may adjust once mapped to Fable's real engine structures. Every change to a preview function is called out in the release notes with its replacement. |
 
 ## Experimental (may change before 1.0)
 

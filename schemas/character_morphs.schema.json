@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fable-ext.dev/schemas/character_morphs.schema.json",
+  "$id": "https://fablex.dev/schemas/character_morphs.schema.json",
   "title": "FableExt morph channels",
   "description": "`character/morphs.json` in a mod: the morph channels it declares. Any mod may write its own value to a declared channel on any actor; the core adds the channel default, the body package's `shape_defaults` and every mod's value, then clamps to `min`..`max`. Meshes carry a morph target (shape key) named like the channel, or map one to it in their sidecar.",
   "type": "object",

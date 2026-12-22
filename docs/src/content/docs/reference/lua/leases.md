@@ -35,7 +35,7 @@ local lease, refusal = fablex.leases.acquire{
   end,
 }
 if not lease then
-  fablex.log.info("busy: " .. refusal.holder .. " is " .. refusal.tag)
+  fablex.log.info("could not take the lease: " .. refusal.message)
   return
 end
 -- ... drive the actor, then:

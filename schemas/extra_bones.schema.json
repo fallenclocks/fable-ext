@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fable-ext.dev/schemas/extra_bones.schema.json",
+  "$id": "https://fablex.dev/schemas/extra_bones.schema.json",
   "title": "FableExt extra bone declarations",
   "description": "A mod's `character/extra_bones.json`: bones its meshes are rigged to that the character's skeleton lacks. The core merges every mod's declarations into the runtime skeleton. Written by `fablex mesh build --mod`; authors do not edit it.",
   "type": "object",

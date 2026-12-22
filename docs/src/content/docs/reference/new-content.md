@@ -34,7 +34,7 @@ my_mod/
 
 ```json
 {
-  "$schema": "https://fable-ext.dev/schemas/content.schema.json",
+  "$schema": "https://fablex.dev/schemas/content.schema.json",
   "items": [
     {
       "id": "flame_sword",

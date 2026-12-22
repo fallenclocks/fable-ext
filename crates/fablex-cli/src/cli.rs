@@ -561,7 +561,7 @@ pub enum BisectCommand {
         max_steps: usize,
         /// Classify each step automatically from `_runtime/logs/last_boot.json`, new
         /// `crash_report_*.zip` bundles (`attribution.json` / `causal.json`), and fatal
-        /// `fablex.jsonl` faults even when `--cmd` exits 0 (AUD-13).
+        /// `fablex.jsonl` faults even when `--cmd` exits 0.
         #[arg(long)]
         from_telemetry: bool,
         /// Leave bisect state and staged `disabled_mods.toml` on disk instead of restoring on completion.

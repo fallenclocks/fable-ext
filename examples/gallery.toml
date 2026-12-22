@@ -104,7 +104,7 @@ dir = "guild-hud-toolkit"
 title = "Guild HUD Toolkit"
 language = "Lua"
 level = "Intermediate"
-summary = "Flagship toolkit combining config-driven Tier-1 patches, color & visible_when settings UI, tabbed fablex.ui widgets, fablex.input keybinds, offline fablex test unit tests, and declarative fomod.toml packaging."
+summary = "A settings-driven overlay window: a data patch players can tune, a settings page with a color picker, tabs and text boxes, a keybind, unit tests and an installer with optional parts."
 teaches = ["config-driven patches", "config.ui.toml color & visible_when", "fablex.ui", "fablex.input", "fablex test", "fomod.toml"]
 expect = ["Guild HUD Toolkit loaded", "Guild HUD Toolkit ready"]
 

@@ -4,7 +4,7 @@ description: Preview recipe for shipping a replacement body or character mesh as
 ---
 
 :::caution[Preview: this page will change]
-Runtime mesh replacement is still being built (tracked as issues #22, #23 and #25). This recipe describes only what exists today: **Tier 1 virtual asset overrides** and the packaging rules around them. The file layout, asset formats, and any runtime hooks may change once the game is out and its assets can be inspected. Treat everything here as a sketch, not a contract.
+Runtime mesh replacement is still being built (tracked as [issue #23](https://github.com/fallenclocks/fable-ext/issues/23)). This recipe describes only what exists today: **Tier 1 virtual asset overrides** and the packaging rules around them. The file layout, asset formats, and any runtime hooks may change once the game is out and its assets can be inspected. Treat everything here as a sketch, not a contract.
 :::
 
 A body replacer swaps a character's model file for yours. In FableExt the mechanism is the same as any other whole-file replacement: you ship the new file under `assets/` at the same virtual path as the original, and FableExt's virtual file system presents your file to the game in its place. No code is required.
