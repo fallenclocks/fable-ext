@@ -2415,6 +2415,7 @@ pub fn tick_runtime(dt_seconds: f32) -> FablexStatus {
 }
 
 pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
+    let tick_started = Instant::now();
     if rt.live.is_none() || rt.exited {
         return;
     }
@@ -2608,7 +2609,7 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
         selftest_tick_locked(rt, dt_seconds);
     }
     if crate::bench::is_active() {
-        bench_tick_locked(rt);
+        bench_tick_locked(rt, tick_started.elapsed(), frame.lua_time);
     }
 }
 
@@ -2739,7 +2740,7 @@ fn bench_build_facts(
 }
 
 /// Feeds one tick to the gameplay tests and passes on what they ask for (runtime lock held).
-fn bench_tick_locked(rt: &StageRuntime) {
+fn bench_tick_locked(rt: &StageRuntime, tick_cost: Duration, lua_cost: Duration) {
     use fablex_addrlib::Addressing as _;
     use fablex_bridge_api::EngineBridge as _;
     let Some(live) = rt.live.as_ref() else {
@@ -2761,6 +2762,8 @@ fn bench_tick_locked(rt: &StageRuntime) {
     let request = crate::bench::tick(&crate::bench::Tick {
         frame: rt.frames_ticked,
         presented: frame::frames_presented(),
+        tick_cost,
+        lua_cost,
         world_ready: rt.world_ready_count > 0,
         files_served: (!replaced.is_empty()).then_some((served, replaced.len())),
         supports: &|op| gameplay.is_some_and(|g| g.supports(op)),

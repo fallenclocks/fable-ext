@@ -56,7 +56,7 @@ fn run() {
     let _ = shutdown_runtime();
     boot_stage0(Some(&mods)).unwrap();
     let out = mods.join("_runtime/selftest");
-    for frame in 0..600 {
+    for frame in 0..1000 {
         assert_eq!(tick_runtime(1.0 / 60.0), FablexStatus::Ok);
         if frame == 20 {
             assert_eq!(notify_world_ready(), FablexStatus::Ok);
@@ -72,10 +72,20 @@ fn run() {
     };
     let report = read(REPORT_FILE);
     let checks = report["checks"].as_array().unwrap();
-    assert_eq!(checks.len(), 5, "{report}");
+    assert_eq!(checks.len(), 28, "{report}");
     for check in checks {
-        assert_eq!(check["status"], "NOT_MAPPED", "{report}");
+        // FableExt's own cost needs nothing from the game.
+        let expected = if check["id"] == "load.frame_cost" {
+            "PASS"
+        } else {
+            "NOT_MAPPED"
+        };
+        assert_eq!(check["status"], expected, "{report}");
     }
+    let cost = &report["frame_cost"];
+    let ms = |part: &str| cost[part]["median_ms"].as_f64().unwrap();
+    assert!(ms("fablex") > 0.0 && ms("fablex") >= ms("lua"), "{cost}");
+    assert!(ms("frame") >= ms("fablex"), "{cost}");
     assert_eq!(report["origin"], "stand_in");
     let canary = read(CANARY_FILE);
     assert_eq!(canary["passed"], false);

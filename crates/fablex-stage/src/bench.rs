@@ -28,7 +28,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use fablex_bridge_api::GameplayOp;
 use serde::{Deserialize, Serialize};
@@ -54,6 +54,8 @@ pub const RUNTIME_MOD: &str = "runtime";
 pub const CHECK_IDS: &str = "ids.resolve_all";
 /// Runtime check: the game opened the file [`FILES_MOD_ID`] replaces.
 pub const CHECK_FILE_SERVED: &str = "files.override_served";
+/// Runtime check: a normal frame of FableExt's own work takes 2 ms or less.
+pub const CHECK_FRAME_COST: &str = "load.frame_cost";
 /// Test mod whose `assets/` hold the replaced file. The orchestrator puts it there, so no
 /// game file name or content is part of the repository.
 pub const FILES_MOD_ID: &str = "bench_files";
@@ -66,6 +68,10 @@ const FABLE_TABLE_GAME: &str = "fable";
 const SETTLE_FRAMES: u64 = 30;
 /// Frames the game gets to open the replaced file once the other checks are done.
 const FILE_FRAMES: u64 = 600;
+/// Frames measured for [`CHECK_FRAME_COST`], while no other check runs.
+const COST_FRAMES: usize = 600;
+/// The most a normal (median) tick may take: the default `[lua] frame_budget_ms`.
+const MAX_TICK_COST: Duration = Duration::from_millis(2);
 /// Longest detail kept from a test mod.
 const MAX_DETAIL_BYTES: usize = 200;
 
@@ -150,6 +156,16 @@ pub struct Check {
     /// Items it needs, such as `fable:gold`.
     #[serde(default)]
     pub needs_items: Vec<String>,
+    /// Other test mods it works with.
+    #[serde(default)]
+    pub with_mods: Vec<String>,
+    /// Times it runs, instead of [`Options::repeat`].
+    #[serde(default)]
+    pub runs: Option<u32>,
+    /// `false` when it also works at the main menu, or in a game whose saves FableExt
+    /// cannot see.
+    #[serde(default = "yes")]
+    pub needs_world: bool,
     /// `false` when a person has to look.
     #[serde(default = "yes")]
     pub automatic: bool,
@@ -199,7 +215,7 @@ impl Catalogue {
                 return Err(format!("'{id}' is listed twice"));
             }
             if c.mod_id == RUNTIME_MOD {
-                if ![CHECK_IDS, CHECK_FILE_SERVED].contains(&id.as_str()) {
+                if ![CHECK_IDS, CHECK_FILE_SERVED, CHECK_FRAME_COST].contains(&id.as_str()) {
                     return Err(format!("the runtime has no check '{id}'"));
                 }
             } else if !c.mod_id.starts_with("bench_") {
@@ -210,8 +226,8 @@ impl Catalogue {
                     "'{id}' needs '{op}', which is no gameplay function"
                 ));
             }
-            if c.frames == 0 {
-                return Err(format!("'{id}' has no frames to run in"));
+            if c.frames == 0 || c.runs == Some(0) {
+                return Err(format!("'{id}' has no frames or no runs to run in"));
             }
             if c.automatic && c.caught_by.is_empty() {
                 return Err(format!(
@@ -311,6 +327,10 @@ pub struct Tick<'a> {
     pub frame: u64,
     /// Frames the Present hook has seen.
     pub presented: u64,
+    /// Time FableExt spent in this tick, without this runner.
+    pub tick_cost: Duration,
+    /// The part of `tick_cost` spent in the mods' Lua.
+    pub lua_cost: Duration,
     /// A world is loaded.
     pub world_ready: bool,
     /// Replaced files the game opened, of how many. `None` when none is set up.
@@ -380,6 +400,45 @@ impl Answer {
     }
 }
 
+/// Median and 99th percentile, in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+struct Spread {
+    median_ms: f64,
+    p99_ms: f64,
+}
+
+impl Spread {
+    fn of(mut samples: Vec<Duration>) -> Self {
+        samples.sort_unstable();
+        // Nearest rank; whole microseconds are plenty.
+        let at = |percent: usize| {
+            let rank = (samples.len() * percent).div_ceil(100).max(1) - 1;
+            let time = samples.get(rank).copied().unwrap_or_default();
+            time.as_micros() as f64 / 1000.0
+        };
+        Self {
+            median_ms: at(50),
+            p99_ms: at(99),
+        }
+    }
+}
+
+/// What FableExt costs per frame while the test mods are loaded and no check runs.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+struct FrameCost {
+    frames: usize,
+    /// All of FableExt's work.
+    fablex: Spread,
+    /// The part spent in the mods' Lua. The rest is what FableExt costs without mods.
+    lua: Spread,
+    /// From one frame to the next. Depends on the scene, the PC and the frame limit, so it is
+    /// never judged.
+    frame: Spread,
+}
+
+/// One measured frame: tick cost, Lua cost and time since the frame before.
+type CostSample = (Duration, Duration, Duration);
+
 #[derive(Debug)]
 struct Running {
     index: usize,
@@ -403,6 +462,10 @@ pub struct BenchRunner {
     world_at: Option<u64>,
     next_at: u64,
     files_until: Option<u64>,
+    last_step: Option<Duration>,
+    cost_from: Option<u64>,
+    cost_samples: Vec<CostSample>,
+    frame_cost: Option<FrameCost>,
     last_heartbeat_ms: Option<u64>,
     done: bool,
 }
@@ -424,6 +487,10 @@ impl BenchRunner {
             world_at: None,
             next_at: 0,
             files_until: None,
+            last_step: None,
+            cost_from: None,
+            cost_samples: Vec::new(),
+            frame_cost: None,
             last_heartbeat_ms: None,
             done: false,
         };
@@ -509,7 +576,13 @@ impl BenchRunner {
 
     fn finish_attempt(&mut self, frame: u64) {
         self.next_at = frame + SETTLE_FRAMES;
-        let repeat = self.options.repeat.max(1);
+        let Some(index) = self.running.as_ref().map(|r| r.index) else {
+            return;
+        };
+        let repeat = self.checks[index]
+            .runs
+            .unwrap_or(self.options.repeat)
+            .max(1);
         let Some(run) = self.running.take_if(|r| r.passes + r.fails >= repeat) else {
             return;
         };
@@ -556,11 +629,12 @@ impl BenchRunner {
                 "changes the save, and no throwaway save was given".to_owned(),
             ));
         }
-        if check.mod_id != RUNTIME_MOD && !(tick.mod_active)(&check.mod_id) {
-            return Some((
-                Outcome::Fail,
-                format!("test mod {} is not running", check.mod_id),
-            ));
+        let idle = std::iter::once(&check.mod_id)
+            .filter(|m| *m != RUNTIME_MOD)
+            .chain(&check.with_mods)
+            .find(|m| !(tick.mod_active)(m));
+        if let Some(m) = idle {
+            return Some((Outcome::Fail, format!("test mod {m} is not running")));
         }
         None
     }
@@ -582,12 +656,14 @@ impl BenchRunner {
         }
     }
 
-    /// One frame. `elapsed_ms` counts from the start of the run. Returns the check a test
-    /// mod must run now, if any.
-    pub fn step(&mut self, tick: &Tick<'_>, elapsed_ms: u64) -> Option<RunRequest> {
+    /// One frame. `elapsed` counts from the start of the run. Returns the check a test mod
+    /// must run now, if any.
+    pub fn step(&mut self, tick: &Tick<'_>, elapsed: Duration) -> Option<RunRequest> {
         if self.done {
             return None;
         }
+        let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        let frame_time = elapsed.saturating_sub(self.last_step.replace(elapsed).unwrap_or(elapsed));
         let frame = tick.frame;
         if self
             .last_heartbeat_ms
@@ -623,7 +699,8 @@ impl BenchRunner {
             self.world_at.is_none() && elapsed_ms >= self.options.world_ready_seconds * 1000;
         if gave_up {
             for check in self.checks.clone() {
-                if check.mod_id != RUNTIME_MOD {
+                let waits = check.mod_id != RUNTIME_MOD || check.id == CHECK_FRAME_COST;
+                if waits && check.needs_world {
                     self.settle(&check.id, Outcome::Skip, "no save was loaded", frame);
                 }
             }
@@ -635,6 +712,9 @@ impl BenchRunner {
             .iter()
             .all(|c| c.mod_id == RUNTIME_MOD || self.results.contains_key(&c.id));
         self.step_files(tick, mods_done);
+        if mods_done {
+            self.step_frame_cost(tick, frame_time);
+        }
 
         if self.checks.iter().all(|c| self.results.contains_key(&c.id)) {
             self.finish(frame, elapsed_ms);
@@ -643,7 +723,6 @@ impl BenchRunner {
     }
 
     fn step_mod_check(&mut self, tick: &Tick<'_>) -> Option<RunRequest> {
-        self.world_at?;
         let frame = tick.frame;
         if let Some(run) = self.running.as_mut() {
             // `attempt` runs until its answer is counted.
@@ -667,10 +746,11 @@ impl BenchRunner {
             return None;
         }
         if self.running.is_none() {
-            let index = self
-                .checks
-                .iter()
-                .position(|c| c.mod_id != RUNTIME_MOD && !self.results.contains_key(&c.id))?;
+            let index = self.checks.iter().position(|c| {
+                c.mod_id != RUNTIME_MOD
+                    && (!c.needs_world || self.world_at.is_some())
+                    && !self.results.contains_key(&c.id)
+            })?;
             let id = self.checks[index].id.clone();
             self.mark_started(&id, frame);
             self.running = Some(Running {
@@ -719,6 +799,45 @@ impl BenchRunner {
         self.settle(CHECK_FILE_SERVED, outcome, &detail, frame);
     }
 
+    /// Measures quiet frames once the test mods have nothing left to do.
+    fn step_frame_cost(&mut self, tick: &Tick<'_>, frame_time: Duration) {
+        if self.world_at.is_none()
+            || self.results.contains_key(CHECK_FRAME_COST)
+            || !self.checks.iter().any(|c| c.id == CHECK_FRAME_COST)
+        {
+            return;
+        }
+        let from = *self.cost_from.get_or_insert(tick.frame + SETTLE_FRAMES);
+        if tick.frame < from {
+            return;
+        }
+        self.cost_samples
+            .push((tick.tick_cost, tick.lua_cost, frame_time));
+        if self.cost_samples.len() < COST_FRAMES {
+            return;
+        }
+        let samples = std::mem::take(&mut self.cost_samples);
+        let spread =
+            |pick: fn(&CostSample) -> Duration| Spread::of(samples.iter().map(pick).collect());
+        let cost = FrameCost {
+            frames: samples.len(),
+            fablex: spread(|s| s.0),
+            lua: spread(|s| s.1),
+            frame: spread(|s| s.2),
+        };
+        self.frame_cost = Some(cost);
+        let outcome = if cost.fablex.median_ms <= MAX_TICK_COST.as_secs_f64() * 1000.0 {
+            Outcome::Pass
+        } else {
+            Outcome::Fail
+        };
+        let detail = format!(
+            "FableExt takes {:.3} ms per frame ({:.3} ms at the 99th percentile), {:.3} ms of it Lua",
+            cost.fablex.median_ms, cost.fablex.p99_ms, cost.lua.median_ms
+        );
+        self.settle(CHECK_FRAME_COST, outcome, &detail, tick.frame);
+    }
+
     fn finish(&mut self, frame: u64, elapsed_ms: u64) {
         self.done = true;
         let mut counts: BTreeMap<&str, u64> = BTreeMap::new();
@@ -761,6 +880,7 @@ impl BenchRunner {
             "fablex_version": env!("CARGO_PKG_VERSION"),
             "finished_at": finished_at,
             "throwaway_save": self.options.throwaway_save,
+            "frame_cost": self.frame_cost,
             "systems": reached,
             "checks": checks,
         })
@@ -917,8 +1037,7 @@ pub(crate) fn tick(facts: &Tick<'_>) -> Option<RunRequest> {
     for answer in &answers {
         run.runner.on_answer(answer, facts.frame);
     }
-    let elapsed = u64::try_from(run.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let request = run.runner.step(facts, elapsed);
+    let request = run.runner.step(facts, run.started.elapsed());
     // The orchestrator closes the game on "done", so the reports must exist by then.
     if run.runner.is_done() {
         if let Err(e) = run.write_reports() {
@@ -980,6 +1099,8 @@ mod tests {
         let tick = Tick {
             frame,
             presented: frame,
+            tick_cost: Duration::ZERO,
+            lua_cost: Duration::ZERO,
             world_ready,
             files_served: None,
             supports: &|_| true,
@@ -987,7 +1108,7 @@ mod tests {
             knows_item: &|_| true,
             mod_active: &|_| true,
         };
-        runner.step(&tick, frame * 1000)
+        runner.step(&tick, Duration::from_secs(frame))
     }
 
     fn answer(attempt: u32, status: &str) -> Answer {
@@ -1052,6 +1173,15 @@ mod tests {
             assert_eq!(step(&mut runner, frame, false), None);
         }
         assert_eq!(runner.result("a.read").unwrap().0, Outcome::Skip);
+    }
+
+    #[test]
+    fn a_spread_uses_the_nearest_rank() {
+        let ms = |n: u64| Duration::from_millis(n);
+        let spread = Spread::of((1..=200).rev().map(ms).collect());
+        assert_eq!((spread.median_ms, spread.p99_ms), (100.0, 198.0));
+        let one = Spread::of(vec![ms(7)]);
+        assert_eq!((one.median_ms, one.p99_ms), (7.0, 7.0));
     }
 
     #[test]

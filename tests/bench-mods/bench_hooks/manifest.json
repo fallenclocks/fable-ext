@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_hooks",
+  "name": "FableExt Bench: hooks",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: calls and hooks a game function that only returns 1. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": [
+    "selftest.returns_one"
+  ],
+  "tiers": {
+    "scripts": [
+      "scripts/bench.lua",
+      "scripts/main.lua"
+    ]
+  }
+}

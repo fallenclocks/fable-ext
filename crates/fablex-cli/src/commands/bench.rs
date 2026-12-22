@@ -28,7 +28,22 @@ struct Report {
     steam_build_id: u64,
     fablex_version: String,
     finished_at: u64,
+    #[serde(default)]
+    frame_cost: Option<FrameCost>,
     checks: Vec<Row>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct FrameCost {
+    fablex: Spread,
+    lua: Spread,
+    frame: Spread,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct Spread {
+    median_ms: f64,
+    p99_ms: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +67,9 @@ pub struct Comparison {
     pub not_checked: Vec<String>,
     /// Checks that fail or are unstable in this run, regression or not.
     pub failing: Vec<String>,
+    /// FableExt's cost per frame now and in the last good run. For information: a different
+    /// PC or scene changes it too.
+    pub frame_cost: Option<String>,
     /// This run became the new last good run.
     pub saved: bool,
 }
@@ -82,6 +100,18 @@ fn load(path: &Path) -> Result<Report, String> {
 fn diff(now: &Report, before: Option<&Report>) -> Comparison {
     let mut out = Comparison {
         baseline_build: before.map(|b| b.steam_build_id),
+        frame_cost: now.frame_cost.map(|cost| {
+            let text = |c: FrameCost| {
+                format!(
+                    "{:.3} ms (99th percentile {:.3} ms)",
+                    c.fablex.median_ms, c.fablex.p99_ms
+                )
+            };
+            match before.and_then(|b| b.frame_cost) {
+                Some(old) => format!("{}, before {}", text(cost), text(old)),
+                None => text(cost),
+            }
+        }),
         ..Comparison::default()
     };
     let current: BTreeMap<&str, &Row> = now.checks.iter().map(|r| (r.id.as_str(), r)).collect();
@@ -170,6 +200,9 @@ fn print(result: &Comparison) {
             }
         }
     }
+    if let Some(cost) = &result.frame_cost {
+        println!("FableExt's cost per frame: {cost}");
+    }
     if result.saved {
         println!("Saved as the last good run.");
     } else {
@@ -254,6 +287,33 @@ mod tests {
         assert_eq!(partial.not_checked, ["b"]);
         let failing = run(&[("a", "PASS"), ("b", "PASS"), ("c", "FAIL")]);
         assert!(failing.regressions.is_empty() && !failing.saved);
+    }
+
+    #[test]
+    fn frame_cost_is_shown_next_to_the_last_good_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let history = tmp.path().join("history");
+        let run = |cost: Option<f64>| {
+            let path = write(tmp.path(), "live", 1, &[("a", "PASS")]);
+            if let Some(ms) = cost {
+                let mut report: serde_json::Value =
+                    serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+                let spread = json!({"median_ms": ms, "p99_ms": ms * 2.0});
+                report["frame_cost"] =
+                    json!({"frames": 600, "fablex": spread, "lua": spread, "frame": spread});
+                fs::write(&path, report.to_string()).unwrap();
+            }
+            compare(&path, &history).unwrap().frame_cost
+        };
+        assert_eq!(run(None), None);
+        assert_eq!(
+            run(Some(0.25)).unwrap(),
+            "0.250 ms (99th percentile 0.500 ms)"
+        );
+        assert_eq!(
+            run(Some(0.5)).unwrap(),
+            "0.500 ms (99th percentile 1.000 ms), before 0.250 ms (99th percentile 0.500 ms)"
+        );
     }
 
     #[test]
