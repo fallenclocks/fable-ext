@@ -575,7 +575,7 @@ jobs:
           python scripts/release/check_pe_imports.py _ci_stage/dummy-dx12-host.exe
           if ($LASTEXITCODE -ne 0) { throw "Dynamic VC++ runtime import guard failed for dummy-dx12-host" }
 
-      - name: Run WARP dummy-dx12-host scenarios (hdr-resize, hot-reload, safe-mode, seh-crash)
+      - name: Run WARP dummy-dx12-host scenarios (hdr-resize, hot-reload, safe-mode, seh-crash, start-up)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -759,6 +759,36 @@ jobs:
               if ($LASTEXITCODE -ne 0) {
                 Get-Content "$addrMods/_runtime/logs/fablex.jsonl" -ErrorAction SilentlyContinue
                 throw "dummy-dx12-host --mode addrlib-hook ($runtime) failed with exit code $LASTEXITCODE"
+              }
+            } finally {
+              Pop-Location
+            }
+          }
+
+          # A game that is as unhelpful as a real one (#395; see tests/dummy-dx12-host/src/real_game.rs).
+          # Per runtime: a run that sets everything up, a new game, and a start that uses the
+          # address cache and the saves of the one before.
+          foreach ($runtime in @("sledgehammer", "fablex")) {
+            $realRun = Join-Path $stageRoot "run_start-up_$runtime"
+            $realMods = Join-Path $realRun "FableExtMods"
+            New-Item -ItemType Directory -Force -Path "$realMods/_bin", "$realMods/_config", "$realMods/_runtime/logs" | Out-Null
+            Copy-Item "$stageRoot/version.dll" "$realRun/version.dll" -Force
+            Copy-Item "$stageRoot/FableExtMods/_bin/*" "$realMods/_bin/" -Force
+            Set-Content -Encoding UTF8 "$realMods/_config/fablex.toml" "[core]`nruntime = `"$runtime`"`n"
+            Push-Location $realRun
+            try {
+              foreach ($run in @("set up", "new game", "next start")) {
+                # A new copy of the EXE loads at another address, except by chance (exit code 3).
+                foreach ($try in 1..5) {
+                  Remove-Item "$realRun/dummy-dx12-host.exe" -Force -ErrorAction SilentlyContinue
+                  Copy-Item "$stageRoot/dummy-dx12-host.exe" "$realRun/dummy-dx12-host.exe"
+                  & "$realRun/dummy-dx12-host.exe" --mode start-up --mods-dir $realMods
+                  if ($LASTEXITCODE -ne 3) { break }
+                }
+                if ($LASTEXITCODE -ne 0) {
+                  Get-Content "$realMods/_runtime/logs/fablex.jsonl" -ErrorAction SilentlyContinue
+                  throw "dummy-dx12-host --mode start-up ($runtime, $run) failed with exit code $LASTEXITCODE"
+                }
               }
             } finally {
               Pop-Location

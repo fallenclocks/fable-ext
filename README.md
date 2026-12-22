@@ -26,7 +26,7 @@ FableExt strictly separates cross-platform core logic from Windows x64 / DirectX
 | **T0** | `crates/fablex-formats` | Zero-`unsafe` ForzaTech binary parsers/inspectors (`.modelbin`, `.swatchbin`/`.pb`, `.materialbin`, `.shaderbin`, `.bxml` read/write, `.str`, `.zip`/`.minizip`, `.slt`/SQLite) | Cross-platform |
 | **T0** | `crates/fablex-proxy` | FableExt's own `version.dll` / `winhttp.dll` proxy, for CI and self-test comparison runs; deferred post-loader-lock IAT bootstrap | Windows x64 (`cfg(windows)`) |
 | **T0** | `crates/fablex-proxy-sledgehammer` | The `version.dll` / `winhttp.dll` proxy that ships, built on Sledgehammer's `sledgehammer-proxy` | Windows x64 (`cfg(windows)`) |
-| **T0** | `tests/dummy-dx12-host` | Headless WARP DX12 + proxy + HDR resize + Lua hot-reload + SEH crash CI harness | Windows x64 (`cfg(windows)`) |
+| **T0** | `tests/dummy-dx12-host` | Headless WARP DX12 + proxy + HDR resize + Lua hot-reload + SEH crash CI harness, and a made-up game that is as unhelpful as a real one (`--mode start-up`) | Windows x64 (`cfg(windows)`) |
 | **T1** | `crates/fablex-sdk` | Safe Rust wrappers, `export_fablex_plugin!`, layered TOML config, `.fablex` co-save API (`#![deny(missing_docs)]`) | Cross-platform |
 | **T1** | `tests/dummy-dx12-host/faulty-plugin` | Deliberate Tier 3 SEH fault fixture for crash-attribution CI verification | Cross-platform / Windows SEH |
 | **T2** | `crates/fablex-bridge-api` | Engine-agnostic `EngineBridge` + `FableRpgBridge` domain traits & `MockEngineBridge` (`#![deny(missing_docs)]`) | Cross-platform |
