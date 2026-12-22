@@ -16,7 +16,8 @@ use mlua::{Error as LuaError, Function, Result as LuaResult, Table, Value};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
 use crate::mod_config::{
-    apply_config_change, key_matches, replace_config, ConfigChangeSource, CONFIG_CHANGED_TOPIC,
+    apply_config_change, flush_pending_writes, key_matches, replace_config, ConfigChangeSource,
+    CONFIG_CHANGED_TOPIC,
 };
 use crate::runtime::{DomainCallbackHandle, HostShared, ModVmHandle};
 use crate::sandbox::{install_thread_quota_hook_on_thread, json_to_lua, lua_to_json};
@@ -492,6 +493,8 @@ fn build_config_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
             let Some(vm_ref) = weak_vm.upgrade() else {
                 return Ok(false);
             };
+            // A change that is not on disk yet would be undone by the reload.
+            flush_pending_writes(&host_c);
             let loaded = load_effective_config_map(
                 vm_ref.mod_dir.as_deref(),
                 host_c.config_override_dir.as_deref(),

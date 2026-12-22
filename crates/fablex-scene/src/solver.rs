@@ -669,7 +669,12 @@ impl LoadOrderSolver {
                     .flatten();
                 let problem = match offered {
                     None if !active_set.contains(provider) => Some(format!(
-                        "Interface '{full}' comes from mod '{provider}', which is not installed or not enabled."
+                        "Interface '{full}' comes from mod '{provider}', which {}.",
+                        if by_id.contains_key(provider) {
+                            "is installed, but is switched off or cannot load"
+                        } else {
+                            "is not installed"
+                        }
                     )),
                     None => Some(format!(
                         "Mod '{provider}' is enabled but does not declare '{short}' in its manifest's provides."
@@ -713,12 +718,18 @@ impl LoadOrderSolver {
                                 "Mod '{id}' is missing required dependency '{dep_id}' ({req_str})"
                             ),
                             vec![id.clone()],
-                            format!(
-                                "Required dependency '{dep_id}' is not installed or not enabled in the current load order."
-                            ),
-                            format!(
-                                "Install and enable '{dep_id}' satisfying '{req_str}' before '{id}'."
-                            ),
+                            if by_id.contains_key(dep_id) {
+                                format!(
+                                    "Required dependency '{dep_id}' is installed, but it is switched off or cannot load."
+                                )
+                            } else {
+                                format!("Required dependency '{dep_id}' is not installed.")
+                            },
+                            if by_id.contains_key(dep_id) {
+                                format!("Switch '{dep_id}' on, or fix the problem reported for it.")
+                            } else {
+                                format!("Install '{dep_id}' satisfying '{req_str}'.")
+                            },
                         );
                         if let Some(ref l) = loc {
                             diag = diag.with_location(l.clone());

@@ -110,7 +110,8 @@ function FablexConfig.get(key, default) end
 ---@return table<string, FablexJsonValue>
 function FablexConfig.get_all() end
 
---- Stores a value (dotted keys allowed) and saves it to the player's override file.
+--- Stores a value (dotted keys allowed) and saves it to the player's override file
+--- shortly after the call.
 --- Keys declared in config.ui.toml are checked and clamped; nil resets to the default.
 --- Raises an error for a value of the wrong type. Returns the value actually stored.
 ---@param key string

@@ -196,7 +196,7 @@ end
 '''
 
 ["fablex.config.set"]
-errors = "Raises an error when the value has the wrong type for a key declared in `config.ui.toml`, or when the player's override file cannot be written."
+errors = "Raises an error when the value has the wrong type for a key declared in `config.ui.toml`. Saving happens shortly after the call, and a failed save is logged, not raised."
 example = '''
 fablex.config.set("cheats.god_mode", true)
 '''

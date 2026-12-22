@@ -5,7 +5,7 @@
 //! `ScriptHost::set_mod_config_value`) share one code path, so a value set from either place
 //! is clamped the same way and every listener sees the same event.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -20,8 +20,12 @@ use serde_json::{json, Map as JsonMap, Value as JsonValue};
 
 use crate::runtime::{HostShared, ModVmHandle};
 
-/// Default debounce window for off-thread `_config/<mod_id>.toml` writes (`#290`).
+/// How long a changed setting waits before it is written to `_config/<mod_id>.toml` (`#290`).
 pub const DEFAULT_CONFIG_WRITE_DEBOUNCE: Duration = Duration::from_millis(80);
+
+/// Shortest time between two writes while settings keep changing, so a mod that changes a
+/// value every frame costs about one write per second.
+const MIN_WRITE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// A co-save or settings write that takes longer than this gets a log line (`#291`).
 pub const SLOW_WRITE: Duration = Duration::from_millis(50);
@@ -48,6 +52,7 @@ fn slow_write_message(what: &str, path: &Path, took: Duration) -> Option<String>
 struct CoalescerInner {
     pending: BTreeMap<String, JsonMap<String, JsonValue>>,
     deadline: Option<Instant>,
+    last_write: Option<Instant>,
     flush_waiters: u64,
     completed_flush: u64,
     writing: bool,
@@ -70,6 +75,7 @@ impl ConfigWriteCoalescer {
             Mutex::new(CoalescerInner {
                 pending: BTreeMap::new(),
                 deadline: None,
+                last_write: None,
                 flush_waiters: 0,
                 completed_flush: 0,
                 writing: false,
@@ -82,6 +88,8 @@ impl ConfigWriteCoalescer {
             .name("fablex-cfg-writer".to_owned())
             .spawn(move || {
                 let (lock, cv) = &*worker_state;
+                // Mods whose last write failed: only the first failure in a row is logged.
+                let mut failing = BTreeSet::new();
                 loop {
                     let batch: BTreeMap<String, JsonMap<String, JsonValue>>;
                     let flush_target: u64;
@@ -112,6 +120,7 @@ impl ConfigWriteCoalescer {
                         flush_target = guard.flush_waiters;
                         exiting = guard.shutdown;
                         if !batch.is_empty() {
+                            guard.last_write = Some(Instant::now());
                             guard.writing = true;
                         }
                     }
@@ -123,12 +132,15 @@ impl ConfigWriteCoalescer {
                             &mod_id,
                             &JsonValue::Object(diff),
                         ) {
-                            tracing::warn!(
-                                mod_id = %mod_id,
-                                error = %err,
-                                "off-thread config override write failed"
-                            );
+                            if failing.insert(mod_id.clone()) {
+                                tracing::warn!(
+                                    mod_id = %mod_id,
+                                    error = %err,
+                                    "Could not save this mod's settings to _config. They stay in use until the game closes, and the next change tries again."
+                                );
+                            }
                         } else {
+                            failing.remove(&mod_id);
                             let path = override_dir.join(format!("{mod_id}.toml"));
                             log_slow_write("mod settings", &path, started.elapsed());
                         }
@@ -161,7 +173,13 @@ impl ConfigWriteCoalescer {
         let (lock, cv) = &*self.state;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         guard.pending.insert(mod_id, diff);
-        guard.deadline = Some(Instant::now() + self.debounce);
+        // The first change sets the deadline. Moving it with every change would put off the
+        // write for as long as a mod keeps changing a value.
+        if guard.deadline.is_none() {
+            let soon = Instant::now() + self.debounce;
+            let spaced = guard.last_write.map(|t| t + MIN_WRITE_INTERVAL);
+            guard.deadline = Some(spaced.map_or(soon, |t| t.max(soon)));
+        }
         cv.notify_all();
     }
 
@@ -260,6 +278,18 @@ pub struct ModSettings {
     pub defaults: JsonMap<String, JsonValue>,
     /// Current effective values (defaults merged with the user override).
     pub values: JsonMap<String, JsonValue>,
+}
+
+/// Writes queued settings to disk now, so the files on disk are current.
+pub(crate) fn flush_pending_writes(shared: &HostShared) {
+    let writer = shared
+        .config_writer
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(writer) = writer {
+        writer.flush();
+    }
 }
 
 /// Static config inputs of a mod, read once when its VM boots.
