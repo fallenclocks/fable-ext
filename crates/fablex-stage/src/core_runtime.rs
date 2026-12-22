@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// The Sledgehammer git revision this build pins. Kept equal to the `rev` of the
 /// `sledgehammer-*` entries in the workspace `Cargo.toml` (a test checks).
-pub const SLEDGEHAMMER_REV: &str = "02823a3beba4ab4cc8bb30d453bae5e70446b4d7";
+pub const SLEDGEHAMMER_REV: &str = "a8dde699f7cdb729bead9247a735467306993139";
 
 /// A runtime choice for `[core] runtime`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
