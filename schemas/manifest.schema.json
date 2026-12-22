@@ -333,7 +333,7 @@
           "type": "integer",
           "minimum": 1000,
           "default": 100000,
-          "description": "Maximum Lua VM instructions for one mod's work in a single frame (on_tick, timers, tasks, tick hooks), clamped to max_instructions_per_call. Going over stops that frame's work with FX-W410; three overruns close together suspend the mod (FX-W430), and repeated suspensions quarantine it (FX-E402)."
+          "description": "Maximum Lua VM instructions for one mod's work in a single frame (on_tick, timers, tasks, tick hooks), clamped to max_instructions_per_call. A fablex.task that reaches it pauses until the next frame. Other work is stopped for the frame with FX-W410; three overruns close together suspend the mod (FX-W430), and repeated suspensions quarantine it (FX-E402)."
         },
         "max_run_ms": {
           "type": "integer",

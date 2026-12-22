@@ -929,6 +929,8 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on.\n\
          ---Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds,\n\
          ---so heavy work can be spread across frames instead of stalling one.\n\
+         ---A task that uses up the mod's instructions for a frame is paused and continues next frame.\n\
+         ---That can happen between any two instructions, and the mod's other callbacks may run in between.\n\
          ---@param fn fun()\n\
          ---@param scope? \"session\"|\"world\" Session (default) lasts until VM replacement or unload. World work also ends on load or a new world.\n\
          ---@return integer id pass to `fablex.cancel`\n\

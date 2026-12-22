@@ -967,7 +967,7 @@ That frame's work for the mod was cut short. The mod keeps running; three of the
 
 1. If your game stutters, try disabling the mod named in the message.
 
-*For the mod's author:* Spread per-frame work with `fablex.task`.
+*For the mod's author:* Move the long loop into `fablex.task`. A task is paused at the limit and continues in the next frame.
 
 ### `FX-W411`: A Lua mod is slow, so it runs less often
 

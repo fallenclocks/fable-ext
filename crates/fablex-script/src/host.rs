@@ -2472,11 +2472,21 @@ fn run_mod_frame(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .due_tasks(now);
+    v.quota.begin_scheduled_call()?;
+    let spent_before_tasks = v.quota.frame_spent();
+    // Where the next frame starts when this one runs out of instructions.
+    let mut next_first = None;
+    let mut reached_limit = false;
     for work in tasks {
         v.quota.begin_scheduled_call()?;
         let DueWork::Task { id, token } = work else {
             continue;
         };
+        if !v.quota.has_room_for_task() {
+            reached_limit = true;
+            next_first = Some(id);
+            break;
+        }
         let finish = |v: &ModVmHandle| {
             let token = v
                 .scheduler
@@ -2496,7 +2506,12 @@ fn run_mod_frame(
             continue;
         }
         v.quota.before_resume()?;
-        let yielded = match thread.resume::<MultiValue>(()) {
+        let resumed = {
+            let _task = v.quota.enter_task(&thread);
+            thread.resume::<MultiValue>(())
+        };
+        reached_limit |= v.quota.task_reached_limit();
+        let yielded = match resumed {
             Ok(values) => values,
             Err(err) => {
                 finish(v);
@@ -2521,6 +2536,21 @@ fn run_mod_frame(
         } else {
             finish(v);
         }
+        if reached_limit {
+            next_first = Some(id + 1);
+            break;
+        }
+    }
+    v.scheduler
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .start_tasks_at(next_first.unwrap_or(0));
+    if reached_limit {
+        // The mod's event handlers may still run this frame. A paused task must not leave
+        // them without instructions, which would count as an overrun.
+        v.quota.rewind_frame_spent(spent_before_tasks);
+        let mut frame = shared.frame.lock().unwrap_or_else(|e| e.into_inner());
+        frame.mod_state(&v.mod_id).stats.task_pauses += 1;
     }
     Ok(())
 }

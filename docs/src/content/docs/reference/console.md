@@ -35,7 +35,7 @@ Lines you type run on the next frame, inside the same per-frame Lua budget as mo
 | :--- | :--- |
 | `help` | List commands. |
 | `mods` | List loaded mods with `active`, `suspended` or `quarantined` status, then a `quarantined:` summary line. See [Strikes, suspension and quarantine](/cookbook/tier2-lua-scripting/#strikes-suspension-and-quarantine). |
-| `perf` | Each Lua mod's per-frame cost, slowest first: average, last and peak milliseconds, runs, runs postponed by the shared budget (`late`), per-tick overruns (`over`), throttle interval (`every`), and pending timers and tasks. The first line shows `[lua]` settings. |
+| `perf` | Each Lua mod's per-frame cost, slowest first: average, last and peak milliseconds, runs, runs postponed by the shared budget (`late`), per-tick overruns (`over`), throttle interval (`every`), pending timers and tasks, and frames in which a long `fablex.task` was paused (`pauses`). The first line shows `[lua]` settings. |
 | `ids [filter]` | List address library IDs: name, kind (`function`, `data`, `vtable`, `field` with its type), `resolved` or `unresolved`, the address or field offset, and where it came from (`table`, `cache`, `scan`) or why it failed. The filter is a case-insensitive substring. |
 | `types [filter]` | List the game's classes found through RTTI, with vtable slot and field counts. See [Game Object Explorer](/reference/explorer/). |
 | `type <name>` | One class: bases, vtable slots (labelled with the IDs that point at them), known fields, IDs and live instances. |

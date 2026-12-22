@@ -116,7 +116,7 @@ end, "session")
 fablex.task(fn, scope?) -> id: integer
 ```
 
-Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on. Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds, so heavy work can be spread across frames instead of stalling one.
+Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on. Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds, so heavy work can be spread across frames instead of stalling one. A task that uses up the mod's instructions for a frame is paused and continues next frame. That can happen between any two instructions, and the mod's other callbacks may run in between.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -125,7 +125,7 @@ Starts `fn` as a frame task: a coroutine resumed once per frame, from the next f
 
 **Returns:** `integer` id (pass to `fablex.cancel`)
 
-**Errors:** Raises an error for an invalid scope or too many pending timers and tasks. An error inside the task is reported like any other script error (`FX-E401`).
+**Errors:** Raises an error for an invalid scope or too many pending timers and tasks. An error inside the task is reported like any other script error (`FX-E401`). A task that runs too long inside `pcall`, a `table.sort` comparator or a coroutine of its own cannot be paused, so it is stopped (`FX-W410`).
 
 ```lua
 fablex.task(function()
