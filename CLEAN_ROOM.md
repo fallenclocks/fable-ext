@@ -23,7 +23,7 @@ This applies to the repository, pull requests, issues, CI artifacts, CI logs, ca
 
 - Recon, regeneration and self-test tools run on a maintainer's own machine or a self-hosted runner with a legally owned copy of the game. They write only IDs, hashes, names and our own reports. Hosted CI never sees the game.
 - Crash reports and `fablex doctor` output name files and hashes but contain no game bytes, except `crash.dmp`, which holds game stack memory. Players are told to delete it before posting a crash report publicly, and it must not be attached to issues or pull requests.
-- The CI job "Dependency Licenses & Repo Content Guard" fails a pull request that tracks a file with a game or binary extension, a Windows or Linux executable header (`MZ`, `ELF`) under any name, or any file over 1 MiB.
+- The CI job "Dependency Licenses & Repo Content Guard" fails a pull request that tracks a file with a game or binary extension, a Windows or Linux executable header (`MZ`, `ELF`) under any name, or any file over 1 MiB. The rules are in `scripts/ci/check_repo_content.py`.
 
 ## If something slips through
 
