@@ -879,7 +879,8 @@ fn hooks_on_many_threads_never_deadlock() {
                 fablex.events.on("to.{other}", function() heard = (heard or 0) + 1 end)
                 fablex.addr.hook("player.get_health", function(args, original)
                     if args[2] == 0 then
-                        fablex.events.emit("ping", {{}})
+                        -- Refused when too many events wait for the next frame.
+                        pcall(fablex.events.emit, "ping", {{}})
                         fablex.addr.call("player.get_health", 0, 1, 0, 0)
                     end
                     return original() + 1

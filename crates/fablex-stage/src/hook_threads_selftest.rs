@@ -1,7 +1,7 @@
 //! The self-test case `lua.hook_threads`: calls a hooked game function from a second thread.
 //!
 //! The test mod [`LUA_CALL_MOD_ID`] hooks a function of the EXE that only returns 1. Its hook
-//! answers 77 to a call with [`MARK`]. The details also say how often the game itself called the
+//! answers 77 to a call with `MARK`. The details also say how often the game itself called the
 //! function meanwhile, and from how many threads.
 
 use std::sync::{mpsc, Arc, Mutex};

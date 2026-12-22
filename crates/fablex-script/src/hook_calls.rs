@@ -1,7 +1,7 @@
 //! Runs `fablex.addr.hook` callbacks on the thread that called the hooked function.
 //!
 //! The callback runs as a coroutine. When it calls `original()`, it pauses, the
-//! [gate](crate::lua_gate) opens, and the game's function runs with no Lua lock held. So a slow
+//! gate (`lua_gate.rs`) opens, and the game's function runs with no Lua lock held. So a slow
 //! game function never keeps other mods waiting, and one that waits for another thread cannot
 //! deadlock with that thread's hooks.
 
