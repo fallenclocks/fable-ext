@@ -58,6 +58,12 @@ FableExt itself checks two more things: that every ID resolves, and what it cost
 
 Changing the resolution, minimising, HDR, upscaling and frame generation with a window open are part of the [overlay check](/architecture/in-game-self-test/).
 
+## Systems FableExt cannot reach yet
+
+Combat, magic, people, reputation, crime, family, property, shops, jobs and quests have no FableExt function yet. Test mods for them are written against a small made-up world in `crates/fablex-stage/tests/mock_world/`. A mod reaches it as it would reach the game, with [`fablex.addr.call` and `fablex.addr.hook`](/reference/lua/addr/), under IDs that start with `bench.`.
+
+Nothing in that world comes from Fable. Its names, numbers and rules are guesses, so a pass there shows that a test mod works, not that the game does. In a real game the `bench.` IDs do not exist, and the checks report `NOT_MAPPED`. The world is test code and is never part of a release.
+
 ## Add a check
 
 1. Add the check to a test mod in `tests/bench-mods/`, or make a new mod whose ID starts with `bench_`. Copy `scripts/bench.lua` from another test mod unchanged.
