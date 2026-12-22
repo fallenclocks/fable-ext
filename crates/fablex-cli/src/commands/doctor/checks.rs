@@ -313,7 +313,7 @@ pub(super) fn check_mod_layout(game_dir: &Path, mods_dir: &Path) -> DoctorCheck 
             {
                 problems.push((
                     format!("A mod's files ({name}) were unpacked straight into FableExtMods."),
-                    "Each mod needs its own folder: FableExtMods/<mod_id>/manifest.json. Reinstall the mod with your mod manager.".to_owned(),
+                    "Each mod needs its own folder: FableExtMods/<mod_id>/manifest.json. Reinstall the mod with your mod manager, or with `fablex install` and its download.".to_owned(),
                 ));
             }
             continue;
@@ -536,7 +536,7 @@ pub(super) fn check_mod_manager(
         c.title =
             "No mod manager deployment found (mods installed by hand, or none yet)".to_owned();
         c = c
-            .fix("Vortex or Mod Organizer 2 is the easiest way to install and remove mods safely.");
+            .fix("Mod Organizer 2 with the FableExt plugin is the easiest way to install and remove mods. Without a mod manager, use `fablex install <mod.zip>`. Vortex works once it supports Fable.");
     }
     for w in what {
         c = c.detail(w);

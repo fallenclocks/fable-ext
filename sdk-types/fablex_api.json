@@ -176,7 +176,7 @@
     {
       "path": "fablex.config.set",
       "signature": "fablex.config.set(key, value)",
-      "description": "Stores a value (dotted keys allowed) and saves it to the player's override file. Keys declared in config.ui.toml are checked and clamped; nil resets to the default. Raises an error for a value of the wrong type. Returns the value actually stored.",
+      "description": "Stores a value (dotted keys allowed) and saves it to the player's override file shortly after the call. Keys declared in config.ui.toml are checked and clamped; nil resets to the default. Raises an error for a value of the wrong type. Returns the value actually stored.",
       "stability": "stable",
       "params": [
         {

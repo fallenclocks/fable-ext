@@ -46,8 +46,11 @@ The release workflow is rehearsed end to end before the day, so Feb 18 only adds
 
    It checks the outer and inner `SHA256SUMS.txt` (and `SHA256SUMS-diagnostics.txt`), that the runtime zip extracts into the game root with `version.dll` at the top and contains no `.exe` or `.cmd` files, that the optional `win64-diagnostics.zip` sits cleanly under `FableExtMods/` with zero file overlap against the runtime zip, that every DLL and EXE is x64 and links the Visual C++ runtime statically, that no game file type or `.pdb` slipped in, that `fablex.toml` is not shipped (only `fablex.example.toml`), and that the separate `win64-symbols.zip` holds PDBs matching every shipped DLL and EXE. It also fails if `fablex.example.toml` sets `overlay_enabled`, because an active line there would keep players from getting a later default.
 4. **VirusTotal:** upload each DLL and EXE from the runtime, diagnostics, and SDK zips (not the zips). Uploads are public, which is fine for open-source builds. Note any detections, with the engine names, in the Nexus email thread.
+   **If Microsoft Defender flags a file**, send that file to [Microsoft's file submission page](https://www.microsoft.com/wdsi/filesubmission): pick **Software developer**, sign in (so the result can be followed), choose *Incorrectly detected as malware*, and give the detection name and the security intelligence version. Microsoft doesn't take files that aren't detected yet, so repeat this for each release that gets flagged. Wait for the final result. If it is still flagged, use the contact form from [Microsoft's developer FAQ](https://learn.microsoft.com/en-us/defender-xdr/developer-faq). For another antivirus, use that vendor's false positive form.
 5. **Rehearse from the zip** on Cyberpunk 2077 (#39): install the release runtime, not a dev build, and run the full self-test.
-6. Fix anything found on `main` and tag `rc.2`. Candidates are never deleted, so links in the Nexus thread keep working.
+6. **Test a fresh download on a PC with Smart App Control on** (Windows 11, *Windows Security > App & browser control*). Download the runtime zip with a browser, so Windows marks it as downloaded, install it and start the game. Write down what Windows shows and whether `_runtime/logs/proxy_boot.txt` names error 4551, and correct [Verifying downloads](/getting-started/verifying-downloads/#smart-app-control-windows-11) if it says something else.
+7. **Upload the candidate to Nexus Mods before launch**, on an unpublished page, as soon as Nexus has a Fable page or agrees on another place for it (#36). Nexus scans every upload and can hold a new DLL for a manual review. That should happen now, not on Feb 18. Note how long the scan took.
+8. Fix anything found on `main` and tag `rc.2`. Candidates are never deleted, so links in the Nexus thread keep working.
 
 On Feb 18 the final tag `v0.1.0` goes on the last candidate's commit plus only the day-one changes: the Steam AppID (#38) and the overlay default that the Fable overlay check decides. The `[core] runtime` default (`sledgehammer`) is confirmed or turned back before this, at the Sledgehammer go or no-go (#237, Jan 25), so it is already in the candidates.
 
@@ -147,6 +150,10 @@ IDs that Lua mods will hook (`fablex.addr.hook`) also need a `prototype` (argume
 2. Put the confirmed `game.*` entries (signatures only, no `recon.sample_function`) into `data/addrlib/fablex-ids.json` in a pull request. The regeneration run records their offsets for this build.
 3. Add [live canaries and reviewed evidence for every supported build](/reference/address-library/#review-every-supported-build) to the same pull request. Rerun `addrlib verify-release` on the final table. A passing mock rehearsal alone cannot authorize publication.
 4. Commit the confirmed profile values (`games/fable.psd1`, including the `Recon.Grep` terms that worked) in the same or a second pull request, with the in-game report as a comment.
+
+### Before publishing
+
+Repeat the VirusTotal step for the final files, and send any Microsoft Defender detection to Microsoft the same day.
 
 ### Then
 

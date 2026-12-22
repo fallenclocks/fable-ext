@@ -10,12 +10,12 @@ use fablex_bridge_api::{DomainId, OverrideSource, VPath};
 use crate::content::{check_additive_override, collect_content, scan_new_assets, ContentRegistry};
 use crate::data_doc::DataDocument;
 use crate::diagnostics::{CheckReport, Diagnostic, ErrorCode, Severity};
-use crate::manifest::ManifestParseOptions;
+use crate::manifest::{ManifestParseOptions, ModManifest};
 use crate::patch::{ModPatch, PatchDocument, PatchEngine, ProvenanceTrace};
 use crate::quest::{collect_quest_graphs, QuestGraphRegistry};
 use crate::solver::{
-    discover_with_owners, DiscoveredOwners, LoadOrderInput, LoadOrderSolver, ResolvedMod,
-    SolveOptions,
+    discover_with_owners, DiscoveredMods, DiscoveredOwners, LoadOrderInput, LoadOrderSolver,
+    ModCandidate, ResolvedMod, SolveOptions,
 };
 use crate::spatial::{collect_spatial_deltas, SpatialDeltaRegistry};
 use crate::vfs::VfsRegistry;
@@ -81,6 +81,10 @@ pub struct SceneCheckOptions {
     /// Optional running FableExt version override for `requires_fablex` checks (`None` uses the
     /// compiled crate version).
     pub fablex_version: Option<String>,
+    /// Folders of mods that are not installed yet, checked as if they were: each replaces the
+    /// installed copy with the same `mod_id`. A default `fablex_load_order.json` is ignored
+    /// then, because it cannot list them.
+    pub preview_mod_dirs: Vec<PathBuf>,
 }
 
 /// Complete scene preflight result returned by [`check_mods_dir`].
@@ -154,6 +158,36 @@ pub fn check_with_authored_assets(
     check_with_discovery(mods_dir, options, decode, |_| {})
 }
 
+fn add_preview_mods(
+    discovered: &mut DiscoveredMods,
+    dirs: &[PathBuf],
+    parse_opts: &ManifestParseOptions,
+) {
+    if dirs.is_empty() {
+        return;
+    }
+    discovered.default_load_order_path = None;
+    for dir in dirs {
+        let manifest_path = dir.join("manifest.json");
+        match ModManifest::from_file_with_options(&manifest_path, None, parse_opts) {
+            Ok(manifest) => {
+                discovered
+                    .candidates
+                    .retain(|c| c.manifest.mod_id != manifest.mod_id);
+                discovered.candidates.push(ModCandidate {
+                    manifest,
+                    manifest_path: Some(manifest_path),
+                    mod_dir: Some(dir.clone()),
+                });
+            }
+            Err(diag) => discovered.diagnostics.push(diag),
+        }
+    }
+    discovered
+        .candidates
+        .sort_by(|a, b| a.manifest.mod_id.cmp(&b.manifest.mod_id));
+}
+
 /// As [`check_with_authored_assets`], exposing discovery before load-order filtering.
 /// The observer runs once when discovery succeeds, including for an empty directory.
 #[must_use]
@@ -168,7 +202,7 @@ pub fn check_with_discovery(
         fablex_version: options.fablex_version.clone(),
     };
     let mut owners = DiscoveredOwners::default();
-    let discovered = match discover_with_owners(mods_dir, &parse_opts, &mut owners) {
+    let mut discovered = match discover_with_owners(mods_dir, &parse_opts, &mut owners) {
         Ok(d) => d,
         Err(diag) => {
             return SceneCheckOutcome {
@@ -186,6 +220,7 @@ pub fn check_with_discovery(
     };
 
     observe(owners);
+    add_preview_mods(&mut discovered, &options.preview_mod_dirs, &parse_opts);
     let lo_input = options
         .load_order_path
         .clone()

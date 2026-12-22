@@ -9,6 +9,7 @@
 #
 # language: "Lua" | "Rust" | "C++" | "Data"   (Data = patches and assets only)
 # build:    "cargo" | "cmake" | omitted (nothing to build)
+# with:     other example folders this one needs, loaded with it (omitted = none)
 # level:    "Start here" | "Beginner" | "Intermediate"
 
 [[example]]
@@ -108,3 +109,21 @@ summary = "A settings-driven overlay window: a data patch players can tune, a se
 teaches = ["config-driven patches", "config.ui.toml color & visible_when", "fablex.ui", "fablex.input", "fablex test", "fomod.toml"]
 expect = ["Guild HUD Toolkit loaded", "Guild HUD Toolkit ready"]
 
+[[example]]
+dir = "bounty-board"
+title = "Bounty Board"
+language = "Lua"
+level = "Intermediate"
+summary = "A library mod: other mods post and read bounties through a versioned interface. It keeps the list in the co-save and announces changes as events."
+teaches = ["provides", "fablex.interop.provide", "fablex.cosave", "fablex.events.emit"]
+expect = ["Bounty Board is ready"]
+
+[[example]]
+dir = "bounty-hunter"
+with = ["bounty-board"]
+title = "Bounty Hunter"
+language = "Lua"
+level = "Intermediate"
+summary = "Uses the Bounty Board library: declares what it needs in the manifest, calls the interface, and handles a refused call."
+teaches = ["dependencies", "requires_interfaces", "fablex.interop.get", "fablex.events.on"]
+expect = ["New bounty: Hobbe for 50 gold", "A Hobbe is worth 50", "Refused: "]

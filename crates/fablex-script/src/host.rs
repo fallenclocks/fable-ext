@@ -1983,6 +1983,8 @@ impl ScriptHost {
                     "Load the mod before reloading its configuration.",
                 )
             })?;
+        // A change that is not on disk yet would be undone by the reload.
+        crate::mod_config::flush_pending_writes(&self.shared);
         let loaded = load_effective_config_map(
             vm.mod_dir.as_deref(),
             self.shared.config_override_dir.as_deref(),
@@ -2202,15 +2204,7 @@ impl ScriptHost {
 
     /// Flushes any queued debounced `_config/<mod_id>.toml` writes to disk synchronously.
     pub fn flush_config_writes(&self) {
-        let writer = self
-            .shared
-            .config_writer
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(w) = writer {
-            w.flush();
-        }
+        crate::mod_config::flush_pending_writes(&self.shared);
     }
 
     /// Sets one config value of `mod_id` the way `fablex.config.set` does: validated and

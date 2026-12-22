@@ -344,6 +344,25 @@ fn install_uninstall_update_and_mods_json_contracts() {
     assert!(dis.status.success());
     let dis_json: Value = serde_json::from_slice(&dis.stdout).unwrap();
     assert_eq!(dis_json["dependent_warnings"][0], "child_mod");
+    let states = fablex_bin()
+        .args([
+            "mods",
+            "list",
+            "--mods-dir",
+            mods_dir.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let states: Value = serde_json::from_slice(&states.stdout).unwrap();
+    let entry = |id: &str| {
+        let mods = states["mods"].as_array().unwrap();
+        mods.iter().find(|m| m["mod_id"] == id).unwrap()
+    };
+    assert_eq!(entry("base_lib")["state"], "off");
+    assert_eq!(entry("child_mod")["state"], "blocked");
+    let reason = entry("child_mod")["reason"].as_str().unwrap();
+    assert!(reason.contains("switched off"), "{reason}");
 
     let en = fablex_bin()
         .args([
@@ -412,6 +431,29 @@ fn install_uninstall_update_and_mods_json_contracts() {
     assert_eq!(upd_json["id_table"]["installed_version"], 2);
     assert_eq!(upd_json["id_table"]["update_available"], true);
     assert_eq!(upd_json["updates_available"], 2);
+
+    // An ID table download installs with the same command.
+    let table_zip = dir.path().join("fablex-ids-1.zip");
+    write_zip(
+        &table_zip,
+        &[(
+            "FableExtMods/_bin/fablex-ids.json",
+            br#"{"format":1,"game":"fable","table_version":5,"ids":{},"builds":{}}"#,
+        )],
+    );
+    let table = fablex_bin()
+        .args([
+            "install",
+            table_zip.to_str().unwrap(),
+            "--mods-dir",
+            mods_dir.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let table: Value = serde_json::from_slice(&table.stdout).unwrap();
+    assert_eq!(table["id_table"]["table_version"], 5);
+    assert!(mods_dir.join("_bin/fablex-ids.json").is_file());
 
     // 6. `fablex uninstall`: refuses when dependent exists unless --force; --purge-config cleans _config/<id>.toml
     fs::create_dir_all(mods_dir.join("_config")).unwrap();

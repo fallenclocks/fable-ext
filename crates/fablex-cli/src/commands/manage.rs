@@ -10,39 +10,32 @@
 //! load-order rules.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fablex_addrlib::installed::select_installed_table;
 use fablex_scene::{
-    check_mods_dir, LoadOrderEntry, LoadOrderFile, LoadOrderGenerator, ModManifest, ModTrustLevel,
+    check_mods_dir, LoadOrderEntry, LoadOrderFile, LoadOrderGenerator, ModTrustLevel,
     SceneCheckOptions, LOAD_ORDER_SCHEMA_VERSION,
 };
-use fablex_sdk::{validate_mod_id, CONFIG_UI_FILE_NAME};
+use fablex_sdk::CONFIG_UI_FILE_NAME;
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use zip::ZipArchive;
 
 use crate::cli::{InstallArgs, ModsArgs, ModsCommand, UninstallArgs, UpdateArgs};
-use crate::commands::bisect::{
-    load_disabled_mods, resolve_mods_dir, save_disabled_mods, write_atomic,
+use crate::commands::bisect::{load_disabled_mods, resolve_mods_dir, write_atomic};
+use crate::mod_library::{
+    delete_folder, find_enabled_dependents, list_installed, refuse_while_game_runs, remove_mod,
+    scan_installed_manifests, set_mod_enabled, validate_installable_mod_id, IdTablePlan,
+    InstallPlan, ModState, ModSwitch,
 };
-use crate::commands::check::collect_files_sorted;
-
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Filename of the canonical load-order IPC snapshot under `FableExtMods/`.
-const LOAD_ORDER_FILE_NAME: &str = "fablex_load_order.json";
-/// Maximum uncompressed bytes extracted from a single file inside a mod ZIP (`512 MiB`).
-const MAX_INSTALL_FILE_BYTES: u64 = 512 * 1024 * 1024;
-/// Maximum total files extracted from a single mod archive.
-const MAX_INSTALL_FILE_COUNT: usize = 32_768;
+pub(crate) const LOAD_ORDER_FILE_NAME: &str = "fablex_load_order.json";
 
-fn utc_rfc3339_now() -> String {
+pub(crate) fn utc_rfc3339_now() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -65,139 +58,6 @@ fn utc_rfc3339_now() -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
-fn is_reserved_entry_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.starts_with('_')
-        || lower.starts_with('.')
-        || lower == "licenses"
-        || lower == "fallback-winhttp"
-        || lower == "fomod"
-        || lower == "version.dll"
-        || lower == "winhttp.dll"
-}
-
-fn is_windows_reserved_segment(seg: &str) -> bool {
-    let stem = seg.split('.').next().unwrap_or(seg).to_ascii_lowercase();
-    matches!(
-        stem.as_str(),
-        "con"
-            | "prn"
-            | "aux"
-            | "nul"
-            | "com1"
-            | "com2"
-            | "com3"
-            | "com4"
-            | "com5"
-            | "com6"
-            | "com7"
-            | "com8"
-            | "com9"
-            | "lpt1"
-            | "lpt2"
-            | "lpt3"
-            | "lpt4"
-            | "lpt5"
-            | "lpt6"
-            | "lpt7"
-            | "lpt8"
-            | "lpt9"
-    )
-}
-
-fn normalize_and_validate_rel(raw: &str) -> Result<String, String> {
-    if raw.contains('\0') {
-        return Err(format!("path contains NUL byte: '{raw}'"));
-    }
-    let norm = raw.replace('\\', "/");
-    let trimmed = norm.trim_start_matches('/');
-    if trimmed.is_empty() {
-        return Err("empty archive path".to_owned());
-    }
-    let bytes = trimmed.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        return Err(format!(
-            "archive path contains Windows drive letter: '{raw}'"
-        ));
-    }
-    let mut clean = Vec::new();
-    for seg in trimmed.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." {
-            return Err(format!("unsafe archive path segment in '{raw}'"));
-        }
-        if seg.ends_with(' ') || seg.ends_with('.') {
-            return Err(format!(
-                "archive path segment ends with trailing space or dot: '{raw}'"
-            ));
-        }
-        if is_windows_reserved_segment(seg) {
-            return Err(format!(
-                "Windows reserved filename in archive path: '{raw}'"
-            ));
-        }
-        clean.push(seg);
-    }
-    Ok(clean.join("/"))
-}
-
-fn is_proxy_or_framework_path(rel: &str) -> bool {
-    let lower = rel.to_ascii_lowercase();
-    if lower == "version.dll"
-        || lower == "winhttp.dll"
-        || lower.starts_with("fallback-winhttp/")
-        || lower.starts_with("_bin/")
-        || lower.starts_with("_config/")
-        || lower.starts_with("_runtime/")
-        || lower.starts_with("_saves/")
-    {
-        return true;
-    }
-    if let Some(rest) = lower.strip_prefix("fableextmods/") {
-        return rest.starts_with("_bin/")
-            || rest.starts_with("_config/")
-            || rest.starts_with("_runtime/")
-            || rest.starts_with("_saves/");
-    }
-    false
-}
-
-fn unique_temp_dir(parent: &Path, label: &str) -> Result<PathBuf, String> {
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    let pid = std::process::id();
-    for _ in 0..64 {
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!(".fablex-{label}-{pid}-{ts}-{seq}"));
-        match fs::create_dir(&candidate) {
-            Ok(()) => return Ok(candidate),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(format!(
-                    "failed to create staging dir '{}': {e}",
-                    candidate.display()
-                ))
-            }
-        }
-    }
-    Err(format!(
-        "failed to allocate unique staging dir in '{}'",
-        parent.display()
-    ))
-}
-
-#[derive(Debug, Clone)]
-enum FileSource {
-    Disk(PathBuf),
-    ZipEntry(usize),
-}
-
-#[derive(Debug, Clone)]
-struct StagedEntry {
-    rel: String,
-    source: FileSource,
-}
-
 #[derive(Debug, Serialize)]
 struct InstalledModSummary {
     mod_id: String,
@@ -217,6 +77,23 @@ struct InstallReport {
     source: String,
     mods_dir: String,
     installed: Vec<InstalledModSummary>,
+    /// What the check of the new mod together with the installed ones found.
+    problems: Vec<InstallProblem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id_table: Option<InstalledTableSummary>,
+}
+
+#[derive(Debug, Serialize)]
+struct InstallProblem {
+    code: String,
+    message: String,
+    fix: String,
+}
+
+#[derive(Debug, Serialize)]
+struct InstalledTableSummary {
+    table_version: u32,
+    destination: String,
 }
 
 /// Executes `fablex install <source> [--mods-dir <DIR>] [--force] [--dry-run] [--json]`.
@@ -228,280 +105,51 @@ pub fn execute_install(args: &InstallArgs) -> Result<ExitCode, String> {
         ));
     }
     let mods_dir = resolve_or_create_mods_dir(args.mods_dir.as_deref(), args.dry_run)?;
-
-    let mut zip_archive: Option<ZipArchive<File>> = None;
-    let raw_entries: Vec<StagedEntry> = if args.source.is_dir() {
-        let mut out = Vec::new();
-        for abs in collect_files_sorted(&args.source) {
-            let Ok(rel_path) = abs.strip_prefix(&args.source) else {
-                continue;
-            };
-            let mut parts = Vec::new();
-            for comp in rel_path.components() {
-                let Component::Normal(os) = comp else {
-                    return Err(format!("unsupported path '{}'", abs.display()));
-                };
-                let s = os
-                    .to_str()
-                    .ok_or_else(|| format!("non-UTF-8 path '{}'", abs.display()))?;
-                parts.push(s);
-            }
-            let rel = normalize_and_validate_rel(&parts.join("/"))?;
-            out.push(StagedEntry {
-                rel,
-                source: FileSource::Disk(abs),
-            });
-        }
-        out
-    } else {
-        let file = File::open(&args.source)
-            .map_err(|e| format!("failed opening archive '{}': {e}", args.source.display()))?;
-        let mut archive = ZipArchive::new(file).map_err(|e| {
-            format!(
-                "'{}' is not a valid ZIP archive: {e}",
-                args.source.display()
-            )
-        })?;
-        let mut out = Vec::new();
-        let mut seen_ci = BTreeSet::new();
-        for idx in 0..archive.len() {
-            let entry = archive
-                .by_index(idx)
-                .map_err(|e| format!("failed reading ZIP entry #{idx}: {e}"))?;
-            if entry.is_dir() {
-                continue;
-            }
-            let raw_name = entry
-                .name()
-                .map_err(|e| format!("invalid ZIP entry name #{idx}: {e}"))?
-                .into_owned();
-            if entry.size() > MAX_INSTALL_FILE_BYTES {
-                return Err(format!(
-                    "archive member '{raw_name}' exceeds maximum supported file size ({MAX_INSTALL_FILE_BYTES} bytes)"
-                ));
-            }
-            let rel = normalize_and_validate_rel(&raw_name)?;
-            if !seen_ci.insert(rel.to_ascii_lowercase()) {
-                return Err(format!(
-                    "archive contains case-colliding duplicate entry '{rel}'"
-                ));
-            }
-            out.push(StagedEntry {
-                rel,
-                source: FileSource::ZipEntry(idx),
-            });
-            if out.len() > MAX_INSTALL_FILE_COUNT {
-                return Err(format!(
-                    "archive exceeds maximum supported file count ({MAX_INSTALL_FILE_COUNT})"
-                ));
-            }
-        }
-        zip_archive = Some(archive);
-        out
-    };
-
-    if raw_entries.is_empty() {
-        return Err(format!("'{}' contains no files", args.source.display()));
+    if !args.dry_run {
+        refuse_while_game_runs(&mods_dir)?;
     }
-
-    for entry in &raw_entries {
-        if is_proxy_or_framework_path(&entry.rel) {
-            return Err(format!(
-                "refusing to install '{}': mod packages may not ship proxy DLLs or framework directories (_bin, _config, _runtime, _saves)",
-                entry.rel
-            ));
-        }
+    if let Some(table) = IdTablePlan::read(&args.source, &mods_dir)? {
+        return install_id_table(args, &mods_dir, &table);
     }
-
-    let stripped = unwrap_single_wrapper(&raw_entries);
-    let normalized: Vec<StagedEntry> = if stripped
+    let plan = InstallPlan::read(&args.source, &mods_dir)?;
+    if let Some(m) = plan
+        .mods()
         .iter()
-        .all(|e| e.rel.to_ascii_lowercase().starts_with("fableextmods/"))
+        .find(|m| m.existing.is_some() && !args.force)
     {
-        stripped
-            .into_iter()
-            .filter_map(|e| {
-                let sub = e.rel.split_once('/').map(|(_, rest)| rest.to_owned())?;
-                if sub.is_empty() {
-                    None
-                } else {
-                    Some(StagedEntry {
-                        rel: sub,
-                        source: e.source,
-                    })
-                }
-            })
-            .collect()
+        return Err(format!(
+            "mod '{}' is already installed at '{}' (pass --force to replace it)",
+            m.manifest.mod_id,
+            m.destination.display()
+        ));
+    }
+    let (mods, problems) = if args.dry_run {
+        (plan.mods().to_vec(), Vec::new())
     } else {
-        stripped
+        let staged = plan.stage()?;
+        let problems = staged.preview();
+        (staged.commit(&delete_folder)?, problems)
     };
-
-    let mut mods_to_install: BTreeMap<String, Vec<(String, FileSource)>> = BTreeMap::new();
-
-    if let Some(root_mf) = normalized
-        .iter()
-        .find(|e| e.rel.eq_ignore_ascii_case("manifest.json"))
-    {
-        let mf_bytes = read_entry_bytes(&root_mf.source, zip_archive.as_mut())?;
-        let mf_text = std::str::from_utf8(&mf_bytes)
-            .map_err(|e| format!("manifest.json is not valid UTF-8: {e}"))?;
-        let fallback_name = args
-            .source
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .filter(|s| validate_mod_id(s).is_ok());
-        let manifest = ModManifest::from_json_str(mf_text, fallback_name, Some("manifest.json"))
-            .map_err(|d| format!("invalid manifest.json: {} ({})", d.what, d.code))?;
-        validate_installable_mod_id(&manifest.mod_id)?;
-        let bucket = mods_to_install.entry(manifest.mod_id).or_default();
-        for e in &normalized {
-            if is_proxy_or_framework_path(&e.rel) {
-                return Err(format!("refusing to install framework path '{}'", e.rel));
-            }
-            bucket.push((e.rel.clone(), e.source.clone()));
-        }
-    } else {
-        let mut mod_folders: BTreeMap<String, String> = BTreeMap::new();
-        for e in &normalized {
-            let parts: Vec<&str> = e.rel.split('/').collect();
-            if parts.len() == 2 && parts[1].eq_ignore_ascii_case("manifest.json") {
-                let folder = parts[0];
-                if is_reserved_entry_name(folder) {
-                    return Err(format!(
-                        "refusing to install into reserved folder '{folder}'"
-                    ));
-                }
-                let mf_bytes = read_entry_bytes(&e.source, zip_archive.as_mut())?;
-                let mf_text = std::str::from_utf8(&mf_bytes)
-                    .map_err(|err| format!("{folder}/manifest.json is not valid UTF-8: {err}"))?;
-                let loc = format!("{folder}/manifest.json");
-                let manifest = ModManifest::from_json_str(mf_text, Some(folder), Some(&loc))
-                    .map_err(|d| format!("invalid {loc}: {} ({})", d.what, d.code))?;
-                validate_installable_mod_id(&manifest.mod_id)?;
-                mod_folders.insert(folder.to_owned(), manifest.mod_id);
-            }
-        }
-        if mod_folders.is_empty() {
-            return Err(format!(
-                "'{}' does not contain a FableExt manifest.json",
-                args.source.display()
-            ));
-        }
-        for e in &normalized {
-            if let Some((folder, rest)) = e.rel.split_once('/') {
-                if let Some(mod_id) = mod_folders.get(folder) {
-                    if !rest.is_empty() {
-                        mods_to_install
-                            .entry(mod_id.clone())
-                            .or_default()
-                            .push((rest.to_owned(), e.source.clone()));
-                    }
-                }
-            }
-        }
-    }
-
-    struct ModInstallPlan {
-        manifest: ModManifest,
-        files: Vec<(String, FileSource)>,
-        replaced: bool,
-    }
-
-    let mut plans: Vec<ModInstallPlan> = Vec::new();
-    for (mod_id, files) in mods_to_install {
-        let mf_entry = files
-            .iter()
-            .find(|(rel, _)| rel.eq_ignore_ascii_case("manifest.json"))
-            .ok_or_else(|| format!("mod '{mod_id}' is missing manifest.json"))?;
-        let mf_bytes = read_entry_bytes(&mf_entry.1, zip_archive.as_mut())?;
-        let mf_text = std::str::from_utf8(&mf_bytes)
-            .map_err(|e| format!("{mod_id}/manifest.json is not valid UTF-8: {e}"))?;
-        let loc = format!("{mod_id}/manifest.json");
-        let manifest = ModManifest::from_json_str(mf_text, Some(&mod_id), Some(&loc))
-            .map_err(|d| format!("invalid manifest for '{mod_id}': {} ({})", d.what, d.code))?;
-        let dest = mods_dir.join(&manifest.mod_id);
-        let exists = dest.exists();
-        if exists && !args.force {
-            return Err(format!(
-                "mod '{}' is already installed at '{}' (pass --force to replace it)",
-                manifest.mod_id,
-                dest.display()
-            ));
-        }
-        plans.push(ModInstallPlan {
-            manifest,
-            files,
-            replaced: exists,
-        });
-    }
-
-    let mut summaries = Vec::with_capacity(plans.len());
-    for ModInstallPlan {
-        manifest,
-        files,
-        replaced,
-    } in plans
-    {
-        let dest = mods_dir.join(&manifest.mod_id);
-        let trust_level = manifest.trust_level();
-        if !args.dry_run {
-            let stage_dir = unique_temp_dir(&mods_dir, &format!("install-{}", manifest.mod_id))?;
-            let write_result: Result<(), String> = (|| {
-                for (rel, src) in &files {
-                    let out_path = stage_dir.join(rel);
-                    if let Some(parent) = out_path.parent() {
-                        fs::create_dir_all(parent)
-                            .map_err(|e| format!("failed creating '{}': {e}", parent.display()))?;
-                    }
-                    let bytes = read_entry_bytes(src, zip_archive.as_mut())?;
-                    fs::write(&out_path, bytes)
-                        .map_err(|e| format!("failed writing '{}': {e}", out_path.display()))?;
-                }
-                Ok(())
-            })();
-            if let Err(err) = write_result {
-                let _ = fs::remove_dir_all(&stage_dir);
-                return Err(err);
-            }
-
-            let backup_old = if dest.exists() {
-                let old = unique_temp_dir(&mods_dir, &format!("old-{}", manifest.mod_id))?;
-                let _ = fs::remove_dir(&old);
-                fs::rename(&dest, &old).map_err(|e| {
-                    let _ = fs::remove_dir_all(&stage_dir);
-                    format!("failed preparing replacement for '{}': {e}", dest.display())
-                })?;
-                Some(old)
-            } else {
-                None
-            };
-
-            if let Err(e) = fs::rename(&stage_dir, &dest) {
-                if let Some(old) = backup_old {
-                    let _ = fs::rename(&old, &dest);
-                }
-                let _ = fs::remove_dir_all(&stage_dir);
-                return Err(format!(
-                    "failed installing '{}' to '{}': {e}",
-                    manifest.mod_id,
-                    dest.display()
-                ));
-            }
-            if let Some(old) = backup_old {
-                let _ = fs::remove_dir_all(&old);
-            }
-        }
-
-        summaries.push(InstalledModSummary {
-            mod_id: manifest.mod_id,
-            name: manifest.name,
-            version: manifest.version,
-            trust_level,
-            file_count: files.len(),
-            replaced,
-            destination: dest.display().to_string(),
-        });
-    }
+    let summaries = mods
+        .into_iter()
+        .map(|m| InstalledModSummary {
+            trust_level: m.manifest.trust_level(),
+            mod_id: m.manifest.mod_id,
+            name: m.manifest.name,
+            version: m.manifest.version,
+            file_count: m.file_count,
+            replaced: m.existing.is_some(),
+            destination: m.destination.display().to_string(),
+        })
+        .collect();
+    let problems: Vec<InstallProblem> = problems
+        .into_iter()
+        .map(|d| InstallProblem {
+            code: d.code.as_str().to_owned(),
+            message: d.what,
+            fix: d.how_to_fix,
+        })
+        .collect();
 
     let report = InstallReport {
         schema: "fablex.install/1",
@@ -510,14 +158,51 @@ pub fn execute_install(args: &InstallArgs) -> Result<ExitCode, String> {
         source: args.source.display().to_string(),
         mods_dir: mods_dir.display().to_string(),
         installed: summaries,
+        problems,
+        id_table: None,
     };
+    print_install_report(args, &report)
+}
 
+fn install_id_table(
+    args: &InstallArgs,
+    mods_dir: &Path,
+    table: &IdTablePlan,
+) -> Result<ExitCode, String> {
+    if !args.dry_run {
+        table.commit()?;
+    }
+    let report = InstallReport {
+        schema: "fablex.install/1",
+        ok: true,
+        dry_run: args.dry_run,
+        source: args.source.display().to_string(),
+        mods_dir: mods_dir.display().to_string(),
+        installed: Vec::new(),
+        problems: Vec::new(),
+        id_table: Some(InstalledTableSummary {
+            table_version: table.table_version,
+            destination: table.destination.display().to_string(),
+        }),
+    };
+    print_install_report(args, &report)
+}
+
+fn print_install_report(args: &InstallArgs, report: &InstallReport) -> Result<ExitCode, String> {
     if args.json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            serde_json::to_string_pretty(report).map_err(|e| e.to_string())?
         );
     } else {
+        if let Some(t) = &report.id_table {
+            let verb = if args.dry_run {
+                "Would install"
+            } else {
+                "Installed"
+            };
+            println!("{verb} ID table {} -> {}", t.table_version, t.destination);
+        }
         for m in &report.installed {
             let verb = if args.dry_run {
                 if m.replaced {
@@ -538,6 +223,10 @@ pub fn execute_install(args: &InstallArgs) -> Result<ExitCode, String> {
                 m.file_count,
                 m.destination
             );
+        }
+        for p in &report.problems {
+            println!("  {}: {}", p.code, p.message);
+            println!("    {}", p.fix);
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -566,8 +255,9 @@ pub fn execute_uninstall(args: &UninstallArgs) -> Result<ExitCode, String> {
             mods_dir.display()
         ));
     }
+    refuse_while_game_runs(&mods_dir)?;
 
-    let (mut disabled, disabled_existed) = load_disabled_mods(&mods_dir);
+    let (disabled, _) = load_disabled_mods(&mods_dir);
     let dependents = find_enabled_dependents(&mods_dir, &args.mod_id, &disabled);
     if !dependents.is_empty() && !args.force {
         let report = UninstallReport {
@@ -593,27 +283,7 @@ pub fn execute_uninstall(args: &UninstallArgs) -> Result<ExitCode, String> {
         ));
     }
 
-    fs::remove_dir_all(&target)
-        .map_err(|e| format!("failed removing '{}': {e}", target.display()))?;
-
-    if disabled.remove(&args.mod_id) && disabled_existed {
-        save_disabled_mods(&mods_dir, &disabled)?;
-    }
-    let lo_path = mods_dir.join(LOAD_ORDER_FILE_NAME);
-    if lo_path.is_file() {
-        if let Ok(mut cfg) = LoadOrderFile::from_file(&lo_path) {
-            let before = cfg.mods.len();
-            cfg.mods.retain(|e| e.mod_id != args.mod_id);
-            if cfg.mods.len() != before {
-                for (idx, entry) in cfg.mods.iter_mut().enumerate() {
-                    entry.priority = idx as u64;
-                }
-                cfg.generated_by = LoadOrderGenerator::Cli;
-                cfg.generated_at = utc_rfc3339_now();
-                save_load_order(&lo_path, &cfg)?;
-            }
-        }
-    }
+    remove_mod(&mods_dir, &args.mod_id, &delete_folder)?;
 
     let mut purged_config = false;
     if args.purge_config {
@@ -844,6 +514,11 @@ struct ModListEntry {
     name: String,
     version: String,
     enabled: bool,
+    /// `on`, `off`, `off_in_manager`, `not_in_load_order`, `blocked` or `unreadable`.
+    state: &'static str,
+    /// Why a mod that is not switched off does not load, with its `FX-` code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
     load_order_index: Option<usize>,
     trust_level: ModTrustLevel,
     tiers: Vec<&'static str>,
@@ -946,11 +621,31 @@ fn cmd_mods_list(mods_dir: &Path, json: bool) -> Result<ExitCode, String> {
         .map(|(i, m)| (m.mod_id.clone(), i))
         .collect();
 
+    let mut states: BTreeMap<String, ModState> = list_installed(mods_dir)
+        .into_iter()
+        .map(|m| (m.mod_id, m.state))
+        .collect();
     let installed = scan_installed_manifests(mods_dir);
     let mut entries = Vec::with_capacity(installed.len());
     for (mod_id, manifest) in installed {
         let is_enabled = !disabled.contains(&mod_id);
         let load_order_index = resolved_pos.get(&mod_id).copied();
+        let (state, reason) = match states.remove(&mod_id) {
+            Some(ModState::On) => ("on", None),
+            Some(ModState::Off) => ("off", None),
+            Some(ModState::OffInManager) => (
+                "off_in_manager",
+                Some(format!("switched off in {LOAD_ORDER_FILE_NAME}")),
+            ),
+            Some(ModState::NotInLoadOrder) => (
+                "not_in_load_order",
+                Some(format!("{LOAD_ORDER_FILE_NAME} does not list it")),
+            ),
+            Some(ModState::Blocked { code, reason }) => {
+                ("blocked", Some(format!("{code}: {reason}")))
+            }
+            None => ("unreadable", None),
+        };
         let mod_path = mods_dir.join(&mod_id);
         let mut tiers = Vec::new();
         if let Some(t) = &manifest.tiers {
@@ -976,6 +671,8 @@ fn cmd_mods_list(mods_dir: &Path, json: bool) -> Result<ExitCode, String> {
             name: manifest.name,
             version: manifest.version,
             enabled: is_enabled,
+            state,
+            reason,
             load_order_index,
             tiers,
             mod_id,
@@ -1028,6 +725,9 @@ fn cmd_mods_list(mods_dir: &Path, json: bool) -> Result<ExitCode, String> {
                     m.tiers.join("+")
                 }
             );
+            if let Some(reason) = &m.reason {
+                println!("        does not load: {reason}");
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -1048,20 +748,10 @@ fn cmd_mods_toggle(
         ));
     }
 
-    let (mut disabled, _) = load_disabled_mods(mods_dir);
-    let dependent_warnings = if !enable {
-        find_enabled_dependents(mods_dir, mod_id, &disabled)
-    } else {
-        Vec::new()
-    };
-    let changed = if enable {
-        disabled.remove(mod_id)
-    } else {
-        disabled.insert(mod_id.to_owned())
-    };
-    if changed {
-        save_disabled_mods(mods_dir, &disabled)?;
-    }
+    let ModSwitch {
+        changed,
+        dependents: dependent_warnings,
+    } = set_mod_enabled(mods_dir, mod_id, enable)?;
 
     let report = ModToggleReport {
         schema: "fablex.mods/1",
@@ -1258,7 +948,7 @@ fn print_order_report(report: &ModsOrderReport, json: bool) -> Result<ExitCode, 
     Ok(ExitCode::SUCCESS)
 }
 
-fn save_load_order(path: &Path, cfg: &LoadOrderFile) -> Result<(), String> {
+pub(crate) fn save_load_order(path: &Path, cfg: &LoadOrderFile) -> Result<(), String> {
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| format!("failed serializing load order: {e}"))?;
     write_atomic(path, format!("{json}\n").as_bytes())
@@ -1281,112 +971,6 @@ fn resolve_or_create_mods_dir(explicit: Option<&Path>, dry_run: bool) -> Result<
         return Ok(p.to_path_buf());
     }
     resolve_mods_dir(None)
-}
-
-fn validate_installable_mod_id(mod_id: &str) -> Result<(), String> {
-    if is_reserved_entry_name(mod_id) || is_windows_reserved_segment(mod_id) {
-        return Err(format!("refusing reserved mod identifier '{mod_id}'"));
-    }
-    validate_mod_id(mod_id).map_err(|e| format!("invalid mod_id '{mod_id}': {e}"))
-}
-
-fn unwrap_single_wrapper(entries: &[StagedEntry]) -> Vec<StagedEntry> {
-    let mut top: BTreeSet<&str> = BTreeSet::new();
-    for e in entries {
-        if let Some(first) = e.rel.split('/').next() {
-            top.insert(first);
-        }
-    }
-    if top.len() == 1 {
-        let only = *top.iter().next().unwrap();
-        let low = only.to_ascii_lowercase();
-        let has_direct_manifest = entries
-            .iter()
-            .any(|e| e.rel.eq_ignore_ascii_case(&format!("{only}/manifest.json")));
-        if low != "fableextmods"
-            && !low.starts_with('_')
-            && !has_direct_manifest
-            && entries.iter().all(|e| e.rel.contains('/'))
-        {
-            let prefix = format!("{only}/");
-            return entries
-                .iter()
-                .filter_map(|e| {
-                    e.rel.strip_prefix(&prefix).map(|rest| StagedEntry {
-                        rel: rest.to_owned(),
-                        source: e.source.clone(),
-                    })
-                })
-                .collect();
-        }
-    }
-    entries.to_vec()
-}
-
-fn read_entry_bytes(
-    src: &FileSource,
-    archive: Option<&mut ZipArchive<File>>,
-) -> Result<Vec<u8>, String> {
-    match src {
-        FileSource::Disk(path) => {
-            fs::read(path).map_err(|e| format!("failed reading '{}': {e}", path.display()))
-        }
-        FileSource::ZipEntry(idx) => {
-            let arc = archive.ok_or_else(|| "internal error: missing ZIP handle".to_owned())?;
-            let mut entry = arc
-                .by_index(*idx)
-                .map_err(|e| format!("failed opening ZIP entry #{idx}: {e}"))?;
-            let mut buf = Vec::with_capacity(usize::try_from(entry.size()).unwrap_or(0));
-            entry
-                .read_to_end(&mut buf)
-                .map_err(|e| format!("failed reading ZIP entry #{idx}: {e}"))?;
-            Ok(buf)
-        }
-    }
-}
-
-fn scan_installed_manifests(mods_dir: &Path) -> BTreeMap<String, ModManifest> {
-    let mut out = BTreeMap::new();
-    let Ok(entries) = fs::read_dir(mods_dir) else {
-        return out;
-    };
-    for ent in entries.flatten() {
-        let path = ent.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if is_reserved_entry_name(name) {
-            continue;
-        }
-        let mf_path = path.join("manifest.json");
-        if !mf_path.is_file() {
-            continue;
-        }
-        if let Ok(mf) = ModManifest::from_file(&mf_path, Some(name)) {
-            out.insert(mf.mod_id.clone(), mf);
-        }
-    }
-    out
-}
-
-fn find_enabled_dependents(
-    mods_dir: &Path,
-    target_mod_id: &str,
-    disabled: &BTreeSet<String>,
-) -> Vec<String> {
-    let mut deps = Vec::new();
-    for (mod_id, mf) in scan_installed_manifests(mods_dir) {
-        if mod_id == target_mod_id || disabled.contains(&mod_id) {
-            continue;
-        }
-        if mf.dependencies.contains_key(target_mod_id) {
-            deps.push(mod_id);
-        }
-    }
-    deps
 }
 
 fn compare_versions(installed: &str, available: &str) -> &'static str {
