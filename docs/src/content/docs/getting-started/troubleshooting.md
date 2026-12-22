@@ -30,7 +30,7 @@ Each line starts with `[ OK ]`, `[INFO]`, `[WARN]` or `[FAIL]`. Fix the `[FAIL]`
 | Mod manager | Files Vortex says it deployed that are now gone, and Mod Organizer 2 mods that only exist when the game is started from MO2. |
 | Mods | The same checks as `fablex check`: missing requirements, conflicts, wrong game version, with plain-language help for each code. |
 | Native mods | Lists the installed mods that ship DLLs and checks their PE64 import tables for missing helper DLLs or Visual C++ redistributable dependencies (`FX-E406`). Native mods run with full access to your PC, unlike Lua mods (see the [Player FAQ](/getting-started/faq/#are-native-mods-as-safe-as-lua-mods)). |
-| Co-saves | When `[lifecycle] save_dir` is set: saves that are newer than their `.fablex` co-save, usually from Steam Cloud on another PC (see the [Player FAQ](/getting-started/faq/#does-steam-cloud-sync-my-mod-data)). |
+| Co-saves | Saves that changed without their co-save, usually because Steam Cloud brought them from another PC (see the [Player FAQ](/getting-started/faq/#does-steam-cloud-sync-my-mod-data)). |
 | Boot status | Reads `_runtime/logs/proxy_boot.txt` and `_runtime/logs/last_boot.json`: detects when `version.dll` ran but `fablex_core.dll` failed to start (explaining Windows errors 126, 5, 225, 4551 in plain words) and reports when the automatic boot-loop guard skipped native plugins (`FX-W080`). |
 | Last game start | Reads `_runtime/logs/fablex.jsonl`: how far FableExt got and which problems it logged. No log at all usually means FableExt never loaded. |
 | Crash reports | Recent `crash_report_*.zip` files and which mod each one blames. |
@@ -51,9 +51,9 @@ Run `fablex doctor --json > doctor.json` (or copy the text from the window) and 
 
 ## Protect saves during recovery
 
-**Use a separate slot in `no_mods` recovery.** FableExt leaves mod data alone, but the game can still save. Overwriting a slot can leave its mod data stale (`FX-W036`). After a normal restart, the default `warn` policy loads that data. The `start_empty` policy starts fresh. For `hero.sav`, if this world did not load the pre-recovery `hero.fablex`, either policy backs it up as `hero.recovery-<checksums>.fablex.unread` before a new write. If that backup fails, use another slot.
+**Use a separate slot in `no_mods` recovery.** FableExt leaves mod data alone, but the game can still save. Overwriting a slot can leave its mod data stale (`FX-W036`). After a normal restart, the default `warn` policy loads that data. The `start_empty` policy starts fresh. For `hero.sav`, if this world did not load the pre-recovery `hero.sav.fablex`, either policy backs it up as `hero.sav.recovery-<checksums>.fablex.unread` before a new write. If that backup fails, use another slot.
 
-If `FX-W060` reports a pending co-save from before recovery, exit the game. Back up the game save, its `.fablex` and `.fablex.pending` files and any recovery copies together. Move the pending file out of the save folder for inspection before saving to the slot again. Do not rename it over the active co-save. Keep `_runtime/recovery_boundary.json` in place.
+If `FX-W060` reports a pending co-save from before recovery, exit the game. Back up the game save and the folder `FableExtMods/_saves` together. Move the pending file out of `_saves` for inspection before saving to the slot again. Do not rename it over the active co-save. Keep `_runtime/recovery_boundary.json` in place.
 
 If `FX-W060` reports that the recovery marker cannot be verified, use a separate slot. Exit every running instance. Back up all saves and co-saves, then move all pending snapshots out of the save folder. Check `_runtime` permissions. After making those backups, move damaged `recovery_boundary.json` and any `recovery_boundary.lock`, `recovery_boundary.unsafe` and `recovery_boundary.next` files aside. Launch once in `no_mods` to record a new boundary without saving. Check that the warning is gone before restarting normally.
 
@@ -615,10 +615,10 @@ A script mod was using too much memory or slowing your game down too much, so Fa
 
 ### `FX-E403`: FableExt could not save or load its extra save data
 
-Mods keep their own data in a `.fablex` file next to each game save. A failed read can start mods with empty data. A failed backup or write can leave the previous co-save in place.
+Mods keep their own data in one `.fablex` file for each game save, in the folder FableExtMods/_saves. A failed read can start mods with empty data. A failed backup or write can leave the previous co-save in place.
 
-1. Check that your disk has free space and that the save folder is not read-only or blocked by antivirus or cloud sync.
-2. Move any existing `.fablex.corrupt` or `.fablex.unread` backup to a safe place before retrying. After archiving a blocked `.fablex.corrupt` backup, reload the affected slot so FableExt can move the corrupt file aside. FableExt skips writes if it cannot create a new backup. Check that the save folder supports hard links.
+1. Check that your disk has free space and that the FableExtMods folder is not read-only or blocked by antivirus or cloud sync.
+2. Move any existing `.fablex.corrupt` or `.fablex.unread` backup to a safe place before retrying. After archiving a blocked `.fablex.corrupt` backup, reload the affected slot so FableExt can move the corrupt file aside. FableExt skips writes if it cannot create a new backup. Check that the drive supports hard links.
 3. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
 
 ### `FX-E404`: A Lua mod uses an old FableExt function
@@ -838,7 +838,7 @@ A previous save was interrupted after writing its pending co-save. FableExt veri
 
 The slot's .fablex co-save was written for different save bytes (for example, the save was replaced or copied without its matching co-save). FableExt followed `[cosave] on_unpaired` and notified mods via `fablex.cosave.pairing()`.
 
-1. When moving or backing up saves manually, copy the matching `.fablex` file beside the game save.
+1. When backing up saves or moving them to another PC, copy the folder FableExtMods/_saves too.
 2. Set `on_unpaired = "start_empty"` under `[cosave]` in FableExtMods/_config/fablex.toml if you prefer fresh mod state instead of loading stale data.
 
 *For the mod's author:* Check `fablex.cosave.pairing()` or the `pairing` field of `fablex.game.loaded` to handle `"stale"` co-saves safely.

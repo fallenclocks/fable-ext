@@ -565,8 +565,8 @@ version = "0.1.0"
 dependencies = [
  "fablex-abi",
  "fablex-bridge-api",
+ "fablex-formats",
  "fablex-scene",
- "forzatech-formats",
  "serde_json",
  "tempfile",
 ]
@@ -595,10 +595,10 @@ dependencies = [
  "fablex-bridge-api",
  "fablex-bxml",
  "fablex-character",
+ "fablex-formats",
  "fablex-scene",
  "fablex-script",
  "fablex-sdk",
- "forzatech-formats",
  "gltf",
  "jsonschema",
  "lzxc",
@@ -613,6 +613,22 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "zip",
+]
+
+[[package]]
+name = "fablex-formats"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "jsonschema",
+ "lzxc",
+ "lzxd",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
  "zip",
 ]
 
@@ -721,12 +737,12 @@ dependencies = [
  "fablex-addrlib",
  "fablex-bridge-api",
  "fablex-bxml",
+ "fablex-formats",
  "fablex-scene",
  "fablex-script",
  "fablex-sdk",
  "fablex-settings-menu",
  "forzatech-bridge",
- "forzatech-formats",
  "libloading",
  "minhook",
  "notify",
@@ -829,7 +845,7 @@ dependencies = [
  "arc-swap",
  "fablex-abi",
  "fablex-bridge-api",
- "forzatech-formats",
+ "fablex-formats",
  "imgui",
  "minhook",
  "serde",
@@ -842,22 +858,6 @@ dependencies = [
  "tracing",
  "windows",
  "windows-core",
-]
-
-[[package]]
-name = "forzatech-formats"
-version = "0.1.0"
-dependencies = [
- "crc32fast",
- "jsonschema",
- "lzxc",
- "lzxd",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "zip",
 ]
 
 [[package]]

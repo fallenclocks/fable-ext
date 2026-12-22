@@ -2,6 +2,8 @@
 
 use fablex_script::mod_config::log_slow_write;
 
+use forzatech_bridge::game_folder::without_redirects;
+
 use super::*;
 
 pub const TOPIC_GAME_SAVING: &str = "fablex.game.saving";
@@ -54,7 +56,8 @@ impl CoSaveWorker {
                     while let Ok(job) = rx.recv() {
                         #[cfg(test)]
                         std::thread::sleep(job.delay);
-                        let hash = hash_file_sha256(&job.path).ok();
+                        // Our own read must not count as the game reading a save.
+                        let hash = without_redirects(|| hash_file_sha256(&job.path).ok());
                         let _ = job.reply.send(hash);
                     }
                 });
@@ -78,10 +81,21 @@ impl CoSaveWorker {
             })
             .is_ok();
         if !sent {
-            let _ = reply_tx.send(hash_file_sha256(&path).ok());
+            let _ = reply_tx.send(without_redirects(|| hash_file_sha256(&path).ok()));
         }
         reply_rx
     }
+}
+
+/// How long a frame may wait for the hash of a settled save. Small saves are done by then, so
+/// their co-save is ready one frame earlier.
+fn frame_hash_wait() -> Duration {
+    // A busy test machine must not decide in which frame a test sees the co-save.
+    #[cfg(test)]
+    if HASH_DELAY.get().is_zero() {
+        return Duration::from_secs(5);
+    }
+    Duration::from_millis(5)
 }
 
 /// Submits a save-file SHA-256 job to the persistent co-save worker thread without blocking.
@@ -107,6 +121,22 @@ pub(super) fn rolling_backup_path(sidecar: &Path, index: usize) -> PathBuf {
     let mut os = sidecar.as_os_str().to_os_string();
     os.push(format!(".bak.{index}"));
     PathBuf::from(os)
+}
+
+fn no_cosave_folder(folder: &CoSaveFolder, err: &std::io::Error) -> String {
+    let root = folder.root().display();
+    format!("Could not create the co-save folder {root}: {err}. Check that it can be written.")
+}
+
+/// [`CoSaveFolder::keep_other_playthrough`]. Best effort, like the rolling backups.
+fn keep_other_playthrough(folder: &CoSaveFolder, sidecar: &Path, lineage: u128) {
+    if let Err(err) = folder.keep_other_playthrough(sidecar, lineage) {
+        warn!(
+            code = "FX-W060",
+            path = %sidecar.display(),
+            "Could not keep the co-save of another playthrough: {err}"
+        );
+    }
 }
 
 /// Rotates up to `backup_count` rolling `.fablex.bak.1..N` backups before overwriting a valid
@@ -180,12 +210,6 @@ pub(super) fn advance_save_generation(rt: &mut StageRuntime) {
     rt.save_generation += 1;
 }
 
-// Different game extensions can share one sidecar. Match transactions by the
-// destination, including the usual Windows drive/filename case differences.
-pub(super) fn save_key(path: &Path) -> PathBuf {
-    path_key(&cosave_path_for_save(path))
-}
-
 // Resolve directory aliases only. A final symlink is never its target's identity.
 pub(super) fn resolved_entry(path: &Path) -> std::io::Result<PathBuf> {
     let parent = path
@@ -208,50 +232,6 @@ pub(super) fn normalized_key(key: PathBuf) -> PathBuf {
         return PathBuf::from(s.trim_start_matches(r"\\?\").to_lowercase());
     }
     key
-}
-
-// Different extensions may address a single sidecar, but never the same write.
-pub(super) fn other_slot_pending(rt: &StageRuntime, path: &Path) -> bool {
-    rt.pending_saves
-        .get(&save_key(path))
-        .is_some_and(|rec| path_key(&rec.save_path) != path_key(path))
-}
-
-// Both entries come from the same directory scan. Resolve no parents here.
-pub(super) fn sibling_key(path: &Path) -> PathBuf {
-    normalized_key(PathBuf::from(path.file_name().unwrap_or_default()))
-}
-
-pub(super) fn is_save_candidate(path: &Path, sidecar_name: &Path) -> bool {
-    let name = sibling_key(path);
-    name != sidecar_name && cosave_path_for_save(&name) == sidecar_name
-}
-
-// A pending header from another run does not record the game file extension.
-pub(super) fn unambiguous_slot(path: &Path) -> bool {
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let Ok(entries) = fs::read_dir(dir) else {
-        return false;
-    };
-    let Some(name) = path.file_name() else {
-        return false;
-    };
-    let expected = normalized_key(PathBuf::from(name));
-    let sidecar = cosave_path_for_save(&expected);
-    for entry in entries {
-        let Ok(entry) = entry else { return false };
-        let sibling = entry.path();
-        if is_save_candidate(&sibling, &sidecar)
-            && sibling_key(&sibling) != expected
-            && !sibling.is_dir()
-        {
-            return false;
-        }
-    }
-    true
 }
 
 // Never replace an earlier recovery file, even if it appeared after inspection.
@@ -399,8 +379,8 @@ struct DiskSnapshot {
 }
 
 impl DiskSnapshot {
-    fn look(save_path: &Path) -> Option<Self> {
-        let pending_path = pending_cosave_path_for_save(save_path);
+    fn look(folder: &CoSaveFolder, save_path: &Path) -> Option<Self> {
+        let pending_path = folder.pending_path(save_path);
         Some(Self {
             pending: file_stat_key(&pending_path)?,
             header: CoSaveStore::read_header_from_file(&pending_path).ok()?,
@@ -410,9 +390,9 @@ impl DiskSnapshot {
 }
 
 impl PendingSaveRecord {
-    fn from_disk(save_path: &Path) -> Result<Self, CoSaveError> {
-        let pending_path = pending_cosave_path_for_save(save_path);
-        let sidecar_path = cosave_path_for_save(save_path);
+    fn from_disk(folder: &CoSaveFolder, save_path: &Path) -> Result<Self, CoSaveError> {
+        let pending_path = folder.pending_path(save_path);
+        let sidecar_path = folder.cosave_path(save_path);
         let hdr = CoSaveStore::read_header_from_file(&pending_path)?;
         Ok(Self {
             generation: None,
@@ -556,70 +536,33 @@ impl PendingSaveRecord {
     }
 }
 
-/// Scans `save_dir` for leftover `*.fablex.pending` files and queues any whose matching save
-/// file exists on disk so the reconciler can bind or discard them at boot.
-pub(super) fn discover_pending_cosaves_in_dir(rt: &mut StageRuntime, save_dir: &Path) {
-    let Ok(entries) = fs::read_dir(save_dir) else {
-        return;
-    };
-    let mut all_files: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .collect();
-    all_files.sort();
-    for pending_path in &all_files {
-        let Some(name) = pending_path.file_name().and_then(|n| n.to_str()) else {
+/// Queues every `.fablex.pending` file of an earlier session whose game save still exists, so
+/// that the reconciler can bind or discard it at boot.
+pub(super) fn discover_pending_cosaves(rt: &mut StageRuntime) {
+    let folder = rt.cosave_folder();
+    for pending_path in folder.pending() {
+        let Some(save_path) = CoSaveFolder::save_of(&pending_path).filter(|save| save.is_file())
+        else {
             continue;
         };
-        let Some(sidecar_name) = name.strip_suffix(".pending") else {
+        let Ok(record) = PendingSaveRecord::from_disk(&folder, &save_path) else {
             continue;
         };
-        if !sidecar_name.ends_with(".fablex") {
+        let key = path_key(&save_path);
+        if !rt.pre_recovery(&record.pending_header) {
+            rt.pending_saves.entry(key).or_insert(record);
             continue;
         }
-        let sidecar_path = save_dir.join(sidecar_name);
-        let Ok(hdr) = CoSaveStore::read_header_from_file(pending_path) else {
-            continue;
-        };
-        let sidecar_key = sibling_key(&sidecar_path);
-        let mut candidates = all_files
-            .iter()
-            .filter(|p| is_save_candidate(p, &sidecar_key));
-        let unique = (candidates.next(), candidates.next());
-        if rt.pre_recovery(&hdr) {
-            if let (Some(save_path), None) = unique {
-                let key = save_key(save_path);
-                if !rt.pending_saves.contains_key(&key) {
-                    record_skipped_save(rt, save_path, key, hash_file_on_worker(save_path.clone()));
-                }
-            }
-            rt.log(
-                &serde_json::json!({
-                    "code":"FX-W060", "level":"warn", "component":"fablex-cosave",
-                    "message": RECOVERY_PENDING, "path":pending_path.to_string_lossy(),
-                })
-                .to_string(),
-            );
-            continue;
+        if !rt.pending_saves.contains_key(&key) {
+            record_skipped_save(rt, &save_path, key, hash_file_on_worker(save_path.clone()));
         }
-        if let (Some(save_path), None) = unique {
-            rt.pending_saves
-                .entry(save_key(save_path))
-                .or_insert(PendingSaveRecord {
-                    generation: None,
-                    retired_stat: None,
-                    pending_header: hdr,
-                    previous_sidecar: CoSaveStore::read_header_from_file(&sidecar_path).ok(),
-                    save_path: save_path.clone(),
-                    pending_path: pending_path.clone(),
-                    sidecar_path,
-                    replaces: hdr.replaces,
-                    last_stat: None,
-                    pending_hash: None,
-                    stripped_mod_items: Vec::new(),
-                });
-        }
+        rt.log(
+            &serde_json::json!({
+                "code":"FX-W060", "level":"warn", "component":"fablex-cosave",
+                "message": RECOVERY_PENDING, "path":pending_path.to_string_lossy(),
+            })
+            .to_string(),
+        );
     }
 }
 
@@ -695,7 +638,7 @@ pub(super) fn reconcile_pending_cosaves_locked(
             }
         } else {
             let rx = submit_hash_on_worker(rec.save_path.clone());
-            match rx.recv_timeout(Duration::from_millis(5)) {
+            match rx.recv_timeout(frame_hash_wait()) {
                 Ok(hash) => Some(hash),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     rec.pending_hash = Some(rx);
@@ -754,7 +697,7 @@ pub(super) fn finish_pending_snapshot_with_hash(
     precomputed_hash: Option<Option<SaveHash>>,
 ) -> Result<bool, String> {
     let now_hash = precomputed_hash.unwrap_or_else(|| hash_file_on_worker(rec.save_path.clone()));
-    let key = save_key(&rec.save_path);
+    let key = path_key(&rec.save_path);
     if rec.generation.is_none() && rt.pre_recovery(&rec.pending_header) {
         record_skipped_save(rt, &rec.save_path, key, now_hash);
         return Err(RECOVERY_PENDING.into());
@@ -784,7 +727,7 @@ pub(super) fn resolve_settled_snapshot(
     if rec.generation.is_none() && pending_backup_blocked(&rec.pending_path) {
         return Err(PENDING_COLLISION.into());
     }
-    if !rec.can_recover() || (rec.generation.is_none() && !unambiguous_slot(&rec.save_path)) {
+    if !rec.can_recover() {
         return Err("Pending co-save, game save or destination changed. Skipped binding.".into());
     }
     if let Finalize::Bind(hash) = outcome {
@@ -927,7 +870,7 @@ pub(super) fn reject_capture(rt: &mut StageRuntime, path: &Path, state: Rejectio
     // A failed replacement must never cancel an earlier trusted snapshot.
     if !rt
         .pending_saves
-        .get(&save_key(path))
+        .get(&path_key(path))
         .is_some_and(|rec| rec.generation.is_some() && path_key(&rec.save_path) == slot)
     {
         rt.rejected_captures.insert(
@@ -1012,14 +955,12 @@ pub(super) fn game_saving_locked_with_replaces(
     if rt.inventory_untrusted {
         return Err("Co-save writes paused until inventory is successfully reloaded.".into());
     }
-    let sidecar = cosave_path_for_save(save_path);
-    let pending_path = pending_cosave_path_for_save(save_path);
+    let folder = rt.cosave_folder();
+    let sidecar = folder.cosave_path(save_path);
+    let pending_path = folder.pending_path(save_path);
     let game_build = parse_hex_sha256(rt.identity.info.exe_sha256.as_deref());
     let now_ms = unix_now_ms();
-    let key = save_key(save_path);
-    if other_slot_pending(rt, save_path) {
-        return Err("A different save sharing this sidecar is still pending.".into());
-    }
+    let key = path_key(save_path);
     if let Some(record) = rt.pending_saves.get(&key) {
         if rt.recovery_boundary.is_some() && !record.files_match() {
             return Err(
@@ -1045,6 +986,9 @@ pub(super) fn game_saving_locked_with_replaces(
         Err(err) => return Err(err.to_string()),
     }
     // Do this before a discoverable snapshot or an inventory strip exists.
+    folder
+        .prepare(save_path)
+        .map_err(|e| no_cosave_folder(&folder, &e))?;
     protect_recovery_sidecar(rt, save_path, &sidecar)?;
     preserve_before_write(rt, &sidecar)?;
     let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
@@ -1174,12 +1118,10 @@ pub(super) fn game_saved_locked_with_hash(
     if rt.live.is_none() {
         return Err("Stage 1 did not complete".into());
     }
-    let sidecar = cosave_path_for_save(save_path);
-    let pending_path = pending_cosave_path_for_save(save_path);
-    let key = save_key(save_path);
-    if other_slot_pending(rt, save_path) {
-        return Err("Completion belongs to a different save sharing this sidecar.".into());
-    }
+    let folder = rt.cosave_folder();
+    let sidecar = folder.cosave_path(save_path);
+    let pending_path = folder.pending_path(save_path);
+    let key = path_key(save_path);
     let pending_record = match rt.pending_saves.remove(&key) {
         Some(rec) if !rec.is_live(rt) => {
             finish_pending_snapshot_with_hash(rt, rec, precomputed_hash)?;
@@ -1195,7 +1137,7 @@ pub(super) fn game_saved_locked_with_hash(
     // A snapshot of another session may be waiting on disk. Look at it and at the save before
     // the hash, so the hash can still count if neither changed meanwhile.
     let disk_snapshot = if pending_record.is_none() && precomputed_hash.is_none() {
-        DiskSnapshot::look(save_path)
+        DiskSnapshot::look(&folder, save_path)
     } else {
         None
     };
@@ -1267,14 +1209,14 @@ pub(super) fn game_saved_locked_with_hash(
     }
     // An untracked pending file came from another session, never from this VM.
     if pending_record.is_none() && pending_path.is_file() {
-        let record = PendingSaveRecord::from_disk(save_path).map_err(|e| {
+        let record = PendingSaveRecord::from_disk(&folder, save_path).map_err(|e| {
             record_skipped_save(rt, save_path, key.clone(), now_hash);
             e.to_string()
         })?;
         // This snapshot may have appeared or changed during the first hash, and so may the
         // save. Only a digest obtained after reading the header can authorize binding.
         let still_valid = disk_snapshot.is_some_and(|seen| {
-            now_hash.is_some() && DiskSnapshot::look(save_path).as_ref() == Some(&seen)
+            now_hash.is_some() && DiskSnapshot::look(&folder, save_path).as_ref() == Some(&seen)
         });
         finish_pending_snapshot_with_hash(rt, record, still_valid.then_some(now_hash))?;
         return Ok(sidecar);
@@ -1321,7 +1263,11 @@ pub(super) fn game_saved_locked_with_hash(
         now_hash
     };
 
-    if let Err(err) = preserve_before_write(rt, &sidecar) {
+    let ready = folder
+        .prepare(save_path)
+        .map_err(|e| no_cosave_folder(&folder, &e))
+        .and_then(|()| preserve_before_write(rt, &sidecar));
+    if let Err(err) = ready {
         record_skipped_save(rt, save_path, key, now_hash);
         return Err(err);
     }
@@ -1412,6 +1358,7 @@ pub(super) fn game_saved_locked_with_hash(
             store.set_content_ids(&rows);
         }
         let write_started = Instant::now();
+        keep_other_playthrough(&folder, &sidecar, store.lineage());
         rotate_cosave_backups(&sidecar, rt.boot_cfg.cosave_backup_count);
         let save_res = store.save_to_file(&sidecar);
         log_slow_write("co-save", &sidecar, write_started.elapsed());
@@ -1522,7 +1469,9 @@ pub(super) fn decide_pairing(
     if finalized.is_some_and(|own| own.save_hash == Some(save_hash)) {
         return (Pairing::Paired, Vec::new());
     }
-    let siblings = scan_sibling_cosave_headers(save_path, &cosave_path_for_save(save_path));
+    let folder = rt.cosave_folder();
+    let own_sidecar = folder.cosave_path(save_path);
+    let siblings = scan_other_cosave_headers(&folder, save_path, &own_sidecar);
     let modified = file_modified_unix_ms(save_path).ok();
     let pending = pending_path.and_then(|path| {
         modified?;
@@ -1561,7 +1510,7 @@ pub(super) fn decide_pairing(
         // A crash loses the in-memory failed-read guard. A valid header alone
         // cannot authorize replacing a damaged or unreadable destination.
         if finalized.is_some() {
-            let sidecar = cosave_path_for_save(save_path);
+            let sidecar = own_sidecar;
             if let Err(err) = CoSaveStore::load_from_file_with_header(&sidecar)
                 .and_then(|loaded| verify_selected(&sidecar, finalized, loaded))
             {
@@ -1602,33 +1551,32 @@ pub(super) fn decide_pairing(
     (decision, siblings)
 }
 
-/// Scans sibling `*.fablex` headers in `save_path`'s folder (excluding `own_sidecar`), sorted
-/// stably by path, reading at most 160 bytes per file.
-pub(super) fn scan_sibling_cosave_headers(
+/// Headers of every co-save except `own_sidecar`, in a stable order, reading at most 160 bytes
+/// per file. Also looks next to the game save, where test versions kept co-saves.
+pub(super) fn scan_other_cosave_headers(
+    folder: &CoSaveFolder,
     save_path: &Path,
     own_sidecar: &Path,
 ) -> Vec<(PathBuf, CoSaveHeader)> {
     #[cfg(test)]
     SAVE_WORK.with_borrow_mut(|work| work.scans += 1);
-    let Some(dir) = save_path.parent() else {
-        return Vec::new();
-    };
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let own_name = sibling_key(own_sidecar);
-    let mut paths: Vec<PathBuf> = entries
+    let mut paths = folder.cosaves();
+    paths.retain(|path| path != own_sidecar);
+    let beside = save_path.parent().and_then(|dir| fs::read_dir(dir).ok());
+    let mut old: Vec<PathBuf> = beside
+        .into_iter()
+        .flatten()
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| {
-            p.is_file()
-                && sibling_key(p) != own_name
-                && p.extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case(fablex_sdk::COSAVE_EXTENSION))
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case(fablex_sdk::COSAVE_EXTENSION))
+                && p.is_file()
         })
         .collect();
-    paths.sort();
+    old.sort();
+    paths.extend(old);
     let mut out = Vec::with_capacity(paths.len());
     for path in paths {
         #[cfg(test)]
@@ -1654,6 +1602,8 @@ pub(super) fn bind_preserved(
     let write_started = Instant::now();
     preserve_before_write(rt, &record.sidecar_path)?;
     if !quarantining {
+        let lineage = record.pending_header.lineage;
+        keep_other_playthrough(&rt.cosave_folder(), &record.sidecar_path, lineage);
         rotate_cosave_backups(&record.sidecar_path, rt.boot_cfg.cosave_backup_count);
     }
     let bound = pairing::bind_pending_file_checked(
@@ -1787,6 +1737,8 @@ pub(super) fn detach_cosave(rt: &mut StageRuntime) {
     }
 }
 
+const SEVERAL_SAVES_READ: &str = "The game read more than one save file during the load, so it is unknown which one it loaded. Co-save writes paused until a load identifies the save file. Set path_arg on game.load_game, or narrow save_folder.files in the ID table.";
+
 pub(super) fn paused_save_error(rt: &StageRuntime) -> String {
     let message =
         "Co-save writes paused after an unidentified load. Load a save with a readable path to resume.";
@@ -1815,6 +1767,47 @@ pub(super) fn retire_outgoing_world(rt: &mut StageRuntime) {
     advance_save_generation(rt);
 }
 
+/// Applies a load that the hook on the game's load function reported. Without a path from the
+/// hook, the save is the one save file that the game has read since the function was entered.
+fn hooked_load(rt: &mut StageRuntime, path: Option<&Path>) -> Result<(), String> {
+    use fablex_bridge_api::SavesRead;
+    rt.save_found_by_reading = path.is_none();
+    if path.is_some() {
+        return game_loaded_locked(rt, path);
+    }
+    match fablex_bridge_api::level0_save_observer().saves_read() {
+        SavesRead::One(read) => game_loaded_locked(rt, Some(&read)),
+        SavesRead::None => game_loaded_locked(rt, None),
+        SavesRead::Several => {
+            let _ = game_loaded_locked(rt, None);
+            Err(SEVERAL_SAVES_READ.into())
+        }
+    }
+}
+
+/// Settles a load without a path once its world is ready, before mods are told so. The game may
+/// have read the save only after its load function returned, or may have read another one too.
+fn settle_load(rt: &mut StageRuntime) {
+    use fablex_bridge_api::SavesRead;
+    let observer = fablex_bridge_api::level0_save_observer();
+    let read = observer.saves_read();
+    observer.stop_watching_load();
+    if !std::mem::take(&mut rt.save_found_by_reading) {
+        return;
+    }
+    let result = match read {
+        SavesRead::One(path) if rt.awaiting_save_path => game_loaded_locked(rt, Some(&path)),
+        SavesRead::Several if !rt.awaiting_save_path => {
+            detach_cosave(rt);
+            Err(SEVERAL_SAVES_READ.into())
+        }
+        _ => Ok(()),
+    };
+    if let Err(e) = result {
+        log_lifecycle_error(rt, crate::lifecycle::LifecycleKind::Loaded, &e);
+    }
+}
+
 pub(super) fn game_loaded_locked(rt: &mut StageRuntime, path: Option<&Path>) -> Result<(), String> {
     if rt.live.is_none() {
         return Err("Stage 1 did not complete".into());
@@ -1825,19 +1818,17 @@ pub(super) fn game_loaded_locked(rt: &mut StageRuntime, path: Option<&Path>) -> 
     let Some(save_path) = path.filter(|p| crate::lifecycle::is_game_save_name(p) && p.is_file())
     else {
         detach_cosave(rt);
-        return Err("Load path unknown. Co-save writes paused until a load identifies the save file. Check path_arg on game.load_game.".into());
+        return Err("Load path unknown. Co-save writes paused until a load identifies the save file. Check path_arg on game.load_game and save_folder in the ID table.".into());
     };
     let Some(save_hash) = hash_file_on_worker(save_path.to_path_buf()) else {
         detach_cosave(rt);
         return Err("Unable to read the loaded save file. Co-save writes paused. Check file access and load the save again.".into());
     };
-    let sidecar = cosave_path_for_save(save_path);
-    let pending_path = pending_cosave_path_for_save(save_path);
-    let key = save_key(save_path);
-    let conflict = other_slot_pending(rt, save_path);
-    let interrupted = if conflict {
-        None
-    } else if pending_path.is_file()
+    let folder = rt.cosave_folder();
+    let sidecar = folder.cosave_path(save_path);
+    let pending_path = folder.pending_path(save_path);
+    let key = path_key(save_path);
+    let interrupted = if pending_path.is_file()
         && pending_backup_blocked(&pending_path)
         && rt
             .pending_saves
@@ -1856,12 +1847,12 @@ pub(super) fn game_loaded_locked(rt: &mut StageRuntime, path: Option<&Path>) -> 
     } else if let Some(record) = rt.pending_saves.remove(&key) {
         Some(record)
     } else if !rt.finished_saves.contains_key(&key) && pending_path.is_file() {
-        PendingSaveRecord::from_disk(save_path).ok()
+        PendingSaveRecord::from_disk(&folder, save_path).ok()
     } else {
         None
     };
 
-    let had_pending = !conflict && (interrupted.is_some() || pending_path.is_file());
+    let had_pending = interrupted.is_some() || pending_path.is_file();
     let mut slot_header = None;
     let (store, had_cosave, pairing_state, line) = {
         let mut sidecar_io_err: Option<std::io::Error> = None;
@@ -1895,7 +1886,6 @@ pub(super) fn game_loaded_locked(rt: &mut StageRuntime, path: Option<&Path>) -> 
                 || sidecar_corrupt_err.is_some()
                 || (record.generation.is_none() && rt.pre_recovery(&record.pending_header))
                 || !record.can_recover()
-                || (record.generation.is_none() && !unambiguous_slot(save_path))
             {
                 return false;
             }
@@ -2094,6 +2084,12 @@ pub(super) fn game_loaded_locked(rt: &mut StageRuntime, path: Option<&Path>) -> 
         }
     }
     let mut store = store;
+    if pairing_state == PairingState::Stale {
+        // This data may belong to another playthrough that used the same slot. Write on as a
+        // new one, so that the next save keeps the co-save it came from.
+        store.set_lineage(0);
+        store.ensure_lineage();
+    }
     if had_cosave {
         // A failed read, sibling repair or intentionally empty load never
         // authorizes replacement of this slot's original co-save.
@@ -2261,13 +2257,14 @@ pub(super) fn capture_level0_writes(rt: &mut StageRuntime, ambiguous: bool) -> B
             continue;
         }
         if ambiguous {
-            let key = save_key(&path);
+            let key = path_key(&path);
             if !rt
                 .pending_saves
                 .get(&key)
                 .is_some_and(|rec| rec.generation.is_some())
             {
-                let unresolved = fs::symlink_metadata(pending_cosave_path_for_save(&path)).is_ok();
+                let unresolved =
+                    fs::symlink_metadata(rt.cosave_folder().pending_path(&path)).is_ok();
                 let hash = observed_hash.or_else(|| hash_file_on_worker(path.clone()));
                 // An old sidecar receipt cannot identify an unreadable write.
                 // Only a new receipt may yield to this batch's ordered Saved.
@@ -2291,12 +2288,13 @@ pub(super) fn capture_level0_writes(rt: &mut StageRuntime, ambiguous: bool) -> B
         }
         if !rt
             .pending_saves
-            .get(&save_key(&path))
+            .get(&path_key(&path))
             .is_some_and(|rec| rec.is_live(rt))
         {
-            let existing_hash = CoSaveStore::read_header_from_file(&cosave_path_for_save(&path))
-                .ok()
-                .and_then(|h| h.save_hash);
+            let existing_hash =
+                CoSaveStore::read_header_from_file(&rt.cosave_folder().cosave_path(&path))
+                    .ok()
+                    .and_then(|h| h.save_hash);
             if let Err(err) = game_saving_locked_with_replaces(rt, &path, existing_hash) {
                 reject_capture(
                     rt,
@@ -2338,10 +2336,7 @@ pub(super) fn capture_level0_writes(rt: &mut StageRuntime, ambiguous: bool) -> B
 // The engine has already switched worlds, even though the queued load has
 // not reached Lua yet. Never run live save callbacks or sweep outgoing actors.
 pub(super) fn finish_before_queued_load(rt: &mut StageRuntime, path: &Path) -> Result<(), String> {
-    let key = save_key(path);
-    if other_slot_pending(rt, path) {
-        return Err("A different save sharing this sidecar is still pending.".into());
-    }
+    let key = path_key(path);
     let Some(mut record) = rt.pending_saves.remove(&key) else {
         let hash = hash_file_on_worker(path.to_path_buf());
         record_skipped_save(rt, path, key, hash);
@@ -2397,7 +2392,7 @@ pub(super) fn apply_lifecycle_batch(rt: &mut StageRuntime, followed_by_load: boo
     }
     for failed in crate::lifecycle::drain_failed_saves() {
         if let Some(path) = &failed.path {
-            let key = save_key(path);
+            let key = path_key(path);
             // A path alone cannot cancel an earlier world's snapshot.
             let live = rt
                 .pending_saves
@@ -2429,6 +2424,7 @@ pub(super) fn apply_lifecycle_batch(rt: &mut StageRuntime, followed_by_load: boo
         let result = match ev.kind {
             LifecycleKind::WorldLoaded => {
                 if !before_load {
+                    settle_load(rt);
                     fire_world_ready_locked(rt, &format!("hook:{ID_WORLD_LOADED}"));
                 }
                 continue;
@@ -2441,20 +2437,17 @@ pub(super) fn apply_lifecycle_batch(rt: &mut StageRuntime, followed_by_load: boo
                 detach_cosave(rt);
                 continue;
             }
-            LifecycleKind::Loaded => game_loaded_locked(rt, ev.path.as_deref()),
+            LifecycleKind::Loaded => hooked_load(rt, ev.path.as_deref()),
             LifecycleKind::Saved => {
                 let path = ev
                     .path
                     .filter(|path| !path.as_os_str().is_empty())
                     .or_else(|| {
-                        rt.boot_cfg.lifecycle_save_dir.as_deref().and_then(|d| {
-                            crate::lifecycle::newest_save_in(Path::new(
-                                &crate::lifecycle::expand_env(d),
-                            ))
-                        })
+                        let (dir, files) = rt.save_folder()?;
+                        crate::lifecycle::newest_save_in(&dir, files.as_deref())
                     });
                 match path {
-                    None => Err("Save path unknown. Co-save skipped. Set path_arg on the ID or lifecycle.save_dir in fablex.toml.".into()),
+                    None => Err("Save path unknown. Co-save skipped. Set path_arg on game.save_game or save_folder in the ID table.".into()),
                     Some(path) if before_load => {
                         skipped.remove(&path_key(&path));
                         finish_before_queued_load(rt, &path)
@@ -2463,7 +2456,7 @@ pub(super) fn apply_lifecycle_batch(rt: &mut StageRuntime, followed_by_load: boo
                         if !rt.awaiting_save_path && skipped.remove(&path_key(&path)) {
                             // Only this batch's fresh ambiguous observation can
                             // yield to an explicitly ordered post-load save.
-                            rt.finished_saves.remove(&save_key(&path));
+                            rt.finished_saves.remove(&path_key(&path));
                             rt.rejected_captures.remove(&path_key(&path));
                         }
                         game_saved_locked(rt, &path).map(|_| ())
@@ -2500,7 +2493,7 @@ pub(super) fn log_lifecycle_error(
 pub(crate) struct SaveWork {
     /// Whole-file hashes of game saves.
     pub hashes: usize,
-    /// Folder scans for other co-saves.
+    /// Scans for other co-saves.
     pub scans: usize,
     /// Headers read by those scans.
     pub sibling_reads: usize,

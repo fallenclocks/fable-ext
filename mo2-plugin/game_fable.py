@@ -2,8 +2,8 @@
 
 Targets Steam exclusively, scopes ``dataDirectory`` strictly to
 ``<SteamGameRoot>/FableExtMods``, normalizes Nexus/FOMOD/runtime archives via
-``FableModDataChecker``, offers one-time proxy installation from a chosen runtime ZIP, isolates saves with adjacent
-``<save_slot>.fablex`` co-save sidecars (with Steam Cloud ``userdata`` fallback),
+``FableModDataChecker``, offers one-time proxy installation from a chosen runtime ZIP, isolates saves per profile
+(with Steam Cloud ``userdata`` fallback),
 and guards USVFS against ``SteamAPI_RestartAppIfNecessary``.
 """
 
@@ -402,7 +402,7 @@ class FableModDataChecker(mobase.ModDataChecker):  # type: ignore[misc]
 
 
 class FableSaveGame(BasicGameSaveGame):  # type: ignore[misc]
-    """Save-game wrapper bundling save-adjacent ``<save_slot>.fablex`` co-save sidecars."""
+    """Save-game wrapper bundling the ``<save_slot>.fablex`` files of FableExt test versions."""
 
     def allFiles(self) -> list[str]:
         """Return the native save file plus its matching ``.fablex`` co-save if present."""

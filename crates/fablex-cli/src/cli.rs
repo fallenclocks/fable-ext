@@ -174,7 +174,7 @@ pub enum SaveCommand {
     },
     /// Execute declarative `cosave.migrations` step chains from installed mod manifests on a co-save.
     Migrate {
-        /// Path to `<save>.fablex` (or `<save>` whose `<save>.fablex` sidecar sits beside it).
+        /// Path to a `.fablex` co-save, or to a game save whose co-save is in `<MODS_DIR>/_saves`.
         file: PathBuf,
         /// Path to `FableExtMods/` directory containing installed mod manifests.
         #[arg(long, value_name = "MODS_DIR")]
@@ -188,7 +188,7 @@ pub enum SaveCommand {
     },
     /// Validate and create a timestamped backup of a `.fablex` co-save (and optionally its paired save).
     Backup {
-        /// Path to `<save>.fablex` (or `<save>` whose `<save>.fablex` sidecar sits beside it).
+        /// Path to a `.fablex` co-save, or (in the game folder) to a game save that has one.
         file: PathBuf,
         /// Output backup path or directory (defaults to `<cosave>.bak.<unix_ts>`).
         #[arg(short, long, value_name = "PATH")]
@@ -214,9 +214,9 @@ pub enum SaveCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Scan a save directory for damaged co-saves, `.fablex.bak.<N>` rolling backups, orphaned `.pending`, and stale `.tmp` files.
+    /// Scan the co-save folder for damaged co-saves, `.fablex.bak.<N>` rolling backups, orphaned `.pending`, and stale `.tmp` files.
     Recover {
-        /// Directory containing game saves and `.fablex` sidecar files.
+        /// `FableExtMods/_saves`, or another folder with `.fablex` files.
         save_dir: PathBuf,
         /// Apply safe recovery steps (quarantine damaged `.fablex` and restore newest valid `.fablex.bak.<N>`, remove stale `.tmp`).
         #[arg(long)]

@@ -57,7 +57,7 @@ Neither ever replaces a Nexus ID the manager already has. Keep `version` in `man
 1. **`game_fable.py` (`BasicGame`):**
    - Discovers Steam installations via registry and `libraryfolders.vdf`.
    - Sets `dataDirectory` to `FableExtMods`, handles `nxm://` links (`fable` / `fable2027`), and configures `FableModDataChecker`.
-   - Enables **per-profile save isolation** and tracks save-adjacent `<save_slot>.fablex` co-save sidecars alongside native Fable saves.
+   - Enables **per-profile save isolation** for the native Fable saves. Co-saves are in `FableExtMods/_saves` (MO2 puts them in its Overwrite folder) and are matched to a save by its contents, so profiles do not mix them up. Do not clear `_saves` from Overwrite.
    - Applies the USVFS Steam relaunch guard so `SteamAPI_RestartAppIfNecessary` does not escape MO2's virtualized process tree.
 2. **`fablex_mo2_sync.py` (`IPlugin`):**
    - On `onAboutToRun`, exports MO2's active left-pane priority order into `fablex_load_order.json` (conforming to [`load_order.schema.json`](/schemas/load_order.schema.json)) inside MO2's active **Overwrite** directory—never dirtying the real `<SteamGameRoot>`.

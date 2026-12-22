@@ -184,7 +184,7 @@ pub struct FablexHostApi {
             out_handle: *mut FablexCallbackHandle,
         ) -> FablexStatus,
     >,
-    /// Reads a mod-namespaced value from the active `<save_slot>.fablex` co-save.
+    /// Reads a mod-namespaced value from the active co-save.
     ///
     /// Uses two-call buffer sizing: if `buf_cap` is insufficient, writes the required
     /// byte length to `*out_len` and returns `FablexStatus::ErrBufferTooSmall`.
@@ -198,7 +198,7 @@ pub struct FablexHostApi {
             out_len: *mut usize,
         ) -> FablexStatus,
     >,
-    /// Writes a mod-namespaced value into the active `<save_slot>.fablex` co-save.
+    /// Writes a mod-namespaced value into the active co-save.
     pub cosave_set: Option<
         unsafe extern "C" fn(
             host_ctx: *mut c_void,
@@ -207,7 +207,7 @@ pub struct FablexHostApi {
             value: FablexBytes,
         ) -> FablexStatus,
     >,
-    /// Deletes a mod-namespaced key from the active `<save_slot>.fablex` co-save.
+    /// Deletes a mod-namespaced key from the active co-save.
     pub cosave_delete: Option<
         unsafe extern "C" fn(
             host_ctx: *mut c_void,

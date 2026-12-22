@@ -1,5 +1,5 @@
 //! [`PatchTarget`] implementation for ForzaTech / FableExt `.str` localization tables
-//! ([`forzatech_formats::StrTable`], work order `F-13`).
+//! ([`fablex_formats::StrTable`], work order `F-13`).
 //!
 //! Supported selectors:
 //! - Cell attribute selectors: `String[@id='<key>']/@text` (or `Strings/String[@id='<key>']/@text`)
@@ -9,11 +9,11 @@
 //! Because `.str` entries store text values only, numeric operations (`add`, `multiply`, `clamp`)
 //! and non-string writes are refused with `FX-E202`.
 
+use fablex_formats::{StrEntry, StrTable};
 use fablex_scene::{
     data_node_from_patch_json, fnv1a64, CellRef, KeyedPath, PatchOpKind, PatchTarget,
     PlannedStructuralOp, SelectError, StructuralOutcome, TypedValue, WriteError,
 };
-use forzatech_formats::{StrEntry, StrTable};
 
 /// Mutable [`PatchTarget`] adapter over a [`StrTable`].
 #[derive(Debug)]
@@ -321,8 +321,8 @@ impl PatchTarget for StrTableTarget<'_> {
 mod tests {
     use std::collections::BTreeSet;
 
+    use fablex_formats::{StrEncoding, StrEntry, StrFormatKind, StrTable};
     use fablex_scene::{fnv1a64, ErrorCode, ModPatch, PatchDocument, PatchEngine};
-    use forzatech_formats::{StrEncoding, StrEntry, StrFormatKind, StrTable};
     use serde_json::json;
 
     use super::*;

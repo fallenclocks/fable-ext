@@ -3,7 +3,7 @@
 use std::fs;
 use std::process::Command;
 
-use fablex_sdk::{hash_file_sha256, CoSaveStore};
+use fablex_sdk::{hash_file_sha256, CoSaveFolder, CoSaveStore};
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -197,5 +197,63 @@ fn save_show_diff_verify_and_park_round_trip() {
     assert_eq!(
         reloaded.scoped("parked_mod").unwrap().get("stash").unwrap(),
         None
+    );
+}
+
+/// The commands also take a game save, whose co-save is in `FableExtMods/_saves`.
+#[test]
+fn commands_find_the_cosave_of_a_game_save() {
+    let dir = TempDir::new().unwrap();
+    let mods = dir.path().join("FableExtMods");
+    let save = dir.path().join("Saves/slot1.sav");
+    fs::create_dir_all(save.parent().unwrap()).unwrap();
+    fs::create_dir_all(&mods).unwrap();
+    fs::write(&save, b"game save").unwrap();
+    let folder = CoSaveFolder::new(&mods);
+    folder.prepare(&save).unwrap();
+    let mut store = CoSaveStore::new();
+    store.set_save_hash(Some(hash_file_sha256(&save).unwrap()));
+    let cosave = folder.cosave_path(&save);
+    store.save_to_file(&cosave).unwrap();
+
+    let run = |args: &[&str]| -> Value {
+        let mut command = fablex_bin();
+        let output = command.current_dir(dir.path()).args(args).output().unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {errors}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    // The game gave the save another name.
+    let renamed = dir.path().join("Saves/slot2.sav");
+    fs::rename(&save, &renamed).unwrap();
+    let backup = run(&["save", "backup", "Saves/slot2.sav", "--json"]);
+    let source = dir.path().join(backup["source"].as_str().unwrap());
+    assert_eq!(
+        fs::canonicalize(source).unwrap(),
+        fs::canonicalize(&cosave).unwrap()
+    );
+
+    // `recover` looks into the subfolders of `_saves`.
+    fs::rename(&renamed, &save).unwrap();
+    let backup = run(&[
+        "save",
+        "backup",
+        "Saves/slot1.sav",
+        "--include-save",
+        "--json",
+    ]);
+    assert!(backup["paired_save_backup"].is_string(), "{backup}");
+    fs::write(&cosave, b"damaged").unwrap();
+    let report = run(&[
+        "save",
+        "recover",
+        "FableExtMods/_saves",
+        "--apply",
+        "--json",
+    ]);
+    assert_eq!(report["slots"][0]["status"], "corrupt_primary");
+    assert_eq!(
+        CoSaveStore::load_from_file(&cosave).unwrap().save_hash(),
+        store.save_hash()
     );
 }

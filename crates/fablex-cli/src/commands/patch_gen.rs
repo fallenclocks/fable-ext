@@ -10,8 +10,8 @@ use fablex_bxml::{
     synthesize_bxml_patch, synthesize_data_patch, synthesize_str_patch, NumericDiffMode,
     PatchGenOptions, PatchGenOutcome,
 };
+use fablex_formats::{detect_format, AssetFormat, BxmlDocument, StrTable};
 use fablex_scene::{DataDocument, PatchDocument};
-use forzatech_formats::{detect_format, AssetFormat, BxmlDocument, StrTable};
 use serde::Serialize;
 
 use crate::cli::{PatchGenArgs, PatchNumericMode};

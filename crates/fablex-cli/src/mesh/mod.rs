@@ -2,7 +2,7 @@
 //! rules (`check`, also run by `fablex check`) and the compiler (`build` glTF to `.modelbin`,
 //! `export` back to glTF).
 //!
-//! Layering: `forzatech-formats` walks the `'Grub'` bundle; [`mod@decode`] turns blobs into the
+//! Layering: `fablex-formats` walks the `'Grub'` bundle; [`mod@decode`] turns blobs into the
 //! engine-neutral [`model::MeshModel`] (per bundle version, none registered yet); [`mod@info`] and
 //! [`mod@lint`] read that model; [`mod@survey`] only counts. The compiler reads glTF with
 //! [`mod@gltf_in`], writes bytes through a pluggable [`mod@layout`], decodes them again and
@@ -34,8 +34,8 @@ pub mod survey;
 use std::fs;
 use std::path::Path;
 
+use fablex_formats::GrubBundle;
 use fablex_scene::{Diagnostic, ErrorCode, Severity};
-use forzatech_formats::GrubBundle;
 
 use decode::{decode, DecodeOutcome};
 use lint::{lint, LintContext, ShippedPath};

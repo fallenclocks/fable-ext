@@ -11,12 +11,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use fablex_formats::{BxmlDocument, FormatError, StrTable};
 use fablex_scene::{
     AttrPredicate, DataDocument, DataNode, KeyedPath, ModPatch, OnMissing, PatchDocument,
     PatchEngine, PatchOpKind, PatchOperation, PathSegment, Severity, TypedValue, ValueType,
     PATCH_SCHEMA_VERSION,
 };
-use forzatech_formats::{BxmlDocument, FormatError, StrTable};
 use serde_json::{json, Map, Number, Value};
 
 use crate::bxml_to_data_document;
@@ -1199,7 +1199,7 @@ fn count_ops(doc: &PatchDocument) -> BTreeMap<String, usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forzatech_formats::{BxmlNode, StrEntry, StrFormatKind};
+    use fablex_formats::{BxmlNode, StrEntry, StrFormatKind};
 
     fn sample_base_bxml() -> BxmlDocument {
         BxmlDocument::new(

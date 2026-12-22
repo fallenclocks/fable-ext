@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
@@ -32,6 +33,7 @@ use fablex_addrlib::{
 pub const DEFAULT_RESOLVE_MAX_THREADS: usize = 4;
 use fablex_bridge_api::{GameBuildInfo, MemoryAccess};
 use fablex_scene::required_ids::{apply_required_ids, RequiredIdsOutcome};
+use fablex_scene::safety_config::{read_config_text, SafetySwitches};
 use fablex_scene::ResolvedMod;
 
 /// Path of the standalone ID table relative to `FableExtMods/`.
@@ -63,6 +65,28 @@ impl HookBackend for UnsupportedBackend {
     }
     fn enable(&self, _target: usize) -> Result<(), String> {
         Err("function hooks are only available on Windows x64".to_owned())
+    }
+    fn disable(&self, _target: usize) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Refuses every hook because the player set `[safety] block_game_hooks` (`#122`). Mods that need
+/// a hook get the message; everything else works as usual.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct BlockedBackend;
+
+impl BlockedBackend {
+    const MESSAGE: &'static str =
+        "hooks in the game's code are switched off (`[safety] block_game_hooks` in fablex.toml)";
+}
+
+impl HookBackend for BlockedBackend {
+    fn create(&self, _target: usize, _detour: usize) -> Result<usize, String> {
+        Err(Self::MESSAGE.to_owned())
+    }
+    fn enable(&self, _target: usize) -> Result<(), String> {
+        Err(Self::MESSAGE.to_owned())
     }
     fn disable(&self, _target: usize) -> Result<(), String> {
         Ok(())
@@ -974,6 +998,19 @@ impl AddressingHost {
         Ok(())
     }
 
+    /// Logs a new hook with its kind, so a log shows what FableExt changed in the game
+    /// (`#122`). Every hook on a game function patches the start of that function.
+    fn log_hook(&self, mod_id: &str, target: u64, callback: &str) {
+        tracing::info!(
+            target: "fablex-hooks",
+            mod_id,
+            kind = "inline",
+            callback,
+            "Hooked the game function at +{:#X}",
+            target.wrapping_sub(self.load_base)
+        );
+    }
+
     fn remove_locked(&self, state: &mut HookState, handle: u64) -> Result<(), HookError> {
         let Some(record) = state.by_handle.get(&handle).cloned() else {
             return Err(HookError::UnknownHandle(handle));
@@ -1221,6 +1258,7 @@ impl Addressing for AddressingHost {
             },
         );
         state.native_by_target.insert(target, handle);
+        self.log_hook(mod_id, target, "native");
         Ok((handle, original))
     }
 
@@ -1346,6 +1384,7 @@ impl Addressing for AddressingHost {
                 kind: HookKind::Script { slot },
             },
         );
+        self.log_hook(mod_id, target, "Lua");
         Ok(ScriptHookInstall {
             handle,
             existing_owners: Vec::new(),
@@ -1510,6 +1549,14 @@ fn copy_readable_image(
     (image, log)
 }
 
+static GAME_HOOKS_BLOCKED: AtomicBool = AtomicBool::new(false);
+
+/// `true` when `[safety] block_game_hooks` was on at the last boot.
+#[must_use]
+pub fn game_hooks_blocked() -> bool {
+    GAME_HOOKS_BLOCKED.load(Ordering::Relaxed)
+}
+
 /// Boots the address library for the running game: build identity from the engine
 /// bridge, image from the live process (Windows), and the hook backend of the active
 /// runtime ([`crate::core_runtime::active`]).
@@ -1518,6 +1565,8 @@ pub fn boot_for_runtime(
     mods_dir: &Path,
     bridge: &dyn fablex_bridge_api::EngineBridge,
 ) -> (Arc<AddressingHost>, Vec<String>) {
+    let blocked = SafetySwitches::from_toml_str(&read_config_text(mods_dir)).block_game_hooks;
+    GAME_HOOKS_BLOCKED.store(blocked, Ordering::Relaxed);
     let (image, wait_log) =
         copy_readable_image(forzatech_bridge::copy_main_module_image, std::thread::sleep);
     let mut build = bridge.build_info();
@@ -1538,8 +1587,18 @@ pub fn boot_for_runtime(
                 .as_ref()
                 .map(|(bytes, base)| (bytes.as_slice(), *base)),
         },
-        platform_backend_for(crate::core_runtime::active()),
+        if blocked {
+            Box::new(BlockedBackend)
+        } else {
+            platform_backend_for(crate::core_runtime::active())
+        },
     );
+    if blocked {
+        log.push(format!(
+            "{}. Mods that need one will not work fully.",
+            BlockedBackend::MESSAGE
+        ));
+    }
     log.extend(hash_log);
     log.extend(wait_log);
     let host = host.with_memory(Arc::new(crate::memory::ProcessMemory));

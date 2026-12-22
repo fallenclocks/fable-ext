@@ -2,12 +2,13 @@
 use super::*;
 use crate::lifecycle::{push_event, LifecycleEvent, LifecycleKind};
 use fablex_bridge_api::{BridgeResult, PersistedModItem, PersistenceBridge};
-use fablex_sdk::{cosave_path_for_save, pending_cosave_path_for_save, CoSaveStore};
+use fablex_sdk::CoSaveStore;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 mod recovery;
 mod rejected;
+mod save_folder;
 mod save_work;
 mod unread;
 
@@ -73,6 +74,8 @@ fn check_pending_save_isolation(core: &'static str) {
         unchanged_load_retires_cancelled_save,
         overlapping_inventory,
         crash_recovery,
+        save_folder::a_cosave_next_to_its_save_is_still_read,
+        save_folder::two_playthroughs_that_use_one_slot,
     ];
     run_cases(core, cases);
 }
@@ -159,8 +162,8 @@ fn check_disabled_save_owners(core: &str) {
     let tmp = tempdir().unwrap();
     let mods = tmp.path().join("FableExtMods");
     let save = tmp.path().join("hero.sav");
-    let sidecar = cosave_path_for_save(&save);
     fs::create_dir_all(mods.join("_config")).unwrap();
+    let sidecar = cosave_path_for_save(&save);
     fs::write(
         mods.join("_config/fablex.toml"),
         format!(
@@ -405,8 +408,8 @@ fn loose_root_manifest_cannot_expire_a_hidden_disabled_owner() {
             let tmp = tempdir().unwrap();
             let mods = tmp.path().join("FableExtMods");
             let save = tmp.path().join("slot.sav");
-            let sidecar = cosave_path_for_save(&save);
             fs::create_dir_all(mods.join("_config")).unwrap();
+            let sidecar = cosave_path_for_save(&save);
             fs::write(mods.join("_config/fablex.toml"), format!(
                 "[core]\nruntime = '{core}'\n[cosave]\norphan_keep_saves = 0\nparked_bytes_max = 1\n"
             )).unwrap();
@@ -470,8 +473,8 @@ fn incomplete_discovery_defers_only_inactive_owner_cleanup() {
             let tmp = tempdir().unwrap();
             let mods = tmp.path().join("FableExtMods");
             let save = tmp.path().join("slot.sav");
-            let sidecar = cosave_path_for_save(&save);
             fs::create_dir_all(mods.join("_config")).unwrap();
+            let sidecar = cosave_path_for_save(&save);
             fs::write(mods.join("_config/fablex.toml"), format!(
                 "[core]\nruntime = '{core}'\n[cosave]\norphan_keep_saves = 0\nparked_bytes_max = 1\n"
             )).unwrap();
@@ -1195,7 +1198,7 @@ fn save_directory_does_not_identify_loads(f: Fixture) {
             stamp(&metadata, 20);
         }
         assert_eq!(
-            crate::lifecycle::newest_save_in(&f.saves).as_ref(),
+            crate::lifecycle::newest_save_in(&f.saves, None).as_ref(),
             Some(candidate)
         );
         notify_game_loaded(&a).unwrap();
@@ -1583,17 +1586,19 @@ fn crash_recovery(f: Fixture) {
     notify_game_loaded(&damaged).unwrap();
     assert_eq!(fs::read(&sidecar).unwrap(), original);
 
-    // Distinct game files can have the same sidecar. Neither a late
-    // completion nor a load of the backup owns the original capture.
-    let slot = saves.join("shared.sav");
+    // Files that differ only in their extension have a co-save each. Neither a
+    // late completion nor a load of the backup touches the capture of the slot.
+    let slot = saves.join("twice.sav");
     let backup = slot.with_extension("bak");
-    let shared = notify_game_saving(&slot).unwrap();
+    let captured_slot = notify_game_saving(&slot).unwrap();
     fs::write(&slot, b"main slot").unwrap();
     fs::write(&backup, b"other slot").unwrap();
-    assert!(notify_game_saved(&backup).is_err());
+    let other = notify_game_saved(&backup).unwrap();
+    assert_eq!(other, cosave_path_for_save(&backup));
+    let of_backup = fs::read(&other).unwrap();
     notify_game_loaded(&backup).unwrap();
-    assert!(shared.is_file());
-    assert!(!cosave_path_for_save(&backup).exists());
+    assert!(captured_slot.is_file());
+    assert!(!cosave_path_for_save(&slot).exists());
 
     // Simulate a crash before a cancelled save changes the game file.
     let cancelled = saves.join("cancelled.sav");
@@ -1615,11 +1620,12 @@ fn crash_recovery(f: Fixture) {
         CoSaveStore::load_from_file(&fresh).unwrap().save_hash(),
         Some(fablex_sdk::hash_file_sha256(&cancelled).unwrap())
     );
-    assert!(shared.is_file());
-    assert!(!cosave_path_for_save(&backup).exists());
-    notify_game_loaded(&backup).unwrap();
-    assert!(shared.is_file());
-    assert!(!cosave_path_for_save(&backup).exists());
+    // The start-up scan bound the capture to its own save.
+    assert!(!captured_slot.exists());
+    let bound = CoSaveStore::load_from_file(&cosave_path_for_save(&slot)).unwrap();
+    let hash = fablex_sdk::hash_file_sha256(&slot).unwrap();
+    assert_eq!(bound.save_hash(), Some(hash));
+    assert_eq!(fs::read(&other).unwrap(), of_backup);
 }
 
 fn restart_with_scan(mods: &std::path::Path, core: &str, saves: &std::path::Path) {

@@ -304,11 +304,49 @@ const SAVE_WATCH_RING_CAP: usize = 16;
 /// Fixed UTF-16 buffer length per ring slot (zero heap allocation on the hook path).
 const SAVE_WATCH_MAX_UTF16: usize = 512;
 
-/// Pre-encoded UTF-16 prefix matcher for `[lifecycle] save_dir`.
+/// Pre-encoded UTF-16 matcher for the game's save folder.
 #[derive(Debug, Clone)]
 pub struct SaveDirMatcher {
     /// Lowercase Windows-backslash-normalized prefix ending with `'\\'` (without `\\?\`).
     prefix_utf16: Vec<u16>,
+    /// Lowercase file name pattern. `None` matches every name.
+    files_utf16: Option<Vec<u16>>,
+}
+
+/// Whether the file name `name` matches `pattern`, where `*` stands for any run of characters
+/// and `?` for one. Ignores ASCII letter case.
+#[must_use]
+pub fn save_name_matches(name: &str, pattern: &str) -> bool {
+    let wide = |text: &str| text.encode_utf16().map(norm_u16).collect::<Vec<u16>>();
+    matches_pattern_wide(&wide(name), &wide(pattern))
+}
+
+/// [`save_name_matches`] without allocations. `pattern` is lowercase.
+fn matches_pattern_wide(name: &[u16], pattern: &[u16]) -> bool {
+    const ANY: u16 = b'*' as u16;
+    const ONE: u16 = b'?' as u16;
+    let (mut n, mut p) = (0, 0);
+    // Where to go on after a mismatch: the last `*` takes one more character.
+    let mut retry: Option<(usize, usize)> = None;
+    while n < name.len() {
+        if pattern.get(p) == Some(&ANY) {
+            p += 1;
+            retry = Some((n, p));
+        } else if pattern
+            .get(p)
+            .is_some_and(|&c| c == ONE || c == norm_u16(name[n]))
+        {
+            n += 1;
+            p += 1;
+        } else if let Some((from, after)) = retry {
+            n = from + 1;
+            p = after;
+            retry = Some((n, p));
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|&c| c == ANY)
 }
 
 const IGNORED_SUFFIXES: &[&[u8]] = &[
@@ -375,9 +413,10 @@ fn ends_with_ascii_ci_wide(wide: &[u16], suffix_lower: &[u8]) -> bool {
 }
 
 impl SaveDirMatcher {
-    /// Builds a matcher for `save_dir` (allocates once at configuration time, never on the hook path).
+    /// Builds a matcher for `save_dir` and the file name pattern `files` (allocates once at
+    /// configuration time, never on the hook path).
     #[must_use]
-    pub fn new(save_dir: &Path) -> Option<Self> {
+    pub fn new(save_dir: &Path, files: Option<&str>) -> Option<Self> {
         let raw: Vec<u16> = save_dir
             .as_os_str()
             .to_string_lossy()
@@ -392,13 +431,16 @@ impl SaveDirMatcher {
             return None;
         }
         prefix_utf16.push(b'\\' as u16);
-        Some(Self { prefix_utf16 })
+        Some(Self {
+            prefix_utf16,
+            files_utf16: files.map(|f| f.encode_utf16().map(norm_u16).collect()),
+        })
     }
 
     /// Classifies `wide_path` against this save folder with **zero heap allocations**.
     ///
-    /// Returns `None` if the path is outside `save_dir`, refers to the folder itself, or ends
-    /// with a FableExt co-save / temporary suffix (`.fablex`, `.fablex.pending`, `.fablex.bak.N`, `.tmp`, etc.).
+    /// Returns `None` if the path is outside `save_dir`, refers to the folder itself, does not
+    /// match the file name pattern, or ends with a FableExt co-save / temporary suffix (`.fablex`, `.fablex.pending`, `.fablex.bak.N`, `.tmp`, etc.).
     #[must_use]
     pub fn classify_wide(&self, wide_path: &[u16], is_write: bool) -> Option<SaveFileEventKind> {
         let path = strip_win32_device_prefix(wide_path);
@@ -419,6 +461,15 @@ impl SaveDirMatcher {
         }
         for &ignored in IGNORED_SUFFIXES {
             if ends_with_ascii_ci_wide(remainder, ignored) {
+                return None;
+            }
+        }
+        if let Some(pattern) = &self.files_utf16 {
+            let name = remainder
+                .rsplit(|&c| norm_u16(c) == b'\\' as u16)
+                .next()
+                .unwrap_or_default();
+            if !matches_pattern_wide(name, pattern) {
                 return None;
             }
         }
@@ -494,11 +545,54 @@ impl SaveWatchRing {
     }
 }
 
+/// The save files the game read since a load began.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SavesRead {
+    /// None so far, or no load is being watched.
+    None,
+    /// Exactly one, so it is the save that the game loads.
+    One(PathBuf),
+    /// More than one. The loaded save cannot be told from the others.
+    Several,
+}
+
+/// Remembers the first save read during a load, and whether another one was read too.
+struct LoadWatch {
+    len: usize,
+    several: bool,
+    buf: [u16; SAVE_WATCH_MAX_UTF16],
+}
+
+impl LoadWatch {
+    const fn new() -> Self {
+        Self {
+            len: 0,
+            several: false,
+            buf: [0; SAVE_WATCH_MAX_UTF16],
+        }
+    }
+
+    fn note(&mut self, wide: &[u16]) {
+        if self.len == 0 && wide.len() <= SAVE_WATCH_MAX_UTF16 {
+            self.len = wide.len();
+            self.buf[..wide.len()].copy_from_slice(wide);
+            return;
+        }
+        let first = self.buf[..self.len].iter().copied().map(norm_u16);
+        // A path too long to remember cannot be told from the others either.
+        if !first.eq(wide.iter().copied().map(norm_u16)) {
+            self.several = true;
+        }
+    }
+}
+
 /// Zero-allocation Level 0 save-folder observer driven from `CreateFileW` / `RedirectPolicy`.
 pub struct SaveDirObserver {
     enabled: AtomicBool,
     matcher: RwLock<Option<SaveDirMatcher>>,
     ring: Mutex<SaveWatchRing>,
+    watching_load: AtomicBool,
+    load: Mutex<LoadWatch>,
 }
 
 impl fmt::Debug for SaveDirObserver {
@@ -523,12 +617,48 @@ impl SaveDirObserver {
             enabled: AtomicBool::new(false),
             matcher: RwLock::new(None),
             ring: Mutex::new(SaveWatchRing::new()),
+            watching_load: AtomicBool::new(false),
+            load: Mutex::new(LoadWatch::new()),
         }
     }
 
-    /// Configures `[lifecycle] save_dir` (called off the hook path at boot or test setup).
+    /// Starts to note which saves the game reads. Call it when the game's load function is
+    /// entered. An earlier watch is forgotten.
+    pub fn watch_load(&self) {
+        *self.load.lock().unwrap_or_else(|e| e.into_inner()) = LoadWatch::new();
+        self.watching_load.store(true, Ordering::Release);
+    }
+
+    /// Ends [`Self::watch_load`] and forgets what it saw.
+    pub fn stop_watching_load(&self) {
+        self.watching_load.store(false, Ordering::Release);
+        *self.load.lock().unwrap_or_else(|e| e.into_inner()) = LoadWatch::new();
+    }
+
+    /// The saves the game read since [`Self::watch_load`], on any thread.
+    #[must_use]
+    pub fn saves_read(&self) -> SavesRead {
+        let load = self.load.lock().unwrap_or_else(|e| e.into_inner());
+        if load.several {
+            SavesRead::Several
+        } else if load.len == 0 {
+            SavesRead::None
+        } else {
+            SavesRead::One(PathBuf::from(String::from_utf16_lossy(
+                &load.buf[..load.len],
+            )))
+        }
+    }
+
+    /// Configures the save folder without a file name pattern (see [`Self::set_save_folder`]).
     pub fn set_save_dir(&self, dir: Option<&Path>) {
-        let next = dir.and_then(SaveDirMatcher::new);
+        self.set_save_folder(dir, None);
+    }
+
+    /// Configures the game's save folder and which file names in it are saves (called off the
+    /// hook path at boot or test setup).
+    pub fn set_save_folder(&self, dir: Option<&Path>, files: Option<&str>) {
+        let next = dir.and_then(|dir| SaveDirMatcher::new(dir, files));
         let is_some = next.is_some();
         *self.matcher.write().unwrap_or_else(|e| e.into_inner()) = next;
         self.enabled.store(is_some, Ordering::Release);
@@ -546,7 +676,10 @@ impl SaveDirObserver {
     }
 
     /// Classifies and records a raw UTF-16 open path with **zero heap allocations** and without
-    /// ever blocking the caller (`try_read` / `try_lock`).
+    /// blocking the caller (`try_read` / `try_lock`). Only a save read during a load waits for
+    /// another such read, because a missed one would point to the wrong save.
+    ///
+    /// Leave out opens that neither read nor write data, such as a check that a file exists.
     pub fn observe_wide(&self, wide_path: &[u16], is_write: bool) -> Option<SaveFileEventKind> {
         if !self.enabled.load(Ordering::Acquire) {
             return None;
@@ -555,6 +688,12 @@ impl SaveDirObserver {
         let matcher = guard.as_ref()?;
         let kind = matcher.classify_wide(wide_path, is_write)?;
         let clean = strip_win32_device_prefix(wide_path);
+        if kind == SaveFileEventKind::Read && self.watching_load.load(Ordering::Acquire) {
+            self.load
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .note(clean);
+        }
         if let Ok(mut ring) = self.ring.try_lock() {
             ring.push(kind, clean);
         }
@@ -725,5 +864,61 @@ mod tests {
         assert!(drained[0].1.to_string_lossy().ends_with("slot1.sav"));
         assert_eq!(drained[1].0, SaveFileEventKind::Read);
         assert!(drained[1].1.to_string_lossy().ends_with("slot2.sav"));
+    }
+
+    #[test]
+    fn save_name_patterns() {
+        for (name, pattern, expected) in [
+            ("Hero.SAV", "*.sav", true),
+            ("hero.sav.old", "*.sav", false),
+            ("save_12.bin", "save_??.bin", true),
+            ("save_1.bin", "save_??.bin", false),
+            ("aXbXc", "a*b*c", true),
+            ("aab", "*ab", true),
+            ("containers.index", "????????", false),
+            ("anything", "*", true),
+            ("", "*", true),
+            ("", "?", false),
+        ] {
+            assert_eq!(
+                save_name_matches(name, pattern),
+                expected,
+                "{name} {pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_load_is_matched_to_the_one_save_it_reads() {
+        let obs = SaveDirObserver::new();
+        obs.set_save_folder(Some(Path::new(r"C:\Saves")), Some("*.sav"));
+        let read = |path: &str| {
+            obs.observe_wide(&path.encode_utf16().collect::<Vec<_>>(), false);
+        };
+        // A menu that shows every save, before the load.
+        read(r"C:\Saves\old.sav");
+        assert_eq!(obs.saves_read(), SavesRead::None);
+
+        obs.watch_load();
+        assert_eq!(obs.saves_read(), SavesRead::None);
+        read(r"C:\Saves\profile\index.dat");
+        read(r"C:\Saves\profile\3f9a.sav");
+        read(r"\\?\c:/saves/PROFILE/3f9a.sav");
+        let one = SavesRead::One(PathBuf::from(r"C:\Saves\profile\3f9a.sav"));
+        assert_eq!(obs.saves_read(), one);
+
+        read(r"C:\Saves\old.sav");
+        assert_eq!(obs.saves_read(), SavesRead::Several);
+
+        // Each load starts over.
+        obs.watch_load();
+        read(r"C:\Saves\old.sav");
+        assert!(matches!(obs.saves_read(), SavesRead::One(_)));
+        read(&format!(r"C:\Saves\{}.sav", "a".repeat(600)));
+        assert_eq!(obs.saves_read(), SavesRead::Several);
+
+        obs.stop_watching_load();
+        read(r"C:\Saves\old.sav");
+        assert_eq!(obs.saves_read(), SavesRead::None);
     }
 }

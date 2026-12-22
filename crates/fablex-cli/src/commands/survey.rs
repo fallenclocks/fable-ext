@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use forzatech_formats::{
+use fablex_formats::{
     extract_zip_entry_from_file, parse_minizip, parse_modelbin, DEFAULT_MAX_ZIP_ENTRY_BYTES,
 };
 
@@ -102,7 +102,7 @@ pub struct ModelbinSample {
     pub encrypted: usize,
     /// Sampled and read.
     pub sampled: usize,
-    /// Parsed by `forzatech-formats`.
+    /// Parsed by `fablex-formats`.
     pub parsed: usize,
     /// `major.minor` -> parsed count.
     pub versions: BTreeMap<String, usize>,

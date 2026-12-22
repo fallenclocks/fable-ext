@@ -214,13 +214,15 @@ fn is_proxy_or_framework_path(rel: &str) -> bool {
         || lower.starts_with("_bin/")
         || lower.starts_with("_config/")
         || lower.starts_with("_runtime/")
+        || lower.starts_with("_saves/")
     {
         return true;
     }
     if let Some(rest) = lower.strip_prefix("fableextmods/") {
         return rest.starts_with("_bin/")
             || rest.starts_with("_config/")
-            || rest.starts_with("_runtime/");
+            || rest.starts_with("_runtime/")
+            || rest.starts_with("_saves/");
     }
     false
 }
@@ -569,7 +571,7 @@ impl InstallPlan {
         for entry in &raw_entries {
             if is_proxy_or_framework_path(&entry.rel) {
                 return Err(format!(
-                    "refusing to install '{}': mod packages may not ship proxy DLLs or framework directories (_bin, _config, _runtime)",
+                    "refusing to install '{}': mod packages may not ship proxy DLLs or framework directories (_bin, _config, _runtime, _saves)",
                     entry.rel
                 ));
             }

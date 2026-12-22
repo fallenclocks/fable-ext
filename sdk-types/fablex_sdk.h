@@ -735,7 +735,7 @@ typedef struct FablexHostApi {
                                   void *user_data,
                                   FablexCallbackHandle *out_handle);
   /**
-   * Reads a mod-namespaced value from the active `<save_slot>.fablex` co-save.
+   * Reads a mod-namespaced value from the active co-save.
    *
    * Uses two-call buffer sizing: if `buf_cap` is insufficient, writes the required
    * byte length to `*out_len` and returns `FablexStatus::ErrBufferTooSmall`.
@@ -747,14 +747,14 @@ typedef struct FablexHostApi {
                              size_t buf_cap,
                              size_t *out_len);
   /**
-   * Writes a mod-namespaced value into the active `<save_slot>.fablex` co-save.
+   * Writes a mod-namespaced value into the active co-save.
    */
   FablexStatus (*cosave_set)(void *host_ctx,
                              struct FablexStr mod_id,
                              struct FablexStr key,
                              struct FablexBytes value);
   /**
-   * Deletes a mod-namespaced key from the active `<save_slot>.fablex` co-save.
+   * Deletes a mod-namespaced key from the active co-save.
    */
   FablexStatus (*cosave_delete)(void *host_ctx, struct FablexStr mod_id, struct FablexStr key);
   /**

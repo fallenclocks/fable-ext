@@ -31,10 +31,9 @@ use fablex_scene::data_doc::DataDocument;
 use fablex_scene::{ErrorCode, LoadOrderFile, ResolvedMod, SceneCheckOptions, TransactionLog};
 use fablex_script::{ScriptHost, ScriptHostOptions};
 use fablex_sdk::{
-    cosave_path_for_save, file_modified_unix_ms, hash_file_sha256, pairing,
-    pending_cosave_path_for_save, unix_now_ms, CoSaveError, CoSaveHeader, CoSaveStore, Finalize,
-    Pairing, PairingInputs, PairingState, SaveHash, SaveSweepPolicy, DEFAULT_CLOCK_SLACK_MS,
-    DEFAULT_MAX_SAVE_DELAY_MS,
+    file_modified_unix_ms, hash_file_sha256, pairing, unix_now_ms, CoSaveError, CoSaveFolder,
+    CoSaveHeader, CoSaveStore, Finalize, Pairing, PairingInputs, PairingState, SaveHash,
+    SaveSweepPolicy, DEFAULT_CLOCK_SLACK_MS, DEFAULT_MAX_SAVE_DELAY_MS,
 };
 use forzatech_bridge::{
     detect_safe_mode_from_env_and_args, frame, gating_build_string, probe_current_process,
@@ -193,6 +192,9 @@ struct PendingSaveRecord {
     stripped_mod_items: Vec<fablex_bridge_api::PersistedModItem>,
 }
 
+/// Co-saves of one playthrough that stay when their game saves are gone.
+const COSAVES_KEPT_WITHOUT_SAVE: usize = 20;
+
 /// Complete active runtime instance managed by `fablex_core.dll`.
 pub struct StageRuntime {
     /// Active mods root directory.
@@ -232,6 +234,8 @@ pub struct StageRuntime {
     current_save: Option<PathBuf>,
     /// An unidentified load detached the shared store. Boot without a prior load is still writable.
     awaiting_save_path: bool,
+    /// The last load gave no path, so the files the game reads tell which save it is.
+    save_found_by_reading: bool,
     /// Per-world item IDs the bridge could not restore. Absence in live state is
     /// not evidence that the player consumed one of these items.
     unrestored_items: BTreeSet<String>,
@@ -251,8 +255,8 @@ pub struct StageRuntime {
     /// a fresh write observation are indistinguishable from a duplicate. None
     /// only covers an unavailable file, never a later readable save.
     finished_saves: BTreeMap<PathBuf, Option<SaveHash>>,
-    /// A failed before-save can precede the write by an arbitrary interval. Key
-    /// by game path, since distinct extensions can share a sidecar.
+    /// A failed before-save can precede the write by an arbitrary interval. Keyed
+    /// by game path.
     rejected_captures: BTreeMap<PathBuf, RejectedCapture>,
     /// Mods disabled for the currently loaded save due to `FX-E409` (saved co-save schema newer
     /// than installed mod). Their data stays parked and untouched until the mod is updated or
@@ -385,6 +389,24 @@ impl StageRuntime {
             return Some(bridge.as_ref());
         }
         self.bridge.query_persistence()
+    }
+
+    /// Where this installation keeps its co-saves.
+    fn cosave_folder(&self) -> CoSaveFolder {
+        CoSaveFolder::new(&self.mods_dir)
+    }
+
+    /// The game's save folder and the pattern its save files match: `[lifecycle] save_dir`
+    /// when the player set one, else the ID table's `save_folder`.
+    fn save_folder(&self) -> Option<(PathBuf, Option<String>)> {
+        let from_table = crate::addressing::active()
+            .and_then(|host| host.table().and_then(|table| table.save_folder.clone()));
+        let configured = self.boot_cfg.lifecycle_save_dir.as_deref();
+        let dir = configured.or_else(|| from_table.as_ref().map(|f| f.path.as_str()))?;
+        Some((
+            PathBuf::from(crate::lifecycle::expand_env(dir)),
+            from_table.as_ref().and_then(|f| f.files.clone()),
+        ))
     }
 
     /// A gate re-check refused after Stage 0: no mods load this session.
@@ -958,6 +980,7 @@ pub(crate) fn stage0_armed(
             "message": "Stage 0 boot",
             "fablex_version": env!("CARGO_PKG_VERSION"),
             "fablex_commit": crate::boot_state::build_commit_hash(),
+            "channel": crate::boot_state::release_channel(),
             "mods_dir": mods_dir.to_string_lossy(),
             "exe": exe_name,
             "boot_thread": std::thread::current().name().unwrap_or("unnamed"),
@@ -1219,6 +1242,17 @@ pub(crate) fn stage0_armed(
             if installed_save_owners.ids.contains(id) && disabled_mods.insert(id.clone()) {
                 disabled_reasons
                     .insert(id.clone(), "Disabled by player in Mod Settings".to_owned());
+                emit_log(
+                    &mods_dir,
+                    cw,
+                    &serde_json::json!({
+                        "level": "info",
+                        "component": "fablex-stage",
+                        "mod_id": id,
+                        "message": format!("Mod '{id}' is switched off by the player, so it was not loaded"),
+                    })
+                    .to_string(),
+                );
             }
         }
         for diag in &outcome.report.diagnostics {
@@ -1520,6 +1554,7 @@ pub(crate) fn stage0_armed(
         lifecycle,
         current_save: None,
         awaiting_save_path: false,
+        save_found_by_reading: false,
         unrestored_items: BTreeSet::new(),
         inventory_untrusted: false,
         defer_inventory_capture: false,
@@ -1789,7 +1824,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     };
 
     // Shared script host state (event bus, co-saves) used by both tiers.
-    // The co-save store stays in memory and is written next to the game save when the game
+    // The co-save store stays in memory and is written to disk when the game
     // saves (`notify_game_saved`), and replaced when it loads one (`notify_game_loaded`).
     let cfg_override_dir = mods_dir.join("_config");
     let mut empty_store = CoSaveStore::new();
@@ -2204,20 +2239,20 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
             warn!("Failed writing recon_report.json during boot: {err}");
         }
     }
-    // Reconcile any `.fablex.pending` co-saves left behind in `lifecycle.save_dir` from an
-    // interrupted previous session, and activate the Level 0 zero-alloc save-folder observer.
-    if let Some(save_dir) = rt
-        .boot_cfg
-        .lifecycle_save_dir
-        .clone()
-        .filter(|_| !rt.in_recovery())
-    {
-        let expanded = PathBuf::from(crate::lifecycle::expand_env(&save_dir));
-        fablex_bridge_api::level0_save_observer().set_save_dir(Some(&expanded));
-        discover_pending_cosaves_in_dir(rt, &expanded);
+    // Finish the `.fablex.pending` co-saves of an interrupted session, and start to watch which
+    // files the game opens in its save folder.
+    let save_folder = rt.save_folder().filter(|_| !rt.in_recovery());
+    let observer = fablex_bridge_api::level0_save_observer();
+    observer.set_save_folder(
+        save_folder.as_ref().map(|(dir, _)| dir.as_path()),
+        save_folder.as_ref().and_then(|(_, files)| files.as_deref()),
+    );
+    if !rt.in_recovery() {
+        rt.cosave_folder().prune(COSAVES_KEPT_WITHOUT_SAVE);
+    }
+    if save_folder.is_some() {
+        discover_pending_cosaves(rt);
         reconcile_pending_cosaves_locked(rt, true);
-    } else {
-        fablex_bridge_api::level0_save_observer().set_save_dir(None);
     }
     set_stage(BootStage::Running);
     // Write `FableExtMods/_runtime/logs/last_boot.json` (`#276`) so `fablex doctor` and crash
@@ -2658,7 +2693,13 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
 
     // Lua: `tick` hooks, `on_tick`, timers and tasks, inside the shared frame budget.
     rt.notices.set_frame(rt.frames_ticked);
-    let frame = live.script_host.run_frame(dt_seconds);
+    // The self-test pauses all mods for a moment to measure FableExt without them.
+    let mods_paused = crate::frame_cost::mods_paused();
+    let frame = if mods_paused {
+        fablex_script::FrameReport::default()
+    } else {
+        live.script_host.run_frame(dt_seconds)
+    };
     for ev in &frame.events {
         emit_log(
             &rt.mods_dir,
@@ -2709,8 +2750,10 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
     }
     let mut hook_ctx = HookContext::tick(dt_seconds);
     rt.bridge.dispatch_hook(HookPoint::Tick, &mut hook_ctx);
-    live.native_plugins
-        .tick_all_at_frame(rt.frames_ticked, dt_seconds);
+    if !mods_paused {
+        live.native_plugins
+            .tick_all_at_frame(rt.frames_ticked, dt_seconds);
+    }
     let slow_mod = live.script_host.frame_settings().slow_mod;
     for (mod_id, avg_ms) in live.native_plugins.finish_timing_frame(slow_mod) {
         let msg =
@@ -2790,7 +2833,9 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
         rt.log_startup_total();
     }
     if crate::selftest::is_active() {
+        let own_time = tick_started.elapsed();
         selftest_tick_locked(rt, dt_seconds);
+        crate::frame_cost::selftest_step(own_time, rt.frames_ticked);
     }
     if crate::bench::is_active() {
         bench_tick_locked(rt, tick_started.elapsed(), frame.lua_time);
@@ -3036,6 +3081,7 @@ fn selftest_tick_locked(rt: &StageRuntime, dt_seconds: f32) {
         },
     );
     crate::explorer_window::selftest_step(rt.frames_ticked);
+    crate::integrity_canary::selftest_step(rt.frames_ticked);
     crate::hook_threads_selftest::selftest_step(
         crate::addressing::active().map(|a| a as Arc<dyn fablex_addrlib::Addressing>),
         &live.script_host,

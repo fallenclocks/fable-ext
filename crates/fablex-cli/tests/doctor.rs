@@ -905,15 +905,7 @@ fn cosave_older_than_its_save_is_reported() {
     let tmp = tempfile::tempdir().unwrap();
     let game = healthy_install(tmp.path());
     let saves = tmp.path().join("Saves");
-    write(
-        &game.join("FableExtMods/_config/fablex.toml"),
-        format!(
-            "[lifecycle]\nsave_dir = '{}'\n",
-            saves.display().to_string().replace('\\', "/")
-        )
-        .as_bytes(),
-    );
-    // No save folder yet: no check.
+    // No co-saves yet: no check.
     let r = doctor(&game);
     assert!(r.checks.iter().all(|c| c.id != "cosave_sync"));
 
@@ -924,16 +916,22 @@ fn cosave_older_than_its_save_is_reported() {
 
     let mut cs1 = fablex_sdk::CoSaveStore::new();
     cs1.set_save_hash(Some(fablex_sdk::hash_file_sha256(&slot1).unwrap()));
-    cs1.save_for_save(&slot1).unwrap();
+    let folder = fablex_sdk::CoSaveFolder::new(&game.join("FableExtMods"));
+    folder.prepare(&slot1).unwrap();
+    cs1.save_to_file(&folder.cosave_path(&slot1)).unwrap();
 
     let mut cs2 = fablex_sdk::CoSaveStore::new();
     cs2.set_save_hash(Some(fablex_sdk::hash_file_sha256(&slot2).unwrap()));
-    cs2.save_for_save(&slot2).unwrap();
+    cs2.save_to_file(&folder.cosave_path(&slot2)).unwrap();
 
     let r = doctor(&game);
     let ok_check = check(&r, "cosave_sync");
     assert_eq!(ok_check.status, Status::Ok);
     assert!(ok_check.title.contains("2 checked"), "{}", ok_check.title);
+
+    // A save that the player copied over another one still has its co-save.
+    fs::copy(&slot1, &slot2).unwrap();
+    assert_eq!(check(&doctor(&game), "cosave_sync").status, Status::Ok);
 
     // slot2's save came from another PC with different bytes, breaking its SHA-256 binding.
     write(&slot2, b"save-two-bytes-from-other-pc");
@@ -942,7 +940,7 @@ fn cosave_older_than_its_save_is_reported() {
     assert_eq!(c.status, Status::Warn);
     let t = text(c);
     assert!(t.contains("slot2.sav") && !t.contains("slot1.sav"), "{t}");
-    assert!(t.contains("slot2.fablex"), "{t}");
+    assert!(t.contains("slot2.sav.fablex"), "{t}");
     assert!(t.contains("Steam Cloud"), "{t}");
 }
 

@@ -166,7 +166,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@param key string\n\
          ---@return FablexJsonValue\n\
          function FablexCoSave.get(key) end\n\n\
-         ---Stores a JSON-like value in the co-save. It is written next to the game save when\n\
+         ---Stores a JSON-like value in the co-save. It is written to disk when\n\
          ---the game saves, and only this mod can read it.\n\
          ---Raises an error if this mod is disabled for the current save.\n\
          ---@param key string\n\

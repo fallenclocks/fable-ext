@@ -31,7 +31,7 @@ Mods declare required domains under `"required_domains"` in `manifest.json`; mis
 
 ## 4. `npc_social` (`FABLEX_DOMAIN_NPC_SOCIAL = 4`, `FablexNpcSocialV0`)
 
-- Persistent villager memory flags backed by `<save_slot>.fablex` co-save state where needed.
+- Persistent villager memory flags backed by co-save state where needed.
 - Daily routine and employment state inspection/hooks.
 - Per-settlement reputation traits, faction standings, and romance/family/companion hooks.
 

@@ -5,7 +5,7 @@
 //! `mock`.
 //!
 //! This crate forbids `unsafe` code completely and has zero OS, DX12, or
-//! `forzatech-formats` dependencies.
+//! `fablex-formats` dependencies.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -105,9 +105,9 @@ pub use recording::{
     RecordSink, RecordedTimeSkip, RecordingBridge, ReplayBridge, ReplayStep, FLIGHT_RECORD_SCHEMA,
 };
 pub use save_boundary::{
-    level0_save_observer, save_boundary, AfterSaveCallback, AfterSaveContext, BeforeSaveCallback,
-    SaveBoundary, SaveBoundaryContext, SaveBoundaryGuard, SaveBoundaryHandle, SaveDirMatcher,
-    SaveDirObserver, SaveFileEventKind, SaveKind,
+    level0_save_observer, save_boundary, save_name_matches, AfterSaveCallback, AfterSaveContext,
+    BeforeSaveCallback, SaveBoundary, SaveBoundaryContext, SaveBoundaryGuard, SaveBoundaryHandle,
+    SaveDirMatcher, SaveDirObserver, SaveFileEventKind, SaveKind, SavesRead,
 };
 pub use seams::{
     active_pure_seam, builtin_seam, ensure_not_in_pure_phase, enter_pure_phase, is_in_pure_phase,

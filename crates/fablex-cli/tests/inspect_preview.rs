@@ -12,12 +12,12 @@ use std::io::{Cursor, Write};
 use std::path::PathBuf;
 use std::process::Command;
 
-use forzatech_formats::archive::{build_synthetic_zip, SyntheticZipEntry};
-use forzatech_formats::material::{encode_direct_shader, encode_materialbin_grub, SHDR_MAGIC};
-use forzatech_formats::modelbin::GrubBundleBuilder;
-use forzatech_formats::str_table::{StrEncoding, StrEntry, StrFormatKind, StrTable};
-use forzatech_formats::swatchbin::{encode_swatchbin_grub_pc, DxgiFormat, SwatchBinSpec};
-use forzatech_formats::{BxmlDocument, BxmlNode, Endianness};
+use fablex_formats::archive::{build_synthetic_zip, SyntheticZipEntry};
+use fablex_formats::material::{encode_direct_shader, encode_materialbin_grub, SHDR_MAGIC};
+use fablex_formats::modelbin::GrubBundleBuilder;
+use fablex_formats::str_table::{StrEncoding, StrEntry, StrFormatKind, StrTable};
+use fablex_formats::swatchbin::{encode_swatchbin_grub_pc, DxgiFormat, SwatchBinSpec};
+use fablex_formats::{BxmlDocument, BxmlNode, Endianness};
 use tempfile::TempDir;
 
 fn make_minimal_sqlite3_slt_bytes() -> Vec<u8> {

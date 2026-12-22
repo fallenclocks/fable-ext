@@ -275,6 +275,26 @@ pub const CATALOGUE: &[CaseDef] = &[
         Gate::Live,
         Source::Runtime,
     ),
+    // Integrity check: does the game read its own code?
+    case(
+        crate::integrity_canary::CASE_INLINE,
+        "A harmless code hook stays in place; reports whether the game reads the changed code",
+        Gate::Live,
+        Source::Runtime,
+    ),
+    case(
+        crate::integrity_canary::CASE_VTABLE,
+        "A harmless vtable hook stays in place; reports whether the game reads that code",
+        Gate::Live,
+        Source::Runtime,
+    ),
+    // Cost of FableExt, measured after every other live case.
+    case(
+        crate::frame_cost::CASE,
+        "FableExt's time per frame, with the test mods and with mods paused",
+        Gate::Live,
+        Source::Runtime,
+    ),
     // Object explorer.
     case(
         "explorer.index",
@@ -1026,6 +1046,20 @@ impl Runner {
         self.wants(id)
     }
 
+    /// `true` once `id` is the only live case without a result and no world case is running.
+    #[must_use]
+    pub fn ready_for_last(&self, id: &str) -> bool {
+        self.live_since_frame.is_some()
+            && self.pending(Gate::Live).iter().map(String::as_str).eq([id])
+            && (self.world_since_frame.is_none() || self.pending(Gate::World).is_empty())
+    }
+
+    /// Frames after the first one by which the last live case must have a result.
+    fn last_case_deadline(&self) -> u64 {
+        let b = &self.plan.budgets;
+        b.live_frames + b.world_ready_frames + b.world_case_frames + 1000
+    }
+
     /// Marks a runtime case as running (so a crash names it).
     pub fn mark_started(&mut self, id: &str, frame: u64) {
         if self.wants(id) {
@@ -1164,6 +1198,10 @@ impl Runner {
 
         if since_live >= budgets.live_frames {
             for id in self.pending(Gate::Live) {
+                // Starts only after the others, so it gets its own time.
+                if id == crate::frame_cost::CASE && since_live < self.last_case_deadline() {
+                    continue;
+                }
                 let reason = match case_def(&id).map(|d| d.source) {
                     Some(Source::Lua) if facts.lua_mod_active.is_none() => {
                         "Lua test mod not loaded"
@@ -1478,6 +1516,14 @@ pub fn waits_for(id: &str) -> bool {
     global().as_ref().is_some_and(|g| g.runner.waits_for(id))
 }
 
+/// `true` when every live case except `id` has its result.
+#[must_use]
+pub fn ready_for_last(id: &str) -> bool {
+    global()
+        .as_ref()
+        .is_some_and(|g| g.runner.ready_for_last(id))
+}
+
 /// Marks a runtime-measured case as started.
 pub fn mark_started(id: &str, frame: u64) {
     if let Some(g) = global().as_mut() {
@@ -1495,6 +1541,7 @@ pub fn runtime_result(id: &str, status: Status, detail: &str, frame: u64) {
 /// Stops the runner (runtime shutdown).
 pub fn stop() {
     crate::bench::stop();
+    crate::frame_cost::reset();
     *global() = None;
 }
 

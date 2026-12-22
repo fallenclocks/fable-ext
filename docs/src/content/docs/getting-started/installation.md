@@ -27,7 +27,7 @@ FableExt binaries are not code-signed. Every release publishes a `SHA256SUMS.txt
 
 ## Game Directory Layout
 
-Once installed, your Steam game folder looks like this (co-save `.fablex` files are written separately next to your game saves):
+Once installed, your Steam game folder looks like this:
 
 ```text
 <SteamGameRoot>/
@@ -47,6 +47,7 @@ Once installed, your Steam game folder looks like this (co-save `.fablex` files 
 │   │   ├── fablex.toml                   # Runtime settings, created on first launch if missing
 │   │   ├── fablex.example.toml           # Fresh defaults for reference (updates replace this one)
 │   │   └── <mod_id>.toml                 # Mutable user overrides (routes cleanly into MO2 Overwrite/)
+│   ├── _saves/                           # Mod data of each game save. Keep it with your saves
 │   ├── _runtime/
 │   │   ├── cache/                        # Patched documents built at boot (unused ones age out)
 │   │   ├── logs/                         # fablex.jsonl (+ fablex.prev.jsonl), proxy_boot.txt, last_boot.json, recon files

@@ -49,7 +49,7 @@ fablex.addr.unhook(handle)
 
 Script hooks require the function ID to declare a `prototype` in `fablex-ids.json` (up to 8 arguments from `ptr`, `int`, `f32`, `f64`, `bool`, and a return type from that set or `void`). An ID without a `prototype` — or with more than 8 arguments — is refused by `fablex.addr.hook` so registers are never silently corrupted; use a Tier 3 native plugin for wider or custom calling conventions.
 
-On Windows x64, script hooks run through a dynamic W^X stub pool (no fixed 32-hook limit) and a register- and stack-preserving trampoline that carries integer registers, `xmm0`–`xmm3` floating-point registers, stack arguments 5–8, and integer/float return values according to `prototype`. Multiple Lua mods may hook the same function: callbacks chain in load order (with one overlap warning naming the mods), callback time is always counted toward each mod's frame cost, and calls arriving off FableExt's frame thread pass straight through to the original without touching the Lua VM so worker threads cannot race or deadlock against frame ticks. If a hook callback errors, the mod's fault supervisor suspends or quarantines it (`FX-E401`), its hooks are removed, and the game's original function runs.
+On Windows x64, script hooks run through a dynamic W^X stub pool (no fixed 32-hook limit) and a register- and stack-preserving trampoline that carries integer registers, `xmm0`–`xmm3` floating-point registers, stack arguments 5–8, and integer/float return values according to `prototype`. Multiple Lua mods may hook the same function: callbacks chain in load order (with one overlap warning naming the mods), callback time is always counted toward each mod's frame cost, and the callback runs on whichever game thread called the function. One thread runs Lua at a time, so a call that would have to wait too long goes on without the callback (`FX-W414`). If a hook callback errors, the mod's fault supervisor suspends or quarantines it (`FX-E401`), its hooks are removed, and the game's original function runs.
 
 #### Call a game function
 
@@ -126,6 +126,19 @@ unsafe { health.write(player_ptr, hp.max(50.0))? };
 ### Conflicts and chaining
 
 Native plugins own a target exclusively: a second native hook on the same function (or a script hook colliding with a native hook or core pipeline seam) fails with `ErrConflict` naming the owning mod. Multiple Lua mods **may** hook the same function through `fablex.addr.hook`: their callbacks chain in load order, each receives the arguments passed on by the previous mod, and FableExt logs one overlap warning naming the mods. Unhooking one mod leaves the remaining mods active.
+
+### Hook as little code as you can
+
+A hook on a game function changes the first bytes of that function. A game that checks its own code can notice this, and a function that changed in a game update can break the hook. So use the first of these that does the job:
+
+1. An event or function FableExt already has (`on_world_ready`, `fablex.events`, the gameplay functions).
+2. A data change: a file replacement, a `.bxml` patch, or a [field ID](#fields-field_offset-ids).
+3. A swapped vtable entry, in a native plugin that finds the table with a `vtable` ID. It changes data and no code. You have to put the old value back yourself.
+4. A hook on the function (`fablex.addr.hook`, `hook_install`). Every hook these install is of this kind.
+
+The log has one line for each hook on a game function, with the mod, `kind` (`inline`) and the place in the EXE. FableExt's own hooks change import tables, Windows files and DirectX files, never a game function, apart from `game.update` and the [lifecycle functions](#lifecycle-ids).
+
+If the game closes itself because its code changed, a player can set `block_game_hooks = true` under `[safety]` in [`fablex.toml`](/reference/runtime-config/). FableExt then refuses every hook on a game function with a message that names the setting, and mods that don't need one keep working. A refused hook raises an error in Lua, so call `fablex.addr.hook` through `pcall` if your mod can do the rest of its work without it. The self-test cases `integrity.inline_hook` and `integrity.vtable_hook` show whether a game [reads its own code](/architecture/in-game-self-test/).
 
 ## The ID table (`fablex-ids.json`)
 
@@ -317,11 +330,26 @@ Save and load need the save file's path. `path_arg` on the ID says which argumen
 }
 ```
 
-`index` counts integer arguments from 0 (`rcx`, `rdx`, `r8`, `r9`, then stack arguments up to 7); `encoding` is `utf8` or `utf16`. A save hook without a path can use the newest file in `[lifecycle] save_dir` in `fablex.toml`. A load needs the actual path. If the load hook cannot supply it, FableExt pauses new co-save writes until a load identifies the file (`FX-W060`).
+`index` counts integer arguments from 0 (`rcx`, `rdx`, `r8`, `r9`, then stack arguments up to 7); `encoding` is `utf8` or `utf16`. If a function takes a slot number or an object instead of a path, leave `path_arg` out and give the table a [save folder](#save-folder).
 
 Optional `success_return` on `game.save_game` (`"non_zero"`, `"zero"`, or `"bool_true"`) tells FableExt how to tell whether the game's save succeeded from its return value. When absent, every return counts as success. When present and the save returns failure, FableExt closes the save boundary (`sledgehammer_io::save` on the Sledgehammer runtime) with `succeeded = false`, logs a warning, skips `on_save`, and leaves any previous co-save untouched.
 
 A fourth reserved ID, `game.update`, names the game function that updates the world once per frame. When the ID table has it, mods tick from there instead of from DXGI `Present`, so `on_tick` runs on the thread that changes the game's state. Without it, or while the game does not call it for a second, `Present` ticks mods. Players can turn it off with [`[boot] tick_source = "present"`](/reference/runtime-config/#keys).
+
+### Save folder
+
+`save_folder` is a top-level key of the table. It tells FableExt where the game keeps its saves, for save and load functions without a `path_arg`:
+
+```json nocheck
+"save_folder": { "path": "%LOCALAPPDATA%\\Fable\\Saves", "files": "*.sav" }
+```
+
+- `path` is the folder. `%VAR%` is expanded. Saves can be in subfolders, up to four levels down.
+- `files` is optional. It says which file names are saves, with `*` for any run of characters and `?` for one. Set it when the folder also holds other files, such as the index of a managed save folder.
+
+After a save, FableExt takes the newest matching file. For a load, it takes the one matching file that the game reads between the call of `game.load_game` and `game.world_loaded`. If the game reads two or more, FableExt cannot know which one it loaded, so it pauses new co-save writes until a load it can identify (`FX-W060`). Then narrow `files`, or choose a function that reads only the save it loads.
+
+A player can replace the path with [`[lifecycle] save_dir`](/reference/runtime-config/#keys). Older FableExt builds ignore the key.
 
 A lifecycle function must take only integer or pointer arguments (at most eight) and return nothing or an integer: the hook forwards exactly that. The IDs are found on release day with [`fablex addrlib find`](/reference/cli/#fablex-addrlib), as described in the [Release-Day Runbook](/architecture/release-day-runbook/).
 

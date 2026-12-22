@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use sledgehammer_io::files::{OpenApi, OpenRequest, RedirectPolicy, WidePath};
 
-use crate::game_folder::may_change_file;
+use crate::game_folder::{may_change_file, reads_file};
 use crate::recon::ReconLogger;
 use crate::vfs::{tl_in_hook_active, NotRedirected, VfsOverrideTable};
 
@@ -53,9 +53,9 @@ impl RedirectPolicy for VfsRedirectPolicy {
         let raw = request.path();
         let api = request.api();
         // Level 0 save-folder trigger (F-27): zero heap allocation on the hot path.
-        if api == OpenApi::CreateFileW {
-            let _ = fablex_bridge_api::level0_save_observer()
-                .observe_wide(raw, request.access().writes());
+        let writes = request.access().writes();
+        if api == OpenApi::CreateFileW && (writes || reads_file(request.access().desired_access)) {
+            let _ = fablex_bridge_api::level0_save_observer().observe_wide(raw, writes);
         }
         // Hot path: no heap allocation unless recon logging is switched on.
         let recon = self.recon.as_deref().filter(|r| r.is_enabled());

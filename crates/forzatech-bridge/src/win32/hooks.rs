@@ -38,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_OVERLAPPEDWINDOW,
 };
 
-use crate::game_folder::may_change_file;
+use crate::game_folder::{may_change_file, reads_file};
 use crate::recon::ReconLogger;
 use crate::vfs::{InHookGuard, VfsOverrideTable};
 use crate::win32::{dx12_overlay, input};
@@ -714,7 +714,9 @@ unsafe extern "system" fn create_file_w_detour(
                 dw_creation_disposition.0,
                 CREATE_ALWAYS_VAL | TRUNCATE_EXISTING_VAL
             );
-        let _ = fablex_bridge_api::level0_save_observer().observe_wide(raw, is_write);
+        if is_write || reads_file(dw_desired_access) {
+            let _ = fablex_bridge_api::level0_save_observer().observe_wide(raw, is_write);
+        }
 
         let recon = RECON_HOOK_CONTEXT.get().filter(|r| r.is_enabled());
         if let Some(recon) = recon {

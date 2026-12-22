@@ -131,6 +131,7 @@ fn host_with_function(
         ids: BTreeMap::from([(id.to_owned(), entry)]),
         builds: BTreeMap::new(),
         gameplay: Default::default(),
+        save_folder: None,
     };
     let found = Resolved {
         rva: Rva(0),

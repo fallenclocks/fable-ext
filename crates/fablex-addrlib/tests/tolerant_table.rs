@@ -293,3 +293,41 @@ fn prototype_and_success_return_round_trip_in_both_readers() {
     let round = IdTable::from_json(&strict.to_json().unwrap()).unwrap();
     assert_eq!(round, strict);
 }
+
+#[test]
+fn the_save_folder_is_read_and_a_wrong_one_is_reported() {
+    let with = |folder: Value| {
+        let mut table = sample();
+        table["save_folder"] = folder;
+        table.to_string()
+    };
+    let good = with(json!({ "path": r"%LOCALAPPDATA%\Game\Saves", "files": "*.sav" }));
+    let table = IdTable::from_json(&good).unwrap();
+    let folder = table.save_folder.as_ref().unwrap();
+    assert_eq!(folder.path, r"%LOCALAPPDATA%\Game\Saves");
+    assert_eq!(folder.files.as_deref(), Some("*.sav"));
+    let written = serde_json::to_string(&table).unwrap();
+    assert_eq!(IdTable::from_json(&written).unwrap(), table);
+    let (tolerant, report) = IdTable::from_json_tolerant(&good).unwrap();
+    assert_eq!(tolerant.save_folder, table.save_folder);
+    assert!(!report.ignored_keys.contains("save_folder"));
+
+    for wrong in [
+        json!({ "path": "" }),
+        json!({ "path": r"C:\Saves", "files": "" }),
+        json!({ "path": r"C:\Saves", "files": r"slot\*.sav" }),
+        json!({ "path": r"C:\Saves", "format": "wgs" }),
+        json!(r"C:\Saves"),
+    ] {
+        let text = with(wrong);
+        assert!(IdTable::from_json(&text).is_err(), "{text}");
+        // A player keeps the rest of the table.
+        let (table, report) = IdTable::from_json_tolerant(&text).unwrap();
+        assert_eq!(table.save_folder, None);
+        assert_eq!(
+            table.ids.len(),
+            IdTable::from_json(&sample().to_string()).unwrap().ids.len()
+        );
+        assert!(report.ignored_keys.contains("save_folder"), "{text}");
+    }
+}

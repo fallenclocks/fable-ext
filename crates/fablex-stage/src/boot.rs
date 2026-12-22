@@ -194,8 +194,8 @@ pub struct BootConfig {
     pub lua_slow_mod_us: u64,
     /// `lua.throttle_slow_mods`: throttle slow mods (`true`) or only warn (`false`).
     pub lua_throttle_slow_mods: bool,
-    /// `lifecycle.save_dir`: the game's save folder (`%VAR%` expanded), used to find
-    /// the file just written when the save hook has no `path_arg`. Never identifies a load.
+    /// `lifecycle.save_dir`: the game's save folder (`%VAR%` expanded), which
+    /// replaces the path of the ID table's `save_folder`.
     pub lifecycle_save_dir: Option<String>,
     /// `cosave.orphan_keep_saves`: saves an uninstalled mod's co-save data is kept for.
     pub cosave_orphan_keep_saves: u64,

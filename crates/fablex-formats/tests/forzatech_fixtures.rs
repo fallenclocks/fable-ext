@@ -12,25 +12,25 @@
 
 use std::io::{Cursor, Read, Write};
 
-use forzatech_formats::archive::{
+use fablex_formats::archive::{
     build_synthetic_zip, extract_zip_entry, extract_zip_entry_from_file, normalize_zip_entry_path,
     parse_zip_archive, SyntheticZipEntry, DEFAULT_MAX_ZIP_ENTRY_BYTES,
 };
-use forzatech_formats::bxml::{diff_bxml_documents, BxmlDiffEntry, BxmlDiffKind};
-use forzatech_formats::material::{encode_materialbin_grub, parse_materialbin};
-use forzatech_formats::modelbin::{parse_modelbin, GrubBundle, GrubBundleBuilder, ModelBinTag};
-use forzatech_formats::slt::{inspect_slt_bytes, inspect_slt_file, open_slt_schema, SltInspection};
-use forzatech_formats::str_table::{StrEncoding, StrEntry, StrFormatKind, StrTable};
-use forzatech_formats::swatchbin::{
+use fablex_formats::bxml::{diff_bxml_documents, BxmlDiffEntry, BxmlDiffKind};
+use fablex_formats::material::{encode_materialbin_grub, parse_materialbin};
+use fablex_formats::modelbin::{parse_modelbin, GrubBundle, GrubBundleBuilder, ModelBinTag};
+use fablex_formats::slt::{inspect_slt_bytes, inspect_slt_file, open_slt_schema, SltInspection};
+use fablex_formats::str_table::{StrEncoding, StrEntry, StrFormatKind, StrTable};
+use fablex_formats::swatchbin::{
     encode_direct_txcb, encode_swatchbin_grub_durango, encode_swatchbin_grub_pc, parse_swatchbin,
     DxgiFormat, SwatchBinSpec, SwatchContainerKind,
 };
-use forzatech_formats::{
+use fablex_formats::{
     detect_format, inspect_bytes, AssetFormat, AssetInspection, BxmlDocument, BxmlNode, Endianness,
     FormatError,
 };
 
-/// XMemCompress-framed LZX, as decoded by `forzatech_formats::lzx`.
+/// XMemCompress-framed LZX, as decoded by `fablex_formats::lzx`.
 fn xmem_lzx_compress(data: &[u8]) -> Vec<u8> {
     let mut enc = lzxc::Encoder::new(lzxc::WindowSize::KB128);
     let mut out = Vec::new();

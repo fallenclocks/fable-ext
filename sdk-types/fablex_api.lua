@@ -140,7 +140,7 @@ local FablexCoSave = {}
 ---@return FablexJsonValue
 function FablexCoSave.get(key) end
 
----Stores a JSON-like value in the co-save. It is written next to the game save when
+---Stores a JSON-like value in the co-save. It is written to disk when
 ---the game saves, and only this mod can read it.
 ---Raises an error if this mod is disabled for the current save.
 ---@param key string

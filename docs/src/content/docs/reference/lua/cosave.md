@@ -7,7 +7,7 @@ description: "Lua API reference for fablex.cosave."
 
 **Stability:** Stable from launch (game-independent surface; see the [stability policy](/reference/stability/)).
 
-Data kept with each game save, in a `.fablex` file next to it. Values are JSON-like: nil, booleans, numbers, strings and tables of those. Writes live in memory until the next game save checkpoint and roll back with the game's save; nothing is flushed on shutdown.
+Data kept with each game save, in a `.fablex` file in `FableExtMods/_saves`. Values are JSON-like: nil, booleans, numbers, strings and tables of those. Writes live in memory until the next game save checkpoint and roll back with the game's save; nothing is flushed on shutdown.
 
 ## `fablex.cosave.get`
 
@@ -33,7 +33,7 @@ local visits = fablex.cosave.get("visits") or 0
 fablex.cosave.set(key, value)
 ```
 
-Stores a JSON-like value in the co-save. It is written next to the game save when the game saves, and only this mod can read it. Raises an error if this mod is disabled for the current save.
+Stores a JSON-like value in the co-save. It is written to disk when the game saves, and only this mod can read it. Raises an error if this mod is disabled for the current save.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |

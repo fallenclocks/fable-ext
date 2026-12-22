@@ -5,7 +5,7 @@
 //! No game version is registered yet: those need format facts from a real install (the local, read-only
 //! test bed), and until then every field is reported as `not_decoded`, never guessed.
 
-use forzatech_formats::GrubBundle;
+use fablex_formats::GrubBundle;
 
 use super::model::MeshModel;
 use super::tag_label;

@@ -17,7 +17,7 @@
       "lane": "permissive_code",
       "license": "MIT",
       "reviewed": "2026-12-14",
-      "note": "Run its readers beside forzatech-formats on owned files, with the game closed, and compare counts."
+      "note": "Run its readers beside fablex-formats on owned files, with the game closed, and compare counts."
     },
     {
       "id": "forzatools-decryption",

@@ -99,6 +99,6 @@ pub use signature::{
 };
 pub use table::{
     BuildEntry, FieldSpec, FunctionPrototype, IdEntry, IdKind, IdTable, IdTier, ParamType, PathArg,
-    PathEncoding, ReturnType, SuccessReturn, TableReadReport, ID_TABLE_FORMAT,
+    PathEncoding, ReturnType, SaveFolder, SuccessReturn, TableReadReport, ID_TABLE_FORMAT,
     ID_TABLE_READER_LEVEL, MAX_PATH_ARG_INDEX, MAX_SCRIPT_HOOK_ARGS,
 };

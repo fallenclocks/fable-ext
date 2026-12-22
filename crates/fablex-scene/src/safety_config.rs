@@ -26,6 +26,8 @@ pub struct SafetySwitches {
     pub allow_store_build: bool,
     /// `kill_switch` is set to something other than `true` or `false`, so it does nothing.
     pub kill_switch_invalid: bool,
+    /// `block_game_hooks = true`: nothing may patch the game's own code (`#122`).
+    pub block_game_hooks: bool,
 }
 
 impl SafetySwitches {
@@ -42,6 +44,7 @@ impl SafetySwitches {
         Self {
             kill_switch: is_true(kill_switch),
             allow_store_build: errors.is_empty() && is_true(switch("allow_store_build")),
+            block_game_hooks: is_true(switch("block_game_hooks")),
             kill_switch_invalid: kill_switch.is_some_and(|v| !matches!(v, DeValue::Boolean(_))),
         }
     }
@@ -83,6 +86,18 @@ mod tests {
         ] {
             assert!(off(text), "{text}");
         }
+    }
+
+    #[test]
+    fn game_hooks_are_blocked_only_on_request() {
+        let on = |text: &str| SafetySwitches::from_toml_str(text).block_game_hooks;
+        assert!(on("[safety]\nblock_game_hooks = true\n"));
+        assert!(on(
+            "[safety]\nblock_game_hooks = true\nkill_switch = \"no\"\n"
+        ));
+        assert!(!on("[safety]\nblock_game_hooks = \"true\"\n"));
+        assert!(!on("[safety]\nkill_switch = true\n"));
+        assert!(!on(""));
     }
 
     #[test]

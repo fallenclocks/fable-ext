@@ -12,7 +12,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 
-use forzatech_formats::{
+use fablex_formats::{
     extract_zip_entry_from_file, normalize_zip_entry_path, Endianness, FormatError, GrubBundle,
     ModelBinTag, DEFAULT_MAX_ZIP_ENTRY_BYTES,
 };
