@@ -39,6 +39,7 @@ pub const CRATE_NAME: &str = "fablex-scene";
 pub const WORKSPACE_DEPS: &[&str] = &[
     fablex_abi::CRATE_NAME,
     fablex_sdk::CRATE_NAME,
+    fablex_spatial::CRATE_NAME,
     fablex_bridge_api::CRATE_NAME,
     fablex_addrlib::CRATE_NAME,
 ];
@@ -111,7 +112,7 @@ pub use solver::{
 pub use spatial::{
     collect_spatial_deltas, collect_spatial_deltas_for_package, split_spatial_namespaced_id,
     CollectedSpatialDeltas, RegionSpatialPlan, ResolvedSpatialAdd, ResolvedSpatialMove,
-    SpatialAddObject, SpatialDeltaDocument, SpatialDeltaRegistry, SpatialMoveObject,
-    SpatialTransform, MAX_SPATIAL_OPS_PER_KIND, SPATIAL_DELTA_SCHEMA, WORLD_DIR,
+    SpatialAddObject, SpatialDeltaDocument, SpatialDeltaRegistry, SpatialIssue, SpatialIssueKind,
+    SpatialMoveObject, SpatialTransform, MAX_SPATIAL_OPS_PER_KIND, SPATIAL_DELTA_SCHEMA, WORLD_DIR,
 };
 pub use vfs::{VfsLayer, VfsRegistry};

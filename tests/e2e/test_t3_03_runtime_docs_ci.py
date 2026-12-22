@@ -50,6 +50,7 @@ def test_t3_workspace_dag_isolates_core_from_win32_and_fablex_formats(
         "fablex-abi",
         "fablex-formats",
         "fablex-sdk",
+        "fablex-spatial",
         "fablex-bridge-api",
         "fablex-addrlib",
         "fablex-scene",
@@ -64,7 +65,7 @@ def test_t3_workspace_dag_isolates_core_from_win32_and_fablex_formats(
         pkgs = _tree_names(res.stdout)
         assert not (pkgs & win32_forbidden), f"{crate} leaked Win32/DX12 deps: {pkgs & win32_forbidden}"
 
-    for crate in ("fablex-abi", "fablex-sdk", "fablex-bridge-api", "fablex-scene", "fablex-script"):
+    for crate in ("fablex-abi", "fablex-sdk", "fablex-spatial", "fablex-bridge-api", "fablex-scene", "fablex-script"):
         res = run_cargo_tree(repo_root, crate, edges="normal,build")
         assert res.returncode == 0, res.stderr
         assert "fablex-formats" not in _tree_names(res.stdout)

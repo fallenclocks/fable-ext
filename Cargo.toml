@@ -4,6 +4,7 @@ members = [
     "crates/fablex-abi",
     "crates/fablex-formats",
     "crates/fablex-sdk",
+    "crates/fablex-spatial",
     "crates/fablex-bridge-api",
     "crates/fablex-addrlib",
     "crates/fablex-scene",
@@ -33,6 +34,7 @@ repository = "https://github.com/fallenclocks/fable-ext"
 fablex-abi = { version = "0.1.0", path = "crates/fablex-abi" }
 fablex-formats = { path = "crates/fablex-formats" }
 fablex-sdk = { path = "crates/fablex-sdk" }
+fablex-spatial = { path = "crates/fablex-spatial" }
 fablex-bridge-api = { path = "crates/fablex-bridge-api" }
 fablex-addrlib = { path = "crates/fablex-addrlib" }
 fablex-scene = { path = "crates/fablex-scene" }

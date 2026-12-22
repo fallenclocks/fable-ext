@@ -6,7 +6,7 @@ Thanks for helping. Bug reports, docs fixes, new tests and code are all welcome.
 
 There is no CLA and nothing to sign. By opening a pull request, you agree that your contribution is licensed under the same license as the files it changes:
 
-- Files in an MIT directory (`crates/fablex-abi`, `crates/fablex-sdk`, `sdk-types/`, `schemas/`, `examples/`, `docs/`, `vortex-extension/`) are MIT.
+- Files in an MIT directory (`crates/fablex-abi`, `crates/fablex-sdk`, `crates/fablex-spatial`, `sdk-types/`, `schemas/`, `examples/`, `docs/`, `vortex-extension/`) are MIT.
 - Everything else is MPL-2.0.
 - A new file takes the license of the directory it is added to.
 

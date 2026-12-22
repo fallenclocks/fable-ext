@@ -11,6 +11,7 @@ so mods can use any license, including closed source:
 
   crates/fablex-abi/        C ABI types (source of sdk-types/fablex_sdk.h)
   crates/fablex-sdk/        Rust SDK for native plugins
+  crates/fablex-spatial/    world-change file format and merge rules
   sdk-types/                fablex_sdk.h and fablex_api.lua (LuaLS stubs)
   schemas/                  JSON schemas for manifests, patches, load orders
   examples/                 example mods

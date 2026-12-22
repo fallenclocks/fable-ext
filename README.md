@@ -29,6 +29,7 @@ FableExt strictly separates cross-platform core logic from Windows x64 / DirectX
 | **T0** | `tests/dummy-dx12-host` | Headless WARP DX12 + proxy + HDR resize + Lua hot-reload + SEH crash CI harness, and a made-up game that is as unhelpful as a real one (`--mode start-up`) | Windows x64 (`cfg(windows)`) |
 | **T1** | `crates/fablex-sdk` | Safe Rust wrappers, `export_fablex_plugin!`, layered TOML config, `.fablex` co-save API (`#![deny(missing_docs)]`) | Cross-platform |
 | **T1** | `tests/dummy-dx12-host/faulty-plugin` | Deliberate Tier 3 SEH fault fixture for crash-attribution CI verification | Cross-platform / Windows SEH |
+| **T2** | `crates/fablex-spatial` | World-change file format (`world/*.json`) and the rules that merge it across mods. MIT, so editors and other tools can use it (`#![deny(missing_docs)]`) | Cross-platform |
 | **T2** | `crates/fablex-bridge-api` | Engine-agnostic `EngineBridge` + `FableRpgBridge` domain traits & `MockEngineBridge` (`#![deny(missing_docs)]`) | Cross-platform |
 | **T3** | `crates/fablex-addrlib` | Address library: named IDs, the versioned ID table (`fablex-ids.json`), signature fallback resolver, regeneration and patch-day tools on Sledgehammer's scanner | Cross-platform |
 | **T3** | `crates/forzatech-bridge` | DX12 ImGui overlay (SDR/HDR10/scRGB, `DIRECT` queue filter, input gating), USVFS-safe VFS & recon mode | Windows x64 (`cfg(windows)`) |
@@ -74,7 +75,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
 Copyright (c) 2026 FableExt contributors. FableExt uses two licenses (details in [`LICENSE`](LICENSE)):
 
-- **MIT** for everything a mod links against, copies or generates: `crates/fablex-abi`, `crates/fablex-sdk`, `sdk-types/` (C header and Lua API stubs), `schemas/`, `examples/`, `docs/` (including cookbook code), `vortex-extension/`, and files that `fablex new` generates.
+- **MIT** for everything a mod links against, copies or generates: `crates/fablex-abi`, `crates/fablex-sdk`, `crates/fablex-spatial`, `sdk-types/` (C header and Lua API stubs), `schemas/`, `examples/`, `docs/` (including cookbook code), `vortex-extension/`, and files that `fablex new` generates.
 - **MPL-2.0** for everything else: the runtime (proxy DLL, `fablex_core.dll`, crash watcher), address library, script host, asset staging, the `fablex` CLI and the MO2 plugin.
 
 Mods that use FableExt can use any license, including closed source. Changes to FableExt's own MPL-2.0 files must stay open when you distribute them.

@@ -55,6 +55,7 @@ fn core_crates_have_zero_os_dx12_or_forbidden_deps() {
         "fablex-abi",
         "fablex-formats",
         "fablex-sdk",
+        "fablex-spatial",
         "fablex-bridge-api",
         "fablex-addrlib",
         "fablex-scene",
@@ -95,6 +96,7 @@ fn engine_agnostic_crates_do_not_depend_on_fablex_formats() {
     for crate_name in [
         "fablex-abi",
         "fablex-sdk",
+        "fablex-spatial",
         "fablex-bridge-api",
         "fablex-scene",
         "fablex-character",
@@ -119,6 +121,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
         ("fablex-abi", BTreeSet::new()),
         ("fablex-formats", BTreeSet::new()),
         ("fablex-sdk", BTreeSet::from(["fablex-abi"])),
+        ("fablex-spatial", BTreeSet::from(["fablex-sdk"])),
         (
             "fablex-bridge-api",
             BTreeSet::from(["fablex-abi", "fablex-sdk"]),
@@ -129,6 +132,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
             BTreeSet::from([
                 "fablex-abi",
                 "fablex-sdk",
+                "fablex-spatial",
                 "fablex-bridge-api",
                 "fablex-addrlib",
             ]),
