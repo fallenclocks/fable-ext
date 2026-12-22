@@ -666,6 +666,28 @@ jobs:
             Pop-Location
           }
 
+          # The shipped proxy ignores Sledgehammer's extra DLL list: a DLL named in both the
+          # file and the environment variable must stay unloaded.
+          $extraRun = Join-Path $stageRoot "run_extra-dll-list"
+          $extraMods = Join-Path $extraRun "FableExtMods"
+          New-Item -ItemType Directory -Force -Path "$extraMods/_bin", "$extraMods/_config", "$extraMods/_runtime/crash_reports", "$extraMods/_runtime/logs" | Out-Null
+          Copy-Item "$stageRoot/dummy-dx12-host.exe" "$extraRun/dummy-dx12-host.exe" -Force
+          Copy-Item "$stageRoot/version.dll" "$extraRun/version.dll" -Force
+          Copy-Item "$env:SystemRoot/System32/version.dll" "$extraRun/extra_dll_probe.dll" -Force
+          Copy-Item "$stageRoot/FableExtMods/_bin/*" "$extraMods/_bin/" -Force
+          Set-Content -Encoding UTF8 "$extraRun/sledgehammer-companions.txt" "extra_dll_probe.dll|-"
+          Push-Location $extraRun
+          try {
+            $env:SLEDGEHAMMER_COMPANION_CORES = "extra_dll_probe.dll|-"
+            & "$extraRun/dummy-dx12-host.exe" --mode hdr-resize --refuse-module extra_dll_probe.dll --mods-dir $extraMods
+            if ($LASTEXITCODE -ne 0) {
+              throw "the shipped proxy loaded a DLL from sledgehammer-companions.txt or SLEDGEHAMMER_COMPANION_CORES (exit code $LASTEXITCODE)"
+            }
+          } finally {
+            Remove-Item Env:SLEDGEHAMMER_COMPANION_CORES -ErrorAction SilentlyContinue
+            Pop-Location
+          }
+
           # Proxy fallback path: no IAT hooks (as for a game with hidden imports), so the
           # runtime must arrive through the DllMain-spawned fallback thread.
           $fbRun = Join-Path $stageRoot "run_iat-fallback"
