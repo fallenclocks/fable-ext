@@ -9,20 +9,25 @@ use std::io;
 use std::path::Path;
 
 /// Default contents written to `FableExtMods/_config/fablex.toml` on first start and shipped as
-/// `FableExtMods/_config/fablex.example.toml` in the runtime archive.
+/// `FableExtMods/_config/fablex.example.toml` in the runtime archive (`release.yml` has a copy).
+///
+/// Every setting is a comment. An active line would pin today's default in each player's file,
+/// where no update can change it.
 pub const DEFAULT_FABLEX_TOML: &str = "\
 # FableExt Runtime Configuration
 # User overrides placed in FableExtMods/_config/ route cleanly into MO2 Overwrite/_config/.
-# Updating FableExt never overwrites this file; see fablex.example.toml for fresh defaults.
+# Updating FableExt never overwrites fablex.toml; fablex.example.toml shows fresh defaults.
+# A line that starts with # is not active: FableExt uses its built-in default, which an update
+# may change. Remove the # to choose for yourself.
 
 [ui]
-# The DX12 overlay is off by default until it has been verified on real hardware.
-# Set to true to try it; set to false (or launch in safe mode) for FX-E310 safe mode.
-overlay_enabled = false
+# The DX12 overlay (F10 menu, console, warnings) is off by default until it has been verified
+# on real hardware. Set to true to try it, or to false to keep it off whatever the default is.
+# overlay_enabled = true
 
 [fablex]
 # Set to true for Launch-Day Recon Mode (logs modules, PE imports, file/DirectStorage paths, DXGI swapchain).
-recon = false
+# recon = true
 ";
 
 /// Creates `<mods_dir>/_config/fablex.toml` from [`DEFAULT_FABLEX_TOML`] when the file is missing.
@@ -65,6 +70,32 @@ pub fn ensure_default_fablex_toml(mods_dir: &Path) -> io::Result<bool> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    /// `#393`: a new install must follow the built-in defaults, also after they change.
+    #[test]
+    fn the_default_file_sets_nothing() {
+        let parsed: toml::Table = toml::from_str(DEFAULT_FABLEX_TOML).expect("valid TOML");
+        for (section, values) in &parsed {
+            let values = values.as_table().expect("a section");
+            assert!(values.is_empty(), "[{section}] pins {values:?}");
+        }
+    }
+
+    #[test]
+    fn the_release_example_is_the_same_file() {
+        let workflow =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml");
+        let workflow = fs::read_to_string(workflow).expect("release.yml");
+        let example: Vec<&str> = workflow
+            .lines()
+            .skip_while(|l| !l.contains("$fablexExampleToml = @\""))
+            .skip(1)
+            .take_while(|l| l.trim() != "\"@")
+            .map(str::trim)
+            .collect();
+        let default: Vec<&str> = DEFAULT_FABLEX_TOML.lines().collect();
+        assert_eq!(example, default);
+    }
 
     #[test]
     fn creates_default_fablex_toml_once_and_preserves_player_edits() {

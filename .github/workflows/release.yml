@@ -195,16 +195,18 @@ jobs:
           $fablexExampleToml = @"
           # FableExt Runtime Configuration
           # User overrides placed in FableExtMods/_config/ route cleanly into MO2 Overwrite/_config/.
-          # Updating FableExt never overwrites fablex.toml; this example shows fresh defaults.
+          # Updating FableExt never overwrites fablex.toml; fablex.example.toml shows fresh defaults.
+          # A line that starts with # is not active: FableExt uses its built-in default, which an update
+          # may change. Remove the # to choose for yourself.
 
           [ui]
-          # The DX12 overlay is off by default until it has been verified on real hardware.
-          # Set to true to try it; set to false (or launch in safe mode) for FX-E310 safe mode.
-          overlay_enabled = false
+          # The DX12 overlay (F10 menu, console, warnings) is off by default until it has been verified
+          # on real hardware. Set to true to try it, or to false to keep it off whatever the default is.
+          # overlay_enabled = true
 
           [fablex]
           # Set to true for Launch-Day Recon Mode (logs modules, PE imports, file/DirectStorage paths, DXGI swapchain).
-          recon = false
+          # recon = true
           "@
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$runtimeStage/FableExtMods/_config").Path "fablex.example.toml"), $fablexExampleToml + "`n", $utf8NoBom)
 

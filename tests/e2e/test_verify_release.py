@@ -161,7 +161,7 @@ def runtime_files() -> dict[str, bytes]:
         "fallback-winhttp/winhttp.dll": fake_pe(salt=b"w", pdb_guid=_guid("winhttp"), pdb_name="fablex_proxy_sledgehammer.pdb"),
         "FableExtMods/_bin/fablex_core.dll": fake_pe(salt=b"c", pdb_guid=_guid("core"), pdb_name="fablex_core.pdb"),
         "FableExtMods/_bin/fablex-ids.bundled.json": b'{"format": 1, "game": "fable", "table_version": 2, "ids": {}, "builds": {}}',
-        "FableExtMods/_config/fablex.example.toml": b"[ui]\noverlay_enabled = false\n[fablex]\nrecon = false\n",
+        "FableExtMods/_config/fablex.example.toml": b"[ui]\n# overlay_enabled = true\n[fablex]\n# recon = true\n",
         "FableExtMods/licenses/LICENSE-MPL-2.0": b"mpl",
         "FableExtMods/licenses/LICENSE-MIT": b"mit",
         "FableExtMods/licenses/THIRD-PARTY-NOTICES.html": b"<html>",
@@ -445,6 +445,10 @@ def test_tampered_archive_fails_outer_sums(tmp_path: Path) -> None:
             "missing FableExtMods/_config/fablex.example.toml",
         ),
         (
+            lambda f: f.__setitem__("FableExtMods/_config/fablex.example.toml", b"[ui]\noverlay_enabled = false\n"),
+            "sets overlay_enabled = false",
+        ),
+        (
             lambda f: f.__setitem__("FableExtMods/_config/fablex.example.toml", b"[fablex]\nrecon = true\n"),
             "recon = true",
         ),
@@ -544,10 +548,10 @@ def test_unpacking_runtime_zip_over_existing_install_keeps_player_fablex_toml(tm
     assert (game_dir / "FableExtMods" / "_config" / "fablex.example.toml").is_file()
 
 
-def test_reports_shipped_overlay_default(tmp_path: Path) -> None:
+def test_reports_that_the_example_does_not_pin_the_overlay(tmp_path: Path) -> None:
     rel = make_release(tmp_path / "rel")
     notes = vr.verify(rel, TAG).notes
-    assert any("overlay_enabled = false" in n for n in notes)
+    assert any("overlay_enabled is not set" in n for n in notes)
 
 
 def test_reports_bundled_id_table(tmp_path: Path) -> None:
