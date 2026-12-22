@@ -135,7 +135,8 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---Every config key as one table.\n\
          ---@return table<string, FablexJsonValue>\n\
          function FablexConfig.get_all() end\n\n\
-         --- Stores a value (dotted keys allowed) and saves it to the player's override file.\n\
+         --- Stores a value (dotted keys allowed) and saves it to the player's override file\n\
+         --- shortly after the call.\n\
          --- Keys declared in config.ui.toml are checked and clamped; nil resets to the default.\n\
          --- Raises an error for a value of the wrong type. Returns the value actually stored.\n\
          ---@param key string\n\

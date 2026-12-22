@@ -2,6 +2,7 @@
 //! `config.changed` events and `fablex.config.on_change`.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use fablex_script::{
     ConfigChangeSource, ConfigSetError, ScriptHost, ScriptHostOptions, CONFIG_CHANGED_TOPIC,
@@ -235,5 +236,91 @@ fn other_mods_can_listen_to_config_changed_and_reload_emits_diffs() {
             "old_value": 1.0,
             "source": "reload"
         })
+    );
+}
+
+/// Settings are written by a background thread in the game; this is that setup.
+fn debounced_fixture(script: &str) -> Fixture {
+    let f = fixture(script);
+    f.host
+        .enable_debounced_config_writes(Duration::from_millis(20));
+    f
+}
+
+fn set_scale(f: &Fixture, value: f64) -> Value {
+    f.host
+        .set_mod_config_value(
+            "cheaty",
+            "cheats.damage_scale",
+            json!(value),
+            ConfigChangeSource::Menu,
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_value_that_keeps_changing_is_still_saved() {
+    let f = debounced_fixture("");
+    let file = f.override_dir.join("cheaty.toml");
+    let start = Instant::now();
+    let mut n = 0;
+    // Never 20 ms without a change, so a wait that restarts with every change never ends.
+    while !file.exists() {
+        assert!(start.elapsed() < Duration::from_secs(20), "never saved");
+        n += 1;
+        set_scale(&f, if n % 2 == 0 { 1.5 } else { 2.0 });
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    set_scale(&f, 3.0);
+    f.host.flush_config_writes();
+    assert_eq!(
+        override_file(&f)["cheats"]["damage_scale"].as_float(),
+        Some(3.0)
+    );
+}
+
+#[test]
+fn reload_keeps_a_change_that_is_not_on_disk_yet() {
+    let f = debounced_fixture(
+        r#"
+        function set_and_reload()
+            fablex.config.set("cheats.damage_scale", 2.5)
+            fablex.config.reload()
+            return fablex.config.get("cheats.damage_scale")
+        end
+        "#,
+    );
+    let kept = f
+        .host
+        .call_global_in_mod("cheaty", "set_and_reload", &Value::Null)
+        .unwrap();
+    assert_eq!(kept, json!(2.5));
+
+    set_scale(&f, 3.0);
+    assert_eq!(f.host.reload_mod_config("cheaty").unwrap(), 0);
+    assert_eq!(
+        f.host.mod_config("cheaty").unwrap()["cheats"]["damage_scale"],
+        json!(3.0)
+    );
+}
+
+#[test]
+fn a_change_stays_in_use_when_it_cannot_be_saved() {
+    let f = debounced_fixture("");
+    // A file where the folder should be: no write can succeed.
+    std::fs::write(&f.override_dir, "in the way").unwrap();
+    assert_eq!(set_scale(&f, 2.0), json!(2.0));
+    f.host.flush_config_writes();
+    assert_eq!(
+        f.host.mod_config("cheaty").unwrap()["cheats"]["damage_scale"],
+        json!(2.0)
+    );
+
+    std::fs::remove_file(&f.override_dir).unwrap();
+    set_scale(&f, 2.5);
+    f.host.flush_config_writes();
+    assert_eq!(
+        override_file(&f)["cheats"]["damage_scale"].as_float(),
+        Some(2.5)
     );
 }

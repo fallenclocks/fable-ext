@@ -524,11 +524,14 @@ Compiles in both the developer and player/mod-manager CLI builds (`--no-default-
 Add or remove a mod without a mod manager:
 
 ```bash
-fablex install <mod.zip or folder> [--mods-dir <dir>] [--force] [--dry-run] [--json]
+fablex install <mod.zip, folder or ID table zip> [--mods-dir <dir>] [--force] [--dry-run] [--json]
 fablex uninstall <mod_id> [--mods-dir <dir>] [--purge-config] [--force] [--json]
 ```
 
-- `install` checks the mod first. `--force` replaces a copy that is already installed, and `--dry-run` only shows the plan.
+- `install` checks the mod first and lists problems it would have with your other mods, such as a missing dependency. `--force` replaces a copy that is already installed, and `--dry-run` only shows the plan.
+- `install` also takes an ID table download (`fablex-ids-<game build>.zip`) and puts the table in `_bin/`.
+- Unpack `.7z` and `.rar` downloads first and install the folder. A mod with an installer that asks you to choose options needs Mod Organizer 2.
+- Close the game first. On Windows, `install` and `uninstall` refuse while it runs.
 - `uninstall` refuses if another enabled mod needs this one, unless you pass `--force`. Your settings for the mod stay in `_config/` unless you pass `--purge-config`.
 - `--mods-dir` is `FableExtMods/` or the game folder. The default is the current folder. If you use Mod Organizer 2 or Vortex, install and remove mods there instead.
 
@@ -543,7 +546,9 @@ fablex mods disable <mod_id>
 fablex mods order [--set <id1,id2,...> | --move <mod_id> (--before | --after) <mod_id> | --reset]
 ```
 
-`disable` writes to `_config/disabled_mods.toml` and takes effect at the next game start. `order` edits `fablex_load_order.json`; `--reset` deletes it, which returns to the automatic order.
+`list` shows whether each mod will load and, if not, why: you turned it off, your mod manager did, it is missing from the load order, or something it needs is missing.
+
+`disable` writes to `_config/disabled_mods.toml`, the same list as the F10 menu, and takes effect at the next game start. `order` edits `fablex_load_order.json`; `--reset` deletes it, which returns to the automatic order.
 
 ## `fablex update`
 

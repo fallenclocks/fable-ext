@@ -50,7 +50,7 @@ end
 fablex.config.set(key, value) -> stored: FablexJsonValue
 ```
 
-Stores a value (dotted keys allowed) and saves it to the player's override file. Keys declared in config.ui.toml are checked and clamped; nil resets to the default. Raises an error for a value of the wrong type. Returns the value actually stored.
+Stores a value (dotted keys allowed) and saves it to the player's override file shortly after the call. Keys declared in config.ui.toml are checked and clamped; nil resets to the default. Raises an error for a value of the wrong type. Returns the value actually stored.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -59,7 +59,7 @@ Stores a value (dotted keys allowed) and saves it to the player's override file.
 
 **Returns:** `FablexJsonValue` stored
 
-**Errors:** Raises an error when the value has the wrong type for a key declared in `config.ui.toml`, or when the player's override file cannot be written.
+**Errors:** Raises an error when the value has the wrong type for a key declared in `config.ui.toml`. Saving happens shortly after the call, and a failed save is logged, not raised.
 
 ```lua
 fablex.config.set("cheats.god_mode", true)
