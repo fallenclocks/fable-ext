@@ -34,6 +34,7 @@ pub mod safety_gate;
 pub mod selftest;
 pub mod settings_menu;
 pub mod sledgehammer_boot;
+pub mod timing;
 
 pub use boot::{exe_allowed, BootConfig};
 pub use core_runtime::{
@@ -2641,5 +2642,111 @@ mod tests {
             .read_to_string(&mut last_boot_text)
             .unwrap();
         assert!(last_boot_text.contains("fablex.last-boot/1"));
+    }
+
+    /// `#291`: every start-up step has one line, the main steps add up to the total, and a slow
+    /// native plugin shows in `perf` and gets `FX-W413` while it keeps running every frame.
+    #[test]
+    #[allow(unsafe_code)]
+    fn startup_steps_and_a_slow_native_plugin_are_timed() {
+        use std::ffi::c_void;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static TICKS: AtomicU32 = AtomicU32::new(0);
+        unsafe extern "C" fn slow_tick(_ctx: *mut c_void, _dt: f32) -> fablex_abi::FablexStatus {
+            TICKS.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            fablex_abi::FablexStatus::Ok
+        }
+
+        run_isolated("startup_and_native_timing", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[boot]\nstage1_fallback_seconds = 0\n",
+            )
+            .unwrap();
+            let mod_dir = mods_dir.join("hello_mod");
+            fs::create_dir_all(mod_dir.join("scripts")).unwrap();
+            fs::write(
+                mod_dir.join("manifest.json"),
+                serde_json::json!({
+                    "schema_version": 1, "mod_id": "hello_mod", "name": "Hello",
+                    "version": "1.0.0", "author": "Test", "abi_version": "0.3",
+                    "tiers": { "scripts": ["scripts/init.lua"] }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            fs::write(mod_dir.join("scripts/init.lua"), "fablex.log.info('hi')\n").unwrap();
+
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            boot_stage1().unwrap();
+            let mut vtable = fablex_abi::FablexPluginVTable::empty();
+            vtable.on_tick = Some(slow_tick);
+            runtime::add_native_plugin_for_test("slow_native", vtable);
+            for _ in 0..140 {
+                tick_runtime(1.0 / 60.0);
+            }
+            crate::console_window::queue_submit("perf");
+            tick_runtime(1.0 / 60.0);
+            let perf = crate::console_window::snapshot_text();
+            shutdown_runtime();
+
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            let lines: Vec<serde_json::Value> = log
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect();
+            let step = |name: &str| {
+                let found: Vec<f64> = lines
+                    .iter()
+                    .filter(|v| v["step"] == name)
+                    .map(|v| v["ms"].as_f64().unwrap())
+                    .collect();
+                assert_eq!(found.len(), 1, "{name}:\n{log}");
+                found[0]
+            };
+            for name in [
+                "Stage 0: setup",
+                "Stage 0: preflight",
+                "Stage 0: addressing",
+                "Stage 0: VFS & cache",
+                "Stage 0: lifecycle",
+                "Stage 1: native plugins",
+                "Stage 1: Lua VMs",
+                "Stage 1: on_init",
+                "Lua scripts",
+            ] {
+                step(name);
+            }
+            // Only Windows says when the process started; this test's start is much later.
+            #[cfg(not(windows))]
+            {
+                let waited = step("Waiting for the first frame");
+                assert!(waited >= 50.0, "{waited}");
+                let sum = step("Stage 0: total")
+                    + waited
+                    + step("Stage 1: ready")
+                    + step("Stage 1: on_init");
+                let total = step("Total to the first frame");
+                assert!(sum <= total && total - sum < 500.0, "{sum} of {total}");
+            }
+
+            assert_eq!(TICKS.load(Ordering::Relaxed), 141, "never throttled");
+            let slow: Vec<_> = lines.iter().filter(|v| v["code"] == "FX-W413").collect();
+            assert_eq!(slow.len(), 1, "{log}");
+            assert_eq!(slow[0]["mod_id"], "slow_native");
+            assert!(slow[0]["avg_ms"].as_f64().unwrap() >= 3.0);
+            let row = perf
+                .iter()
+                .find(|l| l.contains("slow_native"))
+                .unwrap_or_else(|| panic!("{perf:?}"));
+            assert!(row.contains("ms in on_tick"), "{row}");
+        });
     }
 }

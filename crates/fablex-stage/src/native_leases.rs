@@ -16,6 +16,7 @@ use fablex_bridge_api::{
 use crate::native_loader::{
     call_closure_seh_guarded, catch_host_status, copy_bytes_two_call, NativeHostContext,
 };
+use crate::timing::{timed_native_call, NativeTimings};
 
 unsafe fn ctx_ref<'a>(raw: *mut c_void) -> Option<&'a NativeHostContext> {
     if raw.is_null() {
@@ -48,7 +49,9 @@ fn key_from(kind: &str, actor_id: u64, key: &str) -> LeaseKey {
 
 /// Wraps a native release callback under SEH + breadcrumbs. It runs only for reasons the holder survives.
 fn native_callback(
+    owner: String,
     mod_id_c: CString,
+    timings: NativeTimings,
     func: FablexLeaseReleasedFn,
     user_data: *mut c_void,
 ) -> Option<LeaseCallback> {
@@ -62,12 +65,19 @@ fn native_callback(
         let token = ev.lease.token.0;
         // SAFETY: the plugin registered `func`/`user_data` and keeps them valid while it is
         // loaded; its leases are released (without this call) before it unloads.
-        let _ = call_closure_seh_guarded(&mod_id_c, c"lease_released", || {
-            unsafe {
-                func(ud as *mut c_void, token, FablexStr::from_str(&json));
-            }
-            0
-        });
+        timed_native_call(
+            &timings,
+            &owner,
+            || format!("lease_released {}", ev.lease.key.kind),
+            || {
+                let _ = call_closure_seh_guarded(&mod_id_c, c"lease_released", || {
+                    unsafe {
+                        func(ud as *mut c_void, token, FablexStr::from_str(&json));
+                    }
+                    0
+                });
+            },
+        );
     }))
 }
 
@@ -122,10 +132,14 @@ pub(crate) unsafe extern "C" fn host_lease_acquire(
             .priority(priority)
             .tag(tag);
         req.intent = intent;
-        match ctx
-            .leases
-            .acquire(req, native_callback(mod_id_c, on_release, user_data))
-        {
+        let on_release = native_callback(
+            mod_str.to_owned(),
+            mod_id_c,
+            ctx.interop_state.timings(),
+            on_release,
+            user_data,
+        );
+        match ctx.leases.acquire(req, on_release) {
             Ok(grant) => {
                 // SAFETY: checked non-null above; the caller owns the slot.
                 unsafe { *out_token = grant.token.0 };

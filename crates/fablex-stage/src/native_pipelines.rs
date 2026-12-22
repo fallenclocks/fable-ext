@@ -22,6 +22,7 @@ use fablex_bridge_api::{HookContext, Op};
 use fablex_scene::{PipelineCallback, PipelineError, PipelineHandle, ValidateDecision};
 
 use crate::native_loader::{call_closure_seh_guarded, catch_host_status, NativeHostContext};
+use crate::timing::{timed_native_call, NativeTimings};
 
 /// Ownership table for native pipeline handles (`handle -> mod_id`).
 #[derive(Debug, Default)]
@@ -131,8 +132,15 @@ unsafe fn read_sanitized_pipeline_output(
     }
 }
 
+/// Whose pipeline callback a call goes to.
+struct NativeCallee {
+    mod_id: String,
+    mod_id_c: CString,
+    timings: NativeTimings,
+}
+
 fn call_native(
-    mod_id_c: &CString,
+    callee: &NativeCallee,
     func: unsafe extern "C" fn(
         *mut c_void,
         FablexStr,
@@ -153,19 +161,26 @@ fn call_native(
     let out_ptr = raw_out.as_mut_ptr();
     // SAFETY: plugin registered `func`/`user_data` and stays loaded until `detach_mod` runs
     // prior to `on_unload`. `raw_out` is stack-owned, zero-initialized, and read via raw bytes.
-    let rc = call_closure_seh_guarded(mod_id_c, c"pipeline_callback", || {
-        unsafe {
-            func(
-                ud as *mut c_void,
-                FablexStr::from_str(seam),
-                base_value,
-                final_value,
-                FablexStr::from_str(json_str),
-                out_ptr,
-            );
-        }
-        0
-    });
+    let rc = timed_native_call(
+        &callee.timings,
+        &callee.mod_id,
+        || format!("pipeline {seam}"),
+        || {
+            call_closure_seh_guarded(&callee.mod_id_c, c"pipeline_callback", || {
+                unsafe {
+                    func(
+                        ud as *mut c_void,
+                        FablexStr::from_str(seam),
+                        base_value,
+                        final_value,
+                        FablexStr::from_str(json_str),
+                        out_ptr,
+                    );
+                }
+                0
+            })
+        },
+    );
     if rc != 0 {
         return (SanitizedPipelineOutput::default(), String::new());
     }
@@ -219,12 +234,16 @@ pub(crate) unsafe extern "C" fn host_pipeline_register(
         let weak = flags & FABLEX_PIPELINE_FLAG_WEAK != 0;
         let ud = user_data as usize;
         let seam_owned: Arc<str> = Arc::from(seam_str);
-        let mod_c_arc = Arc::new(mod_id_c);
+        let callee = Arc::new(NativeCallee {
+            mod_id: mod_str.to_owned(),
+            mod_id_c,
+            timings: ctx.interop_state.timings(),
+        });
 
         let callback = match phase {
             FABLEX_PIPELINE_PHASE_VALIDATE => {
                 let seam_c = Arc::clone(&seam_owned);
-                let mc = Arc::clone(&mod_c_arc);
+                let mc = Arc::clone(&callee);
                 PipelineCallback::Validate(Arc::new(move |hook_ctx| {
                     let (out, reason) = call_native(&mc, func, ud, &seam_c, 0.0, 0.0, hook_ctx);
                     if out.veto {
@@ -240,7 +259,7 @@ pub(crate) unsafe extern "C" fn host_pipeline_register(
             }
             FABLEX_PIPELINE_PHASE_BASE_OVERRIDE => {
                 let seam_c = Arc::clone(&seam_owned);
-                let mc = Arc::clone(&mod_c_arc);
+                let mc = Arc::clone(&callee);
                 PipelineCallback::Override {
                     priority,
                     weak,
@@ -252,7 +271,7 @@ pub(crate) unsafe extern "C" fn host_pipeline_register(
             }
             FABLEX_PIPELINE_PHASE_ADDITIVE => {
                 let seam_c = Arc::clone(&seam_owned);
-                let mc = Arc::clone(&mod_c_arc);
+                let mc = Arc::clone(&callee);
                 PipelineCallback::Add(Arc::new(move |hook_ctx| {
                     let (out, _) = call_native(&mc, func, ud, &seam_c, 0.0, 0.0, hook_ctx);
                     out.contributed.then_some(out.value)
@@ -260,7 +279,7 @@ pub(crate) unsafe extern "C" fn host_pipeline_register(
             }
             FABLEX_PIPELINE_PHASE_MULTIPLICATIVE => {
                 let seam_c = Arc::clone(&seam_owned);
-                let mc = Arc::clone(&mod_c_arc);
+                let mc = Arc::clone(&callee);
                 PipelineCallback::Multiply(Arc::new(move |hook_ctx| {
                     let (out, _) = call_native(&mc, func, ud, &seam_c, 0.0, 0.0, hook_ctx);
                     out.contributed.then_some(out.value)
@@ -268,7 +287,7 @@ pub(crate) unsafe extern "C" fn host_pipeline_register(
             }
             FABLEX_PIPELINE_PHASE_CLAMP => {
                 let seam_c = Arc::clone(&seam_owned);
-                let mc = Arc::clone(&mod_c_arc);
+                let mc = Arc::clone(&callee);
                 PipelineCallback::Clamp(Arc::new(move |hook_ctx| {
                     let (out, _) = call_native(&mc, func, ud, &seam_c, 0.0, 0.0, hook_ctx);
                     if !out.contributed {
@@ -283,7 +302,7 @@ pub(crate) unsafe extern "C" fn host_pipeline_register(
             }
             FABLEX_PIPELINE_PHASE_POST_COMMIT => {
                 let seam_c = Arc::clone(&seam_owned);
-                let mc = Arc::clone(&mod_c_arc);
+                let mc = Arc::clone(&callee);
                 PipelineCallback::PostCommit(Arc::new(move |hook_ctx, outcome| {
                     let _ = call_native(
                         &mc,

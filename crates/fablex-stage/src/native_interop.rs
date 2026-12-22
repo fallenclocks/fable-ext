@@ -22,6 +22,8 @@ use crate::native_loader::{
     copy_bytes_two_call, NativeHostContext,
 };
 
+use crate::timing::{timed_native_call, NativeTimings};
+
 /// First buffer offered to a native provider's `invoke_fn` (64 KiB).
 const FIRST_RESULT_BUFFER: usize = 64 * 1024;
 /// Largest result a native provider may return (16 MiB).
@@ -57,6 +59,8 @@ pub struct NativeInteropState {
     frame_tasks: Mutex<VecDeque<QueuedFrameTask>>,
     /// Mods that have been unloaded or quarantined and may no longer enqueue frame tasks.
     blocked_frame_mods: Mutex<HashSet<String>>,
+    /// Time spent in each mod's native plugins (`#291`).
+    timings: NativeTimings,
 }
 
 impl NativeInteropState {
@@ -75,6 +79,11 @@ impl NativeInteropState {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(content);
         self
+    }
+
+    /// Shared per-mod native timings (`#291`).
+    pub(crate) fn timings(&self) -> NativeTimings {
+        Arc::clone(&self.timings)
     }
 
     pub(crate) fn content(&self) -> Option<Arc<fablex_scene::ContentRegistry>> {
@@ -186,7 +195,9 @@ fn status_for(err: &InteropError) -> FablexStatus {
 
 /// Wraps a native `invoke_fn` as a registry invoker (JSON in, JSON out) under SEH + breadcrumbs.
 fn native_invoker(
+    owner: String,
     mod_id_c: CString,
+    timings: NativeTimings,
     full: String,
     func: unsafe extern "C" fn(
         *mut c_void,
@@ -209,17 +220,24 @@ fn native_invoker(
             let out_len_ptr: *mut usize = &mut out_len;
             // SAFETY: the provider registered `func`/`ctx` and keeps them valid until its
             // interfaces are detached (before its library unloads).
-            let raw_rc = call_closure_seh_guarded(&mod_id_c, c"interface_invoke", || unsafe {
-                func(
-                    ctx as *mut c_void,
-                    FablexStr::from_str(method),
-                    FablexStr::from_str(&args_text),
-                    buf_ptr,
-                    buf_len,
-                    out_len_ptr,
-                )
-                .as_i32()
-            });
+            let raw_rc = timed_native_call(
+                &timings,
+                &owner,
+                || format!("interface {full}.{method}"),
+                || {
+                    call_closure_seh_guarded(&mod_id_c, c"interface_invoke", || unsafe {
+                        func(
+                            ctx as *mut c_void,
+                            FablexStr::from_str(method),
+                            FablexStr::from_str(&args_text),
+                            buf_ptr,
+                            buf_len,
+                            out_len_ptr,
+                        )
+                        .as_i32()
+                    })
+                },
+            );
             let status = FablexStatus::from_i32(raw_rc).unwrap_or(FablexStatus::ErrInternal);
             match status {
                 FablexStatus::Ok if out_len <= buf.len() => {
@@ -303,7 +321,14 @@ pub(crate) unsafe extern "C" fn host_provide_interface(
             return FablexStatus::ErrPermissionDenied;
         }
         let full = format!("{mod_str}/{name_str}");
-        let invoker = native_invoker(mod_id_c, full, func, invoke_ctx as usize);
+        let invoker = native_invoker(
+            mod_str.to_owned(),
+            mod_id_c,
+            ctx.interop_state.timings(),
+            full,
+            func,
+            invoke_ctx as usize,
+        );
         match ctx.interop.provide(
             mod_str,
             name_str,

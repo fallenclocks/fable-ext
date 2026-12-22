@@ -273,11 +273,32 @@ pub struct ConsoleView {
     pub scroll_to_bottom: bool,
 }
 
+/// Time one mod's native plugins take, for `perf`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NativePerfRow {
+    /// Mod ID.
+    pub mod_id: String,
+    /// Average milliseconds per frame.
+    pub avg_ms: f64,
+    /// Milliseconds in the last frame.
+    pub last_ms: f64,
+    /// Milliseconds in the worst frame.
+    pub peak_ms: f64,
+    /// Milliseconds of the slowest single call.
+    pub slowest_call_ms: f64,
+    /// What the slowest single call was; empty before the first call.
+    pub slowest_call: String,
+}
+
+/// Returns the current [`NativePerfRow`]s.
+pub type NativePerfSource = Arc<dyn Fn() -> Vec<NativePerfRow> + Send + Sync>;
+
 /// The console state machine.
 pub struct Console {
     host: Arc<ScriptHost>,
     ids: Option<Arc<dyn IdSource>>,
     explorer: Option<Arc<dyn Explorer>>,
+    native_perf: Option<NativePerfSource>,
     action_marks: Option<Arc<Mutex<ActionMarkController>>>,
     lines: VecDeque<ConsoleLine>,
     line_bytes: usize,
@@ -323,6 +344,7 @@ impl Console {
             host,
             ids: None,
             explorer: None,
+            native_perf: None,
             action_marks: None,
             lines: VecDeque::new(),
             line_bytes: 0,
@@ -344,6 +366,13 @@ impl Console {
     #[must_use]
     pub fn with_id_source(mut self, ids: Arc<dyn IdSource>) -> Self {
         self.ids = Some(ids);
+        self
+    }
+
+    /// Sets where `perf` gets its native plugin rows from.
+    #[must_use]
+    pub fn with_native_perf(mut self, source: NativePerfSource) -> Self {
+        self.native_perf = Some(source);
         self
     }
 
@@ -969,8 +998,34 @@ impl Console {
         self.print_cosave_sizes(&host);
         if stats.is_empty() {
             self.out("no Lua mod has run per-frame work yet");
+        } else {
+            self.print_lua_perf(stats);
+        }
+        self.print_native_perf();
+    }
+
+    fn print_native_perf(&mut self) {
+        let mut rows = self.native_perf.as_ref().map_or_else(Vec::new, |f| f());
+        if rows.is_empty() {
             return;
         }
+        rows.sort_by(|a, b| b.avg_ms.total_cmp(&a.avg_ms));
+        self.out("native plugin             avg ms   last ms   peak ms  slowest call");
+        for r in rows {
+            let slowest = if r.slowest_call.is_empty() {
+                "-".to_owned()
+            } else {
+                format!("{:.3} ms in {}", r.slowest_call_ms, r.slowest_call)
+            };
+            self.out(&format!(
+                "{:<24} {:>7.3} {:>9.3} {:>9.3}  {}",
+                r.mod_id, r.avg_ms, r.last_ms, r.peak_ms, slowest
+            ));
+        }
+        self.out("a native plugin's own hooks are not included: the game calls those directly");
+    }
+
+    fn print_lua_perf(&mut self, stats: Vec<crate::frame::ModFrameStats>) {
         self.out("mod                       avg ms   last ms   peak ms   runs  late  over  every  timers  tasks  pauses   hooks");
         for st in stats {
             let hook_col = if st.hook_calls > 0 {
@@ -1904,5 +1959,28 @@ mod tests {
         assert_eq!(texts(&mut c).last().unwrap(), "42");
         c.submit("lua");
         assert!(texts(&mut c).last().unwrap().contains("usage: lua"));
+    }
+
+    #[test]
+    fn perf_lists_native_plugins_slowest_first() {
+        let row = |mod_id: &str, avg_ms, slowest_call: &str| NativePerfRow {
+            mod_id: mod_id.to_owned(),
+            avg_ms,
+            last_ms: avg_ms,
+            peak_ms: avg_ms,
+            slowest_call_ms: avg_ms,
+            slowest_call: slowest_call.to_owned(),
+        };
+        let mut c = console().with_native_perf(Arc::new(move || {
+            vec![row("idle", 0.0, ""), row("busy", 3.0, "event weather")]
+        }));
+        c.submit("perf");
+        let text: Vec<String> = c.view().lines.into_iter().map(|l| l.text).collect();
+        let at = |s: &str| text.iter().position(|l| l.contains(s)).unwrap();
+        assert!(at("busy") < at("idle"), "{text:?}");
+        assert!(text[at("busy")].contains("3.000 ms in event weather"));
+        assert!(text
+            .iter()
+            .any(|l| l.contains("own hooks are not included")));
     }
 }

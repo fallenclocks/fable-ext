@@ -1439,6 +1439,52 @@ pub(super) fn check_logs(mods_dir: &Path, proxy_ok: bool) -> DoctorCheck {
     c.detail(format!("Full log: {}", rel(mods_dir, &log)))
 }
 
+/// Most of a log that [`check_startup_times`] reads. Start-up lines are at its beginning.
+const STARTUP_LOG_BYTES: u64 = 2 * 1024 * 1024;
+
+/// How long the last start took, step by step, from the `fablex-timing` lines in
+/// `fablex.jsonl` (`#291`).
+pub(super) fn check_startup_times(mods_dir: &Path) -> Option<DoctorCheck> {
+    let log = mods_dir.join("_runtime").join("logs").join("fablex.jsonl");
+    let mut head = Vec::new();
+    fs::File::open(log)
+        .ok()?
+        .take(STARTUP_LOG_BYTES)
+        .read_to_end(&mut head)
+        .ok()?;
+    let mut total = None;
+    let mut steps = Vec::new();
+    for line in String::from_utf8_lossy(&head).lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if v["component"] != "fablex-timing" {
+            continue;
+        }
+        let (Some(step), Some(ms)) = (v["step"].as_str(), v["ms"].as_f64()) else {
+            continue;
+        };
+        match v["mod_id"].as_str() {
+            Some(mod_id) => steps.push(format!("{step} of '{mod_id}': {ms:.0} ms")),
+            None if step == "Total to the first frame" => total = Some(ms),
+            None => steps.push(format!("{step}: {ms:.0} ms")),
+        }
+    }
+    if steps.is_empty() {
+        return None;
+    }
+    let title = match total {
+        Some(ms) => format!(
+            "The last start took {:.1} s to the first frame",
+            ms / 1000.0
+        ),
+        None => "The last start did not reach its first frame".to_owned(),
+    };
+    let mut check = DoctorCheck::new("startup_times", Status::Info, title);
+    check.details = steps;
+    Some(check)
+}
+
 pub(super) fn check_crash_reports(mods_dir: &Path) -> DoctorCheck {
     let dir = mods_dir.join("_runtime").join("crash_reports");
     let mut zips: Vec<(SystemTime, PathBuf)> = list_dir(&dir)

@@ -582,6 +582,25 @@ impl IdSource for AddressingIds {
     }
 }
 
+/// The native rows of the console's `perf` command.
+pub(crate) fn native_perf_source(
+    timings: crate::timing::NativeTimings,
+) -> fablex_script::console::NativePerfSource {
+    Arc::new(move || {
+        let map = timings.lock().unwrap_or_else(|e| e.into_inner());
+        map.iter()
+            .map(|(mod_id, st)| fablex_script::console::NativePerfRow {
+                mod_id: mod_id.clone(),
+                avg_ms: st.avg_ms,
+                last_ms: st.last_ms,
+                peak_ms: st.peak_ms,
+                slowest_call_ms: st.slowest_call_ms,
+                slowest_call: st.slowest_call.clone(),
+            })
+            .collect()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

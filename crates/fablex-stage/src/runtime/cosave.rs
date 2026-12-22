@@ -1,5 +1,7 @@
 //! Co-save transaction lifecycle, pending reconciliation, recovery backups, and load/save hooks.
 
+use fablex_script::mod_config::log_slow_write;
+
 use super::*;
 
 pub const TOPIC_GAME_SAVING: &str = "fablex.game.saving";
@@ -1088,6 +1090,7 @@ pub(super) fn game_saving_locked_with_replaces(
         snap
     };
     let stripped_mod_items = capture.unwrap_or_default();
+    let write_started = Instant::now();
     let pending_header = match snapshot
         .save_to_file(&pending_path)
         .and_then(|()| CoSaveStore::read_header_from_file(&pending_path))
@@ -1098,6 +1101,7 @@ pub(super) fn game_saving_locked_with_replaces(
             return Err(e.to_string());
         }
     };
+    log_slow_write("co-save", &pending_path, write_started.elapsed());
     // A second capture of the same slot supersedes the first only after
     // successfully writing the replacement snapshot.
     let stripped_mod_items = rt
@@ -1407,8 +1411,10 @@ pub(super) fn game_saved_locked_with_hash(
             );
             store.set_content_ids(&rows);
         }
+        let write_started = Instant::now();
         rotate_cosave_backups(&sidecar, rt.boot_cfg.cosave_backup_count);
         let save_res = store.save_to_file(&sidecar);
+        log_slow_write("co-save", &sidecar, write_started.elapsed());
         if save_res.is_ok() {
             store.clear_journal();
         }
@@ -1645,11 +1651,12 @@ pub(super) fn bind_preserved(
     }
     let quarantining =
         rt.recovery_backups.get(&path_key(&record.sidecar_path)) == Some(&"fablex.corrupt");
+    let write_started = Instant::now();
     preserve_before_write(rt, &record.sidecar_path)?;
     if !quarantining {
         rotate_cosave_backups(&record.sidecar_path, rt.boot_cfg.cosave_backup_count);
     }
-    pairing::bind_pending_file_checked(
+    let bound = pairing::bind_pending_file_checked(
         &record.pending_path,
         &record.sidecar_path,
         hash,
@@ -1660,7 +1667,9 @@ pub(super) fn bind_preserved(
             record.previous_sidecar.as_ref()
         },
     )
-    .map_err(|err| err.to_string())
+    .map_err(|err| err.to_string());
+    log_slow_write("co-save", &record.sidecar_path, write_started.elapsed());
+    bound
 }
 
 pub(super) fn verify_selected(
