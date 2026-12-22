@@ -767,7 +767,8 @@ jobs:
 
           # A game that is as unhelpful as a real one (#395; see tests/dummy-dx12-host/src/real_game.rs).
           # Per runtime: a run that sets everything up, a new game, and a start that uses the
-          # address cache and the saves of the one before.
+          # address cache and the saves of the one before. The last one is in recon mode, which has
+          # to report the file calls that FableExt does not redirect (#394).
           foreach ($runtime in @("sledgehammer", "fablex")) {
             $realRun = Join-Path $stageRoot "run_start-up_$runtime"
             $realMods = Join-Path $realRun "FableExtMods"
@@ -778,6 +779,9 @@ jobs:
             Push-Location $realRun
             try {
               foreach ($run in @("set up", "new game", "next start")) {
+                if ($run -eq "next start") {
+                  Add-Content -Encoding UTF8 "$realMods/_config/fablex.toml" "[fablex]`nrecon = true"
+                }
                 # A new copy of the EXE loads at another address, except by chance (exit code 3).
                 foreach ($try in 1..5) {
                   Remove-Item "$realRun/dummy-dx12-host.exe" -Force -ErrorAction SilentlyContinue

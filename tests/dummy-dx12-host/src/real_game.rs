@@ -46,16 +46,20 @@ pub enum Part {
     /// The game also writes to a file that a mod replaces, and opens a file with the same
     /// path in another folder.
     OtherOpens,
+    /// The game also uses file functions that FableExt does not redirect. In recon mode they are
+    /// in the report. Without it, they are not hooked.
+    UnwatchedCalls,
 }
 
 impl Part {
-    const ALL: [(&'static str, Self); 6] = [
+    const ALL: [(&'static str, Self); 7] = [
         ("originals", Self::Originals),
         ("second-thread", Self::SecondThread),
         ("late-code", Self::LateCode),
         ("moved-address", Self::MovedAddress),
         ("managed-saves", Self::ManagedSaves),
         ("other-opens", Self::OtherOpens),
+        ("unwatched-calls", Self::UnwatchedCalls),
     ];
 
     pub fn parse(name: &str) -> Result<Self, String> {
@@ -80,6 +84,7 @@ const LOOSE_TABLE: &str = "Media/Data/Prices.bxml";
 const ARCHIVED_TABLE: &str = "Media/Data/Shops.bxml";
 const ARCHIVE: &str = "Media/Packages/Data.zip";
 const TITLE: &str = "Media/UI/Title.txt";
+const NO_FILE: &str = "Media/UI/NoSuchFile.txt";
 const GAME_TITLE: &str = "title of the game";
 const MOD_TITLE: &str = "title of the mod";
 const OTHER_TITLE: &str = "title of another program";
@@ -360,8 +365,13 @@ pub mod play {
     use std::sync::{Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
-    use windows::core::PCWSTR;
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::core::{s, w, HRESULT, HSTRING, PCSTR, PCWSTR};
+    use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, GENERIC_READ};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFile2, GetFileAttributesExW, GetFileExInfoStandard, FILE_SHARE_READ, OPEN_EXISTING,
+        WIN32_FILE_ATTRIBUTE_DATA,
+    };
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use windows::Win32::System::Memory::{
         VirtualProtect, PAGE_EXECUTE_READWRITE, PAGE_PROTECTION_FLAGS,
     };
@@ -486,6 +496,9 @@ pub mod play {
             if self.has(Part::OtherOpens) {
                 self.open_other_files();
             }
+            if self.has(Part::UnwatchedCalls) {
+                self.use_unwatched_functions()?;
+            }
             if self.has(Part::MovedAddress) {
                 let (shown, real) = (VTABLE_SHOWN.load(SeqCst), hero_vtable());
                 self.expect(shown == real, || {
@@ -496,7 +509,16 @@ pub mod play {
                 self.save_and_load()?;
             }
             self.stop();
+            if self.has(Part::UnwatchedCalls) && self.recon()? {
+                self.check_recon_report()?;
+            }
             self.check_game_files()
+        }
+
+        /// Whether the config file turns recon mode on.
+        fn recon(&self) -> Result<bool, String> {
+            let config = fs::read_to_string(self.folders.mods.join("_config/fablex.toml"));
+            Ok(config.map_err(|e| e.to_string())?.contains("recon = true"))
         }
 
         fn has(&self, part: Part) -> bool {
@@ -635,6 +657,75 @@ pub mod play {
             });
         }
 
+        /// Opens a file with `CreateFile2` and measures others with `GetFileAttributesExW`.
+        fn use_unwatched_functions(&mut self) -> Result<(), String> {
+            let recon = self.recon()?;
+            for name in [s!("CreateFile2"), s!("GetFileAttributesExW")] {
+                let hooked = is_hooked(name)?;
+                self.expect(hooked == recon, || {
+                    format!(
+                        "unwatched-calls: with recon = {recon}, a function has hooked = {hooked}"
+                    )
+                });
+            }
+
+            let title = self.folders.game.join(TITLE);
+            let opened = open_with_create_file2(&title);
+            self.expect(opened.is_ok(), || {
+                format!("unwatched-calls: CreateFile2 cannot open the title: {opened:?}")
+            });
+            let size = size_with_attributes(&title);
+            self.expect(size.is_ok_and(|size| size > 0), || {
+                format!("unwatched-calls: the title must have a size, got {size:?}")
+            });
+            let missing = size_with_attributes(&self.folders.game.join(NO_FILE));
+            self.expect(missing == Err(ERROR_FILE_NOT_FOUND.to_hresult()), || {
+                format!("unwatched-calls: a file that is not there must be \"not found\", got {missing:?}")
+            });
+            Ok(())
+        }
+
+        /// The report must have the calls of [`Self::use_unwatched_functions`].
+        fn check_recon_report(&mut self) -> Result<(), String> {
+            let path = self.folders.mods.join("_runtime/logs/recon_report.json");
+            let report = fs::read_to_string(&path).map_err(|e| format!("no recon report: {e}"))?;
+            let report: Value = serde_json::from_str(&report).map_err(|e| e.to_string())?;
+            let calls = &report["unwatched_file_calls"];
+            let functions = calls.as_array().map_or(0, Vec::len);
+            self.expect(functions == 4, || {
+                format!("unwatched-calls: the report must have 4 functions: {calls:#}")
+            });
+            // The game opens one file with CreateFile2, and searches no folder. FableExt searches
+            // the game's folder, and Windows must not use CreateFile2 inside CreateFileW.
+            for (function, count) in [("CreateFile2", 1), ("FindFirstFileExW", 0)] {
+                let mut entries = calls.as_array().into_iter().flatten();
+                let entry = entries.find(|entry| entry["function"] == function);
+                self.expect(entry.is_some_and(|e| e["in_game_folder"] == count), || {
+                    format!("unwatched-calls: the game called {function} {count} times: {calls:#}")
+                });
+            }
+            let replaced = self.has(Part::OtherOpens);
+            for (function, file, replaced) in [
+                ("CreateFile2", TITLE, replaced),
+                ("GetFileAttributesExW", TITLE, replaced),
+                ("GetFileAttributesExW", NO_FILE, false),
+            ] {
+                let path = self.folders.game.join(file);
+                let expected = json!({ "path": path, "replaced_by_mod": replaced });
+                let entry = calls.as_array().into_iter().flatten();
+                let paths = entry
+                    .filter(|entry| entry["function"] == function)
+                    .filter_map(|entry| entry["first_paths"].as_array());
+                let found = paths.flatten().any(|path| *path == expected);
+                self.expect(found, || {
+                    format!(
+                        "unwatched-calls: {function} {expected} is not in the report: {calls:#}"
+                    )
+                });
+            }
+            Ok(())
+        }
+
         /// Without FableExt, every file on the disk is the one the game left there.
         fn check_game_files(&mut self) -> Result<(), String> {
             if self.has(Part::Originals) {
@@ -733,6 +824,36 @@ pub mod play {
             });
             Ok(())
         }
+    }
+
+    /// Whether a Windows file function starts with the jump that a hook puts there.
+    fn is_hooked(name: PCSTR) -> Result<bool, String> {
+        // SAFETY: kernelbase.dll is always loaded, and `name` ends with NUL.
+        let function = unsafe {
+            let dll = GetModuleHandleW(w!("kernelbase.dll")).map_err(|e| e.to_string())?;
+            GetProcAddress(dll, name).ok_or("kernelbase.dll does not have the function")?
+        };
+        // SAFETY: code of a loaded DLL is readable.
+        let first = unsafe { (function as *const u8).read() };
+        Ok(matches!(first, 0xE9 | 0xEB))
+    }
+
+    fn open_with_create_file2(path: &Path) -> windows::core::Result<()> {
+        let path = HSTRING::from(path);
+        // SAFETY: `path` ends with NUL, and the handle is closed once.
+        unsafe {
+            let file = CreateFile2(&path, GENERIC_READ.0, FILE_SHARE_READ, OPEN_EXISTING, None)?;
+            CloseHandle(file)
+        }
+    }
+
+    fn size_with_attributes(path: &Path) -> Result<u32, HRESULT> {
+        let path = HSTRING::from(path);
+        let mut data = WIN32_FILE_ATTRIBUTE_DATA::default();
+        // SAFETY: `path` ends with NUL, and `data` is what this level fills in.
+        unsafe { GetFileAttributesExW(&path, GetFileExInfoStandard, (&raw mut data).cast()) }
+            .map_err(|e| e.code())?;
+        Ok(data.nFileSizeLow)
     }
 
     fn exe_base() -> Result<usize, String> {

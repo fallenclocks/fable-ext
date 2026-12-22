@@ -324,6 +324,17 @@ impl NotRedirected {
     }
 }
 
+/// Whose file a path names. See [`VfsOverrideTable::owner_of`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathOwner {
+    /// In the game folder, where a mod can replace it. `replaced_by_mod` says that one does.
+    Game { replaced_by_mod: bool },
+    /// In `FableExtMods`.
+    FableExt,
+    /// Outside the game folder.
+    Other,
+}
+
 impl Default for VfsOverrideTable {
     fn default() -> Self {
         Self::new(None)
@@ -524,6 +535,19 @@ impl VfsOverrideTable {
             },
         );
         Ok(f(target))
+    }
+
+    /// Whose file `raw` names, for calls that are not redirected. Counts no hit.
+    #[must_use]
+    pub fn owner_of(&self, raw: &[u16]) -> PathOwner {
+        if self.game_folders.is_in_mods_folder(raw) {
+            PathOwner::FableExt
+        } else if self.game_folders.contains(raw) {
+            let replaced_by_mod = self.index.load().resolve(raw).is_some();
+            PathOwner::Game { replaced_by_mod }
+        } else {
+            PathOwner::Other
+        }
     }
 
     /// Resolves a raw Windows or POSIX path against mounted VFS overrides.

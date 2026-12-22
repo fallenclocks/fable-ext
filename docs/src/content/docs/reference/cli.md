@@ -292,6 +292,8 @@ Supported `<REPORT_OR_EXE>` inputs (auto-detected):
 3. **Offline PE32+ `.exe` / `.dll`**: Pure-Rust zero-`unsafe` static IAT scanner inspecting `version.dll`, `winhttp.dll`, `dstorage.dll`, `dstoragecore.dll`, `sl.interposer.dll`, `steam_api64.dll`, `d3d12.dll`, and `dxgi.dll` to emit a full Day-1 triage decision without launching the game.
 4. **Raw `recon.log` fallback**: Parses `[timestamp] [category] detail` lines into a structured `ReconReport` (`schema_version: 1`) and computes triage recommendations.
 
+For a report from a running game, the output also has a "Not redirected" line for each file function that [FableExt counts but does not redirect](/architecture/day1-recon-playbook/#decision-tree-b-vfs-hook-strategy-recommended_vfs_strategy), with the first paths. `recon.log` has only the first call for each of these paths, so the counts from it are too low.
+
 Examples:
 
 ```bash

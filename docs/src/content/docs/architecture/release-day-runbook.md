@@ -81,6 +81,7 @@ Times are from the moment the game unlocks. They are targets taken from the dril
 | `test` | The in-game self-test: boot, frame hook, Lua and native mods, crash capture | See the [In-Game Self-Test](/architecture/in-game-self-test/) page |
 
 4. Paste `recon-summary.md` into the release-day tracking issue. It is on the clipboard and holds no strings, bytes or paths from the game.
+5. Do one start with [recon mode](/architecture/day1-recon-playbook/#step-1-enable-recon-mode--launch-windows--steam-deck--proton) on, load a save, quit from the game's menu, and run `fablex recon <game>\FableExtMods`. If a "Not redirected" line has an `in_game_folder` count that is not zero, and the paths below it are game assets, file an asset-loading issue to add the redirect for that call. Until then, a replaced file may not load or may be cut short.
 
 Expected on the first run: `world.hook` SKIPs (no lifecycle IDs yet) and `domains.contract` SKIPs.
 

@@ -1019,7 +1019,7 @@ unsafe extern "system" fn set_color_space1_detour(
 }
 
 /// Borrows a NUL-terminated wide string as a slice without copying (bounded at 32,768 units).
-unsafe fn pcwstr_as_slice<'a>(ptr: PCWSTR) -> Option<&'a [u16]> {
+pub(super) unsafe fn pcwstr_as_slice<'a>(ptr: PCWSTR) -> Option<&'a [u16]> {
     if ptr.0.is_null() {
         return None;
     }

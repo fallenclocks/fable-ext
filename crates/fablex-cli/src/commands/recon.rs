@@ -88,6 +88,30 @@ pub struct ReconTriageDecision {
     pub notes: Vec<String>,
 }
 
+/// The calls to one file function that FableExt does not redirect.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnwatchedFileCalls {
+    /// The name that Windows gives the function.
+    pub function: String,
+    /// All calls, except those for files in `FableExtMods`.
+    pub calls: u64,
+    /// Calls for a path in the game folder, where mods can replace files.
+    pub in_game_folder: u64,
+    /// Calls for a file that a loaded mod replaces. The game saw its own file instead.
+    pub replaced_by_mod: u64,
+    /// The first different paths in the game folder.
+    pub first_paths: Vec<UnwatchedPath>,
+}
+
+/// A path in the game folder that an unwatched function was called with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnwatchedPath {
+    /// The path as the game gave it.
+    pub path: String,
+    /// Whether a loaded mod replaced this file in one of the calls.
+    pub replaced_by_mod: bool,
+}
+
 /// Summary snapshot of observations gathered during a Recon Mode session (`recon_report.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconReport {
@@ -122,6 +146,10 @@ pub struct ReconReport {
     /// Observed `IDStorageFactory::OpenFile` paths / redirects.
     #[serde(default)]
     pub directstorage_events: Vec<String>,
+    /// Calls to file functions that FableExt does not redirect. A function that could not be
+    /// watched is missing here.
+    #[serde(default)]
+    pub unwatched_file_calls: Vec<UnwatchedFileCalls>,
     /// Observed signature scan outcomes.
     pub signature_hits: Vec<String>,
     /// Automated Day-1 triage decision derived from the report observations.
@@ -144,6 +172,7 @@ impl Default for ReconReport {
             dxgi_events: Vec::new(),
             vfs_events: Vec::new(),
             directstorage_events: Vec::new(),
+            unwatched_file_calls: Vec::new(),
             signature_hits: Vec::new(),
             triage: ReconTriageDecision::default(),
         }
@@ -438,6 +467,8 @@ pub fn compute_triage(report: &ReconReport) -> ReconTriageDecision {
         ));
     }
 
+    notes.extend(unwatched_file_notes(&report.unwatched_file_calls));
+
     notes.push(format!(
         "Telemetry totals: modules={}, vfs_events={}, directstorage_events={}, dxgi_events={}, signature_hits={}.",
         report.modules.len(),
@@ -453,6 +484,20 @@ pub fn compute_triage(report: &ReconReport) -> ReconTriageDecision {
         overlay_warnings,
         notes,
     }
+}
+
+fn unwatched_file_notes(all: &[UnwatchedFileCalls]) -> impl Iterator<Item = String> + '_ {
+    all.iter().filter(|c| c.in_game_folder > 0).map(|c| {
+        let effect = if c.function == "CreateFile2" {
+            "opens the game's own file, not the mod's"
+        } else {
+            "sees the game's own file, so a larger file from a mod may be cut short"
+        };
+        format!(
+            "{} is not redirected: {} of {} calls were for a path in the game folder, {} for a file that a loaded mod replaces. Such a call {effect}. If unwatched_file_calls lists game assets, FableExt needs a redirect for it.",
+            c.function, c.in_game_folder, c.calls, c.replaced_by_mod
+        )
+    })
 }
 
 fn parse_recon_log_text(text: &str) -> Option<ReconReport> {
@@ -521,6 +566,7 @@ fn parse_recon_log_text(text: &str) -> Option<ReconReport> {
                     report.directstorage_events.push(detail.to_string());
                 }
             }
+            "unwatched_file" => add_unwatched_path(&mut report, detail),
             "encrypted_archive" => {
                 report.encrypted_archives_detected = true;
             }
@@ -537,6 +583,29 @@ fn parse_recon_log_text(text: &str) -> Option<ReconReport> {
 
     report.triage = compute_triage(&report);
     Some(report)
+}
+
+/// Counts a path from `recon.log`, which has only the first call for each of the first paths.
+fn add_unwatched_path(report: &mut ReconReport, detail: &str) {
+    let Some((function, path)) = detail.split_once(' ') else {
+        return;
+    };
+    let all = &mut report.unwatched_file_calls;
+    let known = all.iter().position(|c| c.function == function);
+    let index = known.unwrap_or_else(|| {
+        all.push(UnwatchedFileCalls {
+            function: function.to_owned(),
+            ..UnwatchedFileCalls::default()
+        });
+        all.len() - 1
+    });
+    let entry = &mut all[index];
+    entry.calls += 1;
+    entry.in_game_folder += 1;
+    entry.first_paths.push(UnwatchedPath {
+        path: path.to_owned(),
+        replaced_by_mod: false,
+    });
 }
 
 fn parse_recon_log_line(line: &str) -> Option<(u64, &str, &str)> {
@@ -604,6 +673,20 @@ fn print_recon_human(source_path: &Path, mode: ReconSourceMode, report: &ReconRe
         report.directstorage_events.len(),
         report.signature_hits.len()
     );
+    for calls in &report.unwatched_file_calls {
+        println!(
+            "Not redirected: {} calls={} in_game_folder={} replaced_by_mod={}",
+            calls.function, calls.calls, calls.in_game_folder, calls.replaced_by_mod
+        );
+        for first in &calls.first_paths {
+            let mark = if first.replaced_by_mod {
+                " (a loaded mod replaces it)"
+            } else {
+                ""
+            };
+            println!("    - {}{mark}", first.path);
+        }
+    }
 }
 
 fn has_pe_dll(imports: &[PeImportEntry], dll: &str) -> bool {
