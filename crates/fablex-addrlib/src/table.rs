@@ -61,13 +61,14 @@ pub const ID_TABLE_READER_LEVEL: u32 = 2;
 // its signatures, one of which may be the disputed road.
 
 /// Keys of the table object this build knows.
-const TABLE_KEYS: [&str; 7] = [
+const TABLE_KEYS: [&str; 8] = [
     "format",
     "game",
     "table_version",
     "ids",
     "builds",
     "gameplay",
+    "save_folder",
     "min_reader",
 ];
 /// Keys of one ID this build knows.
@@ -302,6 +303,35 @@ pub struct PathArg {
     pub encoding: PathEncoding,
 }
 
+/// Where the game keeps its saves, so that a load or save without a path can be matched to a
+/// file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveFolder {
+    /// The folder. `%VAR%` is expanded, for example `%LOCALAPPDATA%\\Game\\Saves`. Its
+    /// subfolders count too.
+    pub path: String,
+    /// Which file names are saves (`*` and `?`), for a game that keeps index or settings files
+    /// among them. Every file counts when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<String>,
+}
+
+impl SaveFolder {
+    fn validate(&self) -> Result<(), String> {
+        if self.path.trim().is_empty() {
+            return Err("save_folder.path is empty".to_owned());
+        }
+        match self.files.as_deref() {
+            Some("") => Err("save_folder.files is empty".to_owned()),
+            Some(files) if files.contains(['/', '\\']) => Err(format!(
+                "save_folder.files '{files}' must be a file name pattern without folders"
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// RVAs for one exact game build (Sledgehammer's [`sledgehammer_scan::BuildEntry`]:
 /// `exe_version`, optional `steam_build_id`, `offsets`, and `held`: IDs withheld on
 /// this build, which fail to resolve on it under every policy).
@@ -325,6 +355,9 @@ pub struct IdTable {
     /// How the gameplay functions (`fablex.player`, `fablex.inventory`, ...) use the IDs.
     #[serde(default, skip_serializing_if = "GameplayBindings::is_empty")]
     pub gameplay: GameplayBindings,
+    /// Where the game keeps its saves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_folder: Option<SaveFolder>,
 }
 
 /// What [`IdTable::from_json`] deserializes: the top-level `min_reader` marker and the
@@ -343,6 +376,8 @@ struct RawTable {
     builds: BTreeMap<String, BuildEntry>,
     #[serde(default)]
     gameplay: GameplayBindings,
+    #[serde(default)]
+    save_folder: Option<SaveFolder>,
 }
 
 /// What [`IdTable::from_json_tolerant`] left out of a table it accepted.
@@ -470,6 +505,7 @@ impl IdTable {
             ids: BTreeMap::new(),
             builds: BTreeMap::new(),
             gameplay: GameplayBindings::default(),
+            save_folder: None,
         }
     }
 
@@ -496,6 +532,7 @@ impl IdTable {
             ids,
             builds,
             gameplay,
+            save_folder,
         } = raw;
         let table = Self {
             format,
@@ -504,6 +541,7 @@ impl IdTable {
             ids,
             builds,
             gameplay,
+            save_folder,
         };
         table.validate()?;
         Ok(table)
@@ -529,6 +567,7 @@ impl IdTable {
     /// - an ID whose signatures were all left out stays usable on the builds that store
     ///   an offset for it, and is left out when no build does;
     /// - a stored offset is left out when its ID is unknown or its value cannot be read;
+    /// - a `save_folder` this build cannot read is ignored;
     /// - a gameplay recipe is left out when it cannot be read, breaks a rule, or uses an ID
     ///   or a recipe that was left out.
     ///
@@ -642,6 +681,15 @@ impl IdTable {
             }
         };
 
+        // Without it, a load that gives no path pauses co-save writes, as it did before.
+        let save_folder = root
+            .get("save_folder")
+            .and_then(|v| serde_json::from_value::<SaveFolder>(v.clone()).ok())
+            .filter(|folder| folder.validate().is_ok());
+        if save_folder.is_none() && root.get("save_folder").is_some_and(|v| !v.is_null()) {
+            report.ignored_keys.insert("save_folder".to_owned());
+        }
+
         let table = Self {
             format: ID_TABLE_FORMAT,
             game,
@@ -649,6 +697,7 @@ impl IdTable {
             ids,
             builds,
             gameplay,
+            save_folder,
         };
         table.validate_rules(true)?;
         Ok((table, report))
@@ -708,6 +757,9 @@ impl IdTable {
         }
         if self.table_version == 0 {
             return bad("table_version must be at least 1".to_owned());
+        }
+        if let Some(Err(why)) = self.save_folder.as_ref().map(SaveFolder::validate) {
+            return bad(why);
         }
         for (name, entry) in &self.ids {
             if !is_valid_id_name(name) {

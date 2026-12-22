@@ -477,7 +477,7 @@ autocomplete, and a test checks it against the functions that really exist at ru
 
 ## `fablex save`
 
-Look inside the `.fablex` co-save files that FableExt keeps next to each game save. `show`, `diff`, `verify` and `park --list` only read. The others write files.
+Look inside the `.fablex` co-save files that FableExt keeps in `FableExtMods/_saves`, one for each game save. `show`, `diff`, `verify` and `park --list` only read. The others write files.
 
 ```bash
 fablex save show   <save>.fablex [--json]                  # header, pairing and what each mod stores
@@ -487,7 +487,7 @@ fablex save park   <save>.fablex [--list | --drop <mod_id>] [--json]
 fablex save migrate <save>.fablex --mods <mods_dir> [--dry-run] [--json]
 fablex save backup  <save>.fablex [-o <path>] [--include-save] [--json]
 fablex save restore <backup> [--to <path>] [--force] [--json]
-fablex save recover <save_dir> [--apply] [--json]
+fablex save recover FableExtMods/_saves [--apply] [--json]
 ```
 
 - `show` prints the format version, the save it is paired with, and each mod's keys and sizes.
@@ -497,7 +497,8 @@ fablex save recover <save_dir> [--apply] [--json]
 - `migrate` runs the [`cosave.migrations`](/reference/schemas/#1-mod-manifest-manifestschemajson) steps of the installed mods on the file. `--dry-run` shows the result without writing.
 - `backup` checks the co-save and copies it to `<save>.fablex.bak.<time>`. `--include-save` copies the game save too.
 - `restore` puts a backup back and keeps the file it replaces. It refuses a backup made for a different game save unless you pass `--force`.
-- `recover` looks through a save folder for damaged co-saves and leftover files. It only reports, unless you pass `--apply`: then it sets damaged files aside, restores the newest good backup and removes leftover temporary files.
+- `migrate` and `backup` also take a game save instead of its co-save. `backup` then needs to run in the game folder.
+- `recover` looks through the co-save folder for damaged co-saves and leftover files. It only reports, unless you pass `--apply`: then it sets damaged files aside, restores the newest good backup and removes leftover temporary files.
 
 ## `fablex test`
 

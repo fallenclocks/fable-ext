@@ -165,9 +165,9 @@ fn audit(table: &super::IdTable, image: Option<&PeImage<'_>>, digest: Option<&st
         }
         if matches!(id, "game.load_game" | "game.save_game") {
             if let Some(e) = entry {
-                if e.path_arg.is_none() {
+                if e.path_arg.is_none() && table.save_folder.is_none() {
                     warnings.push(format!(
-                        "{id}: path_arg absent. Confirm how the save path is supplied."
+                        "{id}: no path_arg, and the table has no save_folder. FableExt cannot tell which save is meant."
                     ));
                 }
                 if id == "game.save_game" && e.success_return.is_none() {

@@ -1588,7 +1588,7 @@ mod tests {
             forzatech_bridge::frame::on_present();
             assert_eq!(eval("return READY"), serde_json::json!(1));
 
-            // A save with a path from the hooked call writes the co-save next to it.
+            // A save with a path from the hooked call writes its co-save.
             let slot1 = saves.join("slot1.sav");
             fs::write(&slot1, b"save").unwrap();
             push_event(LifecycleEvent {
@@ -1597,7 +1597,7 @@ mod tests {
             });
             forzatech_bridge::frame::on_present();
             assert_eq!(eval("return SAVED"), serde_json::json!(1));
-            assert!(saves.join("slot1.fablex").is_file());
+            assert!(cosave_in(&saves, "slot1.sav", "").is_file());
 
             // Without a path, the newest file in lifecycle.save_dir is used.
             std::thread::sleep(std::time::Duration::from_millis(30));
@@ -1607,7 +1607,7 @@ mod tests {
                 path: None,
             });
             forzatech_bridge::frame::on_present();
-            assert!(saves.join("slot2.fablex").is_file());
+            assert!(cosave_in(&saves, "slot2.sav", "").is_file());
 
             // A later load in the same batch makes an after-only save unsafe,
             // even if the newest-file fallback resolves the slot.
@@ -1622,12 +1622,37 @@ mod tests {
                 path: Some(slot1),
             });
             forzatech_bridge::frame::on_present();
-            assert!(!saves.join("slot3.fablex").exists());
+            assert!(!cosave_in(&saves, "slot3.sav", "").exists());
             assert_eq!(eval("return SAVED"), serde_json::json!(2));
             assert_eq!(eval("return LOADED"), serde_json::json!(1));
 
             forzatech_bridge::frame::on_process_exit();
         });
+    }
+
+    /// The co-save folder of the installation that a test made next to (or above) `save`,
+    /// ready for the test to put files in.
+    fn cosave_folder_for(save: &std::path::Path) -> fablex_sdk::CoSaveFolder {
+        let mut mods = save.ancestors().map(|dir| dir.join("FableExtMods"));
+        let mods = mods.find(|dir| dir.is_dir()).expect("no installation");
+        let folder = fablex_sdk::CoSaveFolder::new(&mods);
+        folder.prepare(save).unwrap();
+        folder
+    }
+
+    fn cosave_path_for_save(save: &std::path::Path) -> std::path::PathBuf {
+        cosave_folder_for(save).cosave_path(save)
+    }
+
+    fn pending_cosave_path_for_save(save: &std::path::Path) -> std::path::PathBuf {
+        cosave_folder_for(save).pending_path(save)
+    }
+
+    /// The co-save of `saves/name`, or a file kept beside it (`.corrupt`, `.unread`).
+    fn cosave_in(saves: &std::path::Path, name: &str, suffix: &str) -> std::path::PathBuf {
+        let mut path = cosave_path_for_save(&saves.join(name)).into_os_string();
+        path.push(suffix);
+        path.into()
     }
 
     mod pending_save;
@@ -1671,11 +1696,8 @@ mod tests {
             forzatech_bridge::frame::on_present();
             forzatech_bridge::frame::on_present();
 
-            let sidecar = saves.join("slot1.fablex");
-            assert!(
-                sidecar.is_file(),
-                "Level 0 trigger must produce slot1.fablex"
-            );
+            let sidecar = cosave_in(&saves, "slot1.sav", "");
+            assert!(sidecar.is_file(), "Level 0 trigger must write a co-save");
             let expected_hash = fablex_sdk::hash_file_sha256(&slot).unwrap();
             let hdr = fablex_sdk::CoSaveStore::read_header_from_file(&sidecar).unwrap();
             assert_eq!(hdr.save_hash, Some(expected_hash));
@@ -1856,7 +1878,7 @@ mod tests {
             host.exec_in_mod("keeper", "set_gold", "GOLD = 1234")
                 .unwrap();
             let sidecar = notify_game_saved(&save).unwrap();
-            assert_eq!(sidecar, saves.join("slot1.fablex"));
+            assert_eq!(sidecar, cosave_in(&saves, "slot1.sav", ""));
             assert!(sidecar.is_file());
 
             // A fresh session starts empty until the game loads that save.
@@ -1876,9 +1898,9 @@ mod tests {
             assert_eq!(eval("return GOLD"), serde_json::json!(-1));
 
             // A corrupt sidecar is moved aside and never blocks the load.
-            fs::write(saves.join("slot1.fablex"), b"garbage").unwrap();
+            fs::write(cosave_in(&saves, "slot1.sav", ""), b"garbage").unwrap();
             notify_game_loaded(&save).unwrap();
-            assert!(saves.join("slot1.fablex.corrupt").is_file());
+            assert!(cosave_in(&saves, "slot1.sav", ".corrupt").is_file());
             assert_eq!(eval("return GOLD"), serde_json::json!(-1));
             let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
             assert!(log.contains("FX-E403"));
@@ -1887,13 +1909,13 @@ mod tests {
             // the next save refuses to move or replace a directory.
             let locked = saves.join("slot3.sav");
             fs::write(&locked, b"x").unwrap();
-            fs::create_dir_all(saves.join("slot3.fablex")).unwrap();
+            fs::create_dir_all(cosave_in(&saves, "slot3.sav", "")).unwrap();
             notify_game_loaded(&locked).unwrap();
-            assert!(saves.join("slot3.fablex").is_dir());
-            assert!(!saves.join("slot3.fablex.corrupt").exists());
+            assert!(cosave_in(&saves, "slot3.sav", "").is_dir());
+            assert!(!cosave_in(&saves, "slot3.sav", ".corrupt").exists());
             assert!(notify_game_saved(&locked).is_err());
-            assert!(saves.join("slot3.fablex").is_dir());
-            assert!(!saves.join("slot3.fablex.unread").exists());
+            assert!(cosave_in(&saves, "slot3.sav", "").is_dir());
+            assert!(!cosave_in(&saves, "slot3.sav", ".unread").exists());
             shutdown_runtime();
         });
     }
@@ -1940,7 +1962,7 @@ mod tests {
                 serde_json::json!([111, "paired", "paired"])
             );
 
-            // Row 2 (Repaired / FX-I034): rename slot1.sav -> rotated.sav while slot1.fablex remains.
+            // Row 2 (Repaired / FX-I034): rename slot1.sav -> rotated.sav while its co-save remains.
             let rotated = saves.join("rotated.sav");
             fs::copy(&slot1, &rotated).unwrap();
             notify_game_loaded(&rotated).unwrap();
@@ -1957,7 +1979,7 @@ mod tests {
             assert!(log.contains("FX-I034"), "expected FX-I034 in log");
 
             // Cancelled save (Finalize::Discard): before-save writes .pending, save bytes stay
-            // unchanged, after-save discards .pending and leaves slot1.fablex at 111.
+            // unchanged, after-save discards .pending and leaves its co-save at 111.
             host.exec_in_mod(
                 "keeper",
                 "set_cancel",
@@ -2544,7 +2566,7 @@ mod tests {
                 assert_eq!(boot_stage(), BootStage::NotBooted);
                 assert!(active_script_host().is_none());
 
-                let sidecar = fablex_sdk::cosave_path_for_save(&save_file);
+                let sidecar = cosave_path_for_save(&save_file);
                 assert!(
                     sidecar.is_file(),
                     "co-save must be written on same-frame save+exit ({runtime_name})"

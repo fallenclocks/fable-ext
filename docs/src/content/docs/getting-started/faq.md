@@ -7,17 +7,15 @@ Answers marked **To confirm in Early Access** depend on how the game itself beha
 
 ## Does Steam Cloud sync my mod data?
 
-Mods keep their save data in a **co-save**: a file named `<save>.fablex` next to each game save. FableExt never writes to the game's own save files.
+Mods keep their save data in a **co-save**: one file for each game save, in `FableExtMods/_saves`. FableExt never writes in the game's own save folder.
 
-Steam Cloud syncs the files the game tells it to. Whether that includes `.fablex` files depends on the game's cloud rules. **To confirm in Early Access.**
-
-If the co-save does not sync and you play on two PCs:
+No. Steam Cloud syncs the files the game tells it to, and `FableExtMods` is not one of them. If you play on two PCs:
 
 - The game save moves to the other PC, but the mod data stays behind. On the other PC, mods either start with no data for that save or keep the data from the last time you played there.
 - Nothing breaks and the game save is never damaged. The only loss is mod data, such as a mod's counters or settings for that save.
-- To keep both in step, copy the `.fablex` files along with the saves.
+- To keep both in step, copy the folder `FableExtMods/_saves` to the other PC. FableExt matches the files in it to the saves by their contents, so the folder names do not matter.
 
-`fablex doctor` warns when a save is newer than its co-save (check `cosave_sync`), which is how this usually shows up. The check needs the game's save folder: set `save_dir` under `[lifecycle]` in `FableExtMods/_config/fablex.toml` (see [Runtime config](/reference/runtime-config/)).
+`fablex doctor` warns when a save has changed and no co-save belongs to it (check `cosave_sync`), which is how this usually shows up.
 
 ## Do achievements still work with FableExt?
 

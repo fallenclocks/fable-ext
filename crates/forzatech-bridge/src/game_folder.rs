@@ -9,6 +9,17 @@ use std::path::{Path, PathBuf};
 use crate::build_id::steam_install_dir;
 use crate::vfs::{fold_unit, is_separator, path_to_wide, strip_long_path_prefix, trim_wide};
 
+/// Whether a `CreateFileW` call with this access can read the file's data. A check that a file
+/// exists, or a look at its size, asks for less.
+#[must_use]
+pub const fn reads_file(desired_access: u32) -> bool {
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_ALL: u32 = 0x1000_0000;
+    const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
+    const FILE_READ_DATA: u32 = 0x0001;
+    desired_access & (GENERIC_READ | GENERIC_ALL | MAXIMUM_ALLOWED | FILE_READ_DATA) != 0
+}
+
 /// Whether a `CreateFileW` call with these arguments could change the file it opens: any
 /// write, delete or owner right, or a disposition that creates or empties the file.
 /// `OPEN_ALWAYS` alone is a read, because the mod's file already exists.
@@ -338,5 +349,17 @@ mod tests {
             assert!(off());
         });
         assert!(!off());
+    }
+
+    #[test]
+    fn only_opens_that_can_read_the_data_count_as_reads() {
+        // GENERIC_READ, what C++ streams ask for, and FILE_READ_DATA alone.
+        for access in [0x8000_0000, 0x8010_0080, 0x0001] {
+            assert!(reads_file(access), "{access:#x}");
+        }
+        // Existence and size checks: nothing, FILE_READ_ATTRIBUTES, and writing only.
+        for access in [0, 0x0080, 0x4000_0000] {
+            assert!(!reads_file(access), "{access:#x}");
+        }
     }
 }

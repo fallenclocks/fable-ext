@@ -65,7 +65,7 @@ end
 
 ## Recipe 4: Quest Stage Listeners & Co-Save Persistence (`world` + `npc_social`)
 
-Track custom quest milestones inside `<save_slot>.fablex` without altering vanilla save binaries:
+Track custom quest milestones in the co-save without altering vanilla save binaries:
 
 ```lua
 function on_world_ready()

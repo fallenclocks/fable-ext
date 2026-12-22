@@ -386,7 +386,7 @@ fn run_checks(opts: &DoctorOptions, allow_writes: bool) -> DoctorReport {
     if let Some(c) = check_native_dll_deps(&game_dir, &mods_dir, manager) {
         checks.push(c);
     }
-    if let Some(c) = config.save_dir.as_deref().and_then(check_cosave_sync) {
+    if let Some(c) = check_cosave_sync(&mods_dir) {
         checks.push(c);
     }
     let (boot_check, proxy_boot_val, last_boot_val) = check_boot_status(&mods_dir);
@@ -1009,8 +1009,6 @@ struct RuntimeConfig {
     allowed_exes: Option<Vec<String>>,
     safety: SafetySwitches,
     selftest: bool,
-    /// `[lifecycle] save_dir`, `%VAR%` expanded.
-    save_dir: Option<PathBuf>,
 }
 
 impl RuntimeConfig {
@@ -1042,11 +1040,6 @@ impl RuntimeConfig {
                     .and_then(|s| s.get("enabled"))
                     .and_then(toml::Value::as_bool)
                     .unwrap_or(false);
-                cfg.save_dir = v
-                    .get("lifecycle")
-                    .and_then(|l| l.get("save_dir"))
-                    .and_then(toml::Value::as_str)
-                    .map(|d| PathBuf::from(expand_env_vars(d)));
             }
         }
         cfg

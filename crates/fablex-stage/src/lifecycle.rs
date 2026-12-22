@@ -19,9 +19,12 @@
 //! thread and avoids re-entering the runtime from inside game code.
 //!
 //! Save and load need the save file's path. The ID table can say which register
-//! argument holds it (`path_arg` on the ID). Only a save can fall back to the newest
-//! file in `[lifecycle] save_dir`. An unidentified load detaches the previous store
-//! and pauses new co-save writes until a load identifies the file (`FX-W060`).
+//! argument holds it (`path_arg` on the ID). A function that takes a slot number or an
+//! object has no such argument. Then the table's `save_folder` (or `[lifecycle] save_dir`)
+//! helps: a save is the newest file in that folder, and a load is the one save file the
+//! game reads between the call and the world being ready. If it reads none or several, the
+//! load detaches the previous store and pauses new co-save writes until a load identifies
+//! the file (`FX-W060`).
 //!
 //! On Windows x86_64, the detours capture and forward eight integer/pointer arguments (four
 //! registers and four stack slots), `xmm0..xmm3` floating-point arguments, and both `rax` and
@@ -33,9 +36,10 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use fablex_addrlib::{Addressing as _, PathArg, PathEncoding, SuccessReturn};
+use fablex_bridge_api::save_name_matches;
 
 use crate::addressing::AddressingHost;
 
@@ -257,6 +261,10 @@ fn forward_frame(kind: LifecycleKind, frame: &mut fablex_addrlib::RawCallFrame) 
     let original = ORIGINALS[kind.index()].load(Ordering::Acquire);
 
     if kind != LifecycleKind::Saved {
+        if kind == LifecycleKind::Loaded {
+            // The function may take a slot number: then the save is the file it reads.
+            fablex_bridge_api::level0_save_observer().watch_load();
+        }
         call_original_frame(original, frame);
         push_event(LifecycleEvent { kind, path });
         return;
@@ -747,22 +755,29 @@ pub(crate) fn is_game_save_name(path: &Path) -> bool {
     })
 }
 
-/// The newest regular file in `dir` that is not a FableExt co-save, for games whose
-/// save function does not take a path.
+/// How deep below the save folder a save may be (a folder per user, then one per slot).
+const SAVE_FOLDER_DEPTH: usize = 4;
+
+/// The newest game save in `dir` and its subfolders, for games whose save function does not
+/// take a path. `files` is the file name pattern of the ID table's `save_folder`.
 #[must_use]
-pub fn newest_save_in(dir: &Path) -> Option<PathBuf> {
-    std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|e| is_game_save_name(Path::new(&e.file_name())))
-        .filter_map(|e| {
-            let meta = e.metadata().ok()?;
-            meta.is_file()
-                .then(|| Some((meta.modified().ok()?, e.path())))
-                .flatten()
-        })
-        .max_by_key(|(t, _)| *t)
-        .map(|(_, p)| p)
+pub fn newest_save_in(dir: &Path, files: Option<&str>) -> Option<PathBuf> {
+    fn newest(dir: &Path, files: Option<&str>, depth: usize) -> Option<(SystemTime, PathBuf)> {
+        let entries = std::fs::read_dir(dir).ok()?.filter_map(Result::ok);
+        entries
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let meta = entry.metadata().ok()?;
+                if meta.is_dir() {
+                    return newest(&entry.path(), files, depth.checked_sub(1)?);
+                }
+                let is_save = is_game_save_name(Path::new(&name))
+                    && files.is_none_or(|p| save_name_matches(&name.to_string_lossy(), p));
+                (meta.is_file() && is_save).then_some((meta.modified().ok()?, entry.path()))
+            })
+            .max_by_key(|(modified, _)| *modified)
+    }
+    newest(dir, files, SAVE_FOLDER_DEPTH).map(|(_, path)| path)
 }
 
 /// Expands `%VAR%` references (Windows style) in a configured path.
@@ -843,7 +858,10 @@ mod tests {
         ] {
             std::fs::write(dir.path().join(format!("new.{suffix}")), b"c").unwrap();
         }
-        assert_eq!(newest_save_in(dir.path()), Some(dir.path().join("new.sav")));
+        assert_eq!(
+            newest_save_in(dir.path(), None),
+            Some(dir.path().join("new.sav"))
+        );
     }
 
     static SAVE_DETOUR_TEST_LOCK: Mutex<()> = Mutex::new(());

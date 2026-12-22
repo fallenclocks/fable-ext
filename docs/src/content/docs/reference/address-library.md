@@ -317,11 +317,26 @@ Save and load need the save file's path. `path_arg` on the ID says which argumen
 }
 ```
 
-`index` counts integer arguments from 0 (`rcx`, `rdx`, `r8`, `r9`, then stack arguments up to 7); `encoding` is `utf8` or `utf16`. A save hook without a path can use the newest file in `[lifecycle] save_dir` in `fablex.toml`. A load needs the actual path. If the load hook cannot supply it, FableExt pauses new co-save writes until a load identifies the file (`FX-W060`).
+`index` counts integer arguments from 0 (`rcx`, `rdx`, `r8`, `r9`, then stack arguments up to 7); `encoding` is `utf8` or `utf16`. If a function takes a slot number or an object instead of a path, leave `path_arg` out and give the table a [save folder](#save-folder).
 
 Optional `success_return` on `game.save_game` (`"non_zero"`, `"zero"`, or `"bool_true"`) tells FableExt how to tell whether the game's save succeeded from its return value. When absent, every return counts as success. When present and the save returns failure, FableExt closes the save boundary (`sledgehammer_io::save` on the Sledgehammer runtime) with `succeeded = false`, logs a warning, skips `on_save`, and leaves any previous co-save untouched.
 
 A fourth reserved ID, `game.update`, names the game function that updates the world once per frame. When the ID table has it, mods tick from there instead of from DXGI `Present`, so `on_tick` runs on the thread that changes the game's state. Without it, or while the game does not call it for a second, `Present` ticks mods. Players can turn it off with [`[boot] tick_source = "present"`](/reference/runtime-config/#keys).
+
+### Save folder
+
+`save_folder` is a top-level key of the table. It tells FableExt where the game keeps its saves, for save and load functions without a `path_arg`:
+
+```json nocheck
+"save_folder": { "path": "%LOCALAPPDATA%\\Fable\\Saves", "files": "*.sav" }
+```
+
+- `path` is the folder. `%VAR%` is expanded. Saves can be in subfolders, up to four levels down.
+- `files` is optional. It says which file names are saves, with `*` for any run of characters and `?` for one. Set it when the folder also holds other files, such as the index of a managed save folder.
+
+After a save, FableExt takes the newest matching file. For a load, it takes the one matching file that the game reads between the call of `game.load_game` and `game.world_loaded`. If the game reads two or more, FableExt cannot know which one it loaded, so it pauses new co-save writes until a load it can identify (`FX-W060`). Then narrow `files`, or choose a function that reads only the save it loads.
+
+A player can replace the path with [`[lifecycle] save_dir`](/reference/runtime-config/#keys). Older FableExt builds ignore the key.
 
 A lifecycle function must take only integer or pointer arguments (at most eight) and return nothing or an integer: the hook forwards exactly that. The IDs are found on release day with [`fablex addrlib find`](/reference/cli/#fablex-addrlib), as described in the [Release-Day Runbook](/architecture/release-day-runbook/).
 

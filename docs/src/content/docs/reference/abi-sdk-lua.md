@@ -46,7 +46,7 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
   - `cosave()` and per-actor `cosave().actor(id)`
 - **Layered TOML Config:** Reads immutable `<mod_id>/config.defaults.toml` merged with mutable `FableExtMods/_config/<mod_id>.toml` (atomic temp-file write + rename for MO2 Overwrite safety).
 - **Keybinds:** `KeybindDescriptor` matching `manifest.schema.json` keybind definitions.
-- **Co-Save Persistence (`CoSaveStore`):** Sidecar `<save_slot>.fablex` format (`FXCS` magic, format v3 with a 160-byte header, SHA-256 save-bytes pairing, per-actor entries, and per-mod schema ledger; v1 and v2 still load and upgrade to v3; CRC32 integrity, atomic temp+rename) storing namespaced `<mod_id>:<slug>` binary entries without touching vanilla save files.
+- **Co-Save Persistence (`CoSaveStore`):** `.fablex` file format (`FXCS` magic, format v3 with a 160-byte header, SHA-256 save-bytes pairing, per-actor entries, and per-mod schema ledger; v1 and v2 still load and upgrade to v3; CRC32 integrity, atomic temp+rename) storing namespaced `<mod_id>:<slug>` binary entries without touching vanilla save files.
 
 ## LuaLS Stubs (`fablex_api.lua`)
 

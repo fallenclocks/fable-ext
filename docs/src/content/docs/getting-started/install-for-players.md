@@ -85,4 +85,4 @@ FableExt isn't code-signed. Every release lists SHA-256 hashes so you can check 
 
 ## Uninstall
 
-Close the game. Remove only the proxy you installed for FableExt after checking that it still matches your runtime ZIP. Leave modified or unfamiliar files in place. Remove the runtime and any ID table mod through the manager that installed them. For a manual install, back up the `FableExtMods` folder before removing it. Keep your saves and their adjacent `.fablex` files together.
+Close the game. Remove only the proxy you installed for FableExt after checking that it still matches your runtime ZIP. Leave modified or unfamiliar files in place. Remove the runtime and any ID table mod through the manager that installed them. For a manual install, back up the `FableExtMods` folder before removing it. The mod data of your saves is in `FableExtMods/_saves`: keep that folder if you may install FableExt again.

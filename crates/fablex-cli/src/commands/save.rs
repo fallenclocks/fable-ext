@@ -9,8 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fablex_scene::{check_mods_dir, SceneCheckOptions};
 use fablex_sdk::{
-    cosave_path_for_save, hash_file_sha256, CoSaveHeader, CoSaveJournalEntry, CoSaveStore,
-    ModMigrationReport, ModMigrationStatus,
+    cosave_path_for_save, hash_file_sha256, CoSaveFolder, CoSaveHeader, CoSaveJournalEntry,
+    CoSaveStore, ModMigrationReport, ModMigrationStatus,
 };
 use serde::Serialize;
 
@@ -693,21 +693,21 @@ struct SaveMigrateReport {
     errors: Vec<SaveMigrateErrorRow>,
 }
 
-fn resolve_cosave_target(file: &Path) -> PathBuf {
+/// The co-save to work on: `file` itself, or the co-save of the game save `file` in the
+/// installation at `mods_dir` (or beside the save, where test versions kept it).
+fn resolve_cosave_target(file: &Path, mods_dir: &Path) -> PathBuf {
     let is_cosave = file
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case(fablex_sdk::COSAVE_EXTENSION));
     if is_cosave {
-        file.to_path_buf()
-    } else {
-        let derived = cosave_path_for_save(file);
-        if derived.is_file() {
-            derived
-        } else {
-            file.to_path_buf()
-        }
+        return file.to_path_buf();
     }
+    let beside = || Some(cosave_path_for_save(file)).filter(|path| path.is_file());
+    CoSaveFolder::new(mods_dir)
+        .find(file)
+        .or_else(beside)
+        .unwrap_or_else(|| file.to_path_buf())
 }
 
 fn cmd_migrate(
@@ -716,7 +716,7 @@ fn cmd_migrate(
     dry_run: bool,
     json: bool,
 ) -> Result<ExitCode, String> {
-    let cosave_path = resolve_cosave_target(file);
+    let cosave_path = resolve_cosave_target(file, mods_dir);
     let original = CoSaveStore::load_from_file(&cosave_path)
         .map_err(|e| format!("failed to load co-save '{}': {e}", cosave_path.display()))?;
     // Player-disabled mods don't run, so their data is not migrated (the runtime would not either).
@@ -826,6 +826,9 @@ fn unix_secs_now() -> u64 {
 }
 
 fn paired_save_for_cosave(cosave: &Path) -> Option<PathBuf> {
+    if let Some(save) = CoSaveFolder::save_of(cosave) {
+        return Some(save);
+    }
     let name = cosave.file_name()?.to_str()?;
     let lower = name.to_ascii_lowercase();
     let suffix = format!(".{}", fablex_sdk::COSAVE_EXTENSION);
@@ -881,7 +884,7 @@ fn cmd_backup(
     include_save: bool,
     json: bool,
 ) -> Result<ExitCode, String> {
-    let cosave_path = resolve_cosave_target(file);
+    let cosave_path = resolve_cosave_target(file, Path::new("FableExtMods"));
     let header = CoSaveStore::read_header_from_file(&cosave_path).map_err(|e| {
         format!(
             "refusing to back up invalid co-save '{}': {e}",
@@ -1133,17 +1136,31 @@ fn cmd_recover(save_dir: &Path, apply: bool, json: bool) -> Result<ExitCode, Str
         ));
     }
 
-    let mut backups_by_cosave: BTreeMap<String, Vec<(u64, u64, PathBuf)>> = BTreeMap::new();
-    let mut cosaves_seen: BTreeSet<String> = BTreeSet::new();
+    let mut backups_by_cosave: BTreeMap<PathBuf, Vec<(u64, u64, PathBuf)>> = BTreeMap::new();
+    let mut cosaves_seen: BTreeSet<PathBuf> = BTreeSet::new();
     let mut stale_tmps: Vec<PathBuf> = Vec::new();
     let mut pending_files: Vec<PathBuf> = Vec::new();
 
-    let mut entries: Vec<PathBuf> = fs::read_dir(save_dir)
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(save_dir)
         .map_err(|e| format!("failed reading '{}': {e}", save_dir.display()))?
         .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .collect();
+    {
+        let path = entry.path();
+        if path.is_dir() {
+            // `FableExtMods/_saves` has a folder for each folder with game saves.
+            entries.extend(
+                fs::read_dir(&path)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path()),
+            );
+        } else {
+            entries.push(path);
+        }
+    }
+    entries.retain(|path| path.is_file());
     entries.sort();
 
     for path in entries {
@@ -1152,6 +1169,7 @@ fn cmd_recover(save_dir: &Path, apply: bool, json: bool) -> Result<ExitCode, Str
         };
         let lower = name.to_ascii_lowercase();
         if let Some(base) = parse_rolling_backup_base(name) {
+            let base = path.with_file_name(base);
             cosaves_seen.insert(base.clone());
             if let Ok(hdr) = CoSaveStore::read_header_from_file(&path) {
                 if CoSaveStore::load_from_file(&path).is_ok() {
@@ -1163,7 +1181,7 @@ fn cmd_recover(save_dir: &Path, apply: bool, json: bool) -> Result<ExitCode, Str
                 }
             }
         } else if lower.ends_with(".fablex") {
-            cosaves_seen.insert(name.to_owned());
+            cosaves_seen.insert(path);
         } else if lower.ends_with(".fablex.tmp") {
             stale_tmps.push(path);
         } else if lower.ends_with(".fablex.pending") {
@@ -1174,9 +1192,12 @@ fn cmd_recover(save_dir: &Path, apply: bool, json: bool) -> Result<ExitCode, Str
     let mut slots = Vec::new();
     let mut actions = Vec::new();
 
-    for cosave_name in cosaves_seen {
-        let cosave_path = save_dir.join(&cosave_name);
-        let mut candidates = backups_by_cosave.remove(&cosave_name).unwrap_or_default();
+    for cosave_path in cosaves_seen {
+        let cosave_name = cosave_path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        let mut candidates = backups_by_cosave.remove(&cosave_path).unwrap_or_default();
         // Sort newest-first by written_unix_ms, then checkpoint, then path.
         candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
         let valid_backups: Vec<String> = candidates

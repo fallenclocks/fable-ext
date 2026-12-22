@@ -694,10 +694,10 @@
   {
     "code": "FX-E403",
     "title": "FableExt could not save or load its extra save data",
-    "meaning": "Mods keep their own data in a `.fablex` file next to each game save. A failed read can start mods with empty data. A failed backup or write can leave the previous co-save in place.",
+    "meaning": "Mods keep their own data in one `.fablex` file for each game save, in the folder FableExtMods/_saves. A failed read can start mods with empty data. A failed backup or write can leave the previous co-save in place.",
     "player_steps": [
-      "Check that your disk has free space and that the save folder is not read-only or blocked by antivirus or cloud sync.",
-      "Move any existing `.fablex.corrupt` or `.fablex.unread` backup to a safe place before retrying. After archiving a blocked `.fablex.corrupt` backup, reload the affected slot so FableExt can move the corrupt file aside. FableExt skips writes if it cannot create a new backup. Check that the save folder supports hard links.",
+      "Check that your disk has free space and that the FableExtMods folder is not read-only or blocked by antivirus or cloud sync.",
+      "Move any existing `.fablex.corrupt` or `.fablex.unread` backup to a safe place before retrying. After archiving a blocked `.fablex.corrupt` backup, reload the affected slot so FableExt can move the corrupt file aside. FableExt skips writes if it cannot create a new backup. Check that the drive supports hard links.",
       "If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/"
     ],
     "author_fix": "",
@@ -1035,7 +1035,7 @@
     "title": "Mod save data does not match this save's bytes",
     "meaning": "The slot's .fablex co-save was written for different save bytes (for example, the save was replaced or copied without its matching co-save). FableExt followed `[cosave] on_unpaired` and notified mods via `fablex.cosave.pairing()`.",
     "player_steps": [
-      "When moving or backing up saves manually, copy the matching `.fablex` file beside the game save.",
+      "When backing up saves or moving them to another PC, copy the folder FableExtMods/_saves too.",
       "Set `on_unpaired = \"start_empty\"` under `[cosave]` in FableExtMods/_config/fablex.toml if you prefer fresh mod state instead of loading stale data."
     ],
     "author_fix": "Check `fablex.cosave.pairing()` or the `pairing` field of `fablex.game.loaded` to handle `\"stale\"` co-saves safely.",
