@@ -513,7 +513,7 @@ fn discover_default_id_table() -> Option<PathBuf> {
 
 /// Prints lines as they arrive and keeps them for the report.
 struct Printer {
-    script_cursor: usize,
+    script_cursor: u64,
     native_cursor: usize,
     diag_seq: u64,
     width: usize,

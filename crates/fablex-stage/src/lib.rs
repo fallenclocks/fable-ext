@@ -2381,7 +2381,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let mut cursor = 0usize;
+        let mut cursor = 0u64;
         let mut total_seen = 0usize;
         for _ in 0..3_600 {
             let _ = host.run_frame(1.0 / 60.0);

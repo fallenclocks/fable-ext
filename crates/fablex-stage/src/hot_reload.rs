@@ -647,7 +647,7 @@ mod tests {
         };
         // Two and a half seconds of game time: two beats of a one-second timer.
         let beats = || {
-            let (_, from) = host.logs_since(usize::MAX - 1);
+            let (_, from) = host.logs_since(u64::MAX);
             for _ in 0..25 {
                 let _ = host.run_frame(0.1);
             }
