@@ -54,7 +54,7 @@ pub const RUNTIME_MOD: &str = "runtime";
 pub const CHECK_IDS: &str = "ids.resolve_all";
 /// Runtime check: the game opened the file [`FILES_MOD_ID`] replaces.
 pub const CHECK_FILE_SERVED: &str = "files.override_served";
-/// Runtime check: FableExt's own work fits in [`MAX_TICK_COST`] of a normal frame.
+/// Runtime check: a normal frame of FableExt's own work takes 2 ms or less.
 pub const CHECK_FRAME_COST: &str = "load.frame_cost";
 /// Test mod whose `assets/` hold the replaced file. The orchestrator puts it there, so no
 /// game file name or content is part of the repository.
