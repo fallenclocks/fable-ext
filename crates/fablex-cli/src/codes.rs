@@ -556,7 +556,7 @@ pub const CATALOG: &[CodeHelp] = &[
     help!("FX-W410", Author, "A Lua mod took too long in one frame",
         "That frame's work for the mod was cut short. The mod keeps running; three of these close together pause it for a while (FX-W430), and if it keeps happening it is turned off (FX-E402).",
         ["If your game stutters, try disabling the mod named in the message."],
-        "Spread per-frame work with `fablex.task`."),
+        "Move the long loop into `fablex.task`. A task is paused at the limit and continues in the next frame."),
     help!("FX-W411", Author, "A Lua mod is slow, so it runs less often",
         "To keep your frame rate up, FableExt now runs this mod every 2nd, 4th or 8th frame.",
         ["Nothing to do unless the mod misbehaves; then disable it or report it."],

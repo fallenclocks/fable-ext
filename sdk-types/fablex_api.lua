@@ -995,6 +995,8 @@ function fablex.every(seconds, callback, scope) end
 ---Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on.
 ---Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds,
 ---so heavy work can be spread across frames instead of stalling one.
+---A task that uses up the mod's instructions for a frame is paused and continues next frame.
+---That can happen between any two instructions, and the mod's other callbacks may run in between.
 ---@param fn fun()
 ---@param scope? "session"|"world" Session (default) lasts until VM replacement or unload. World work also ends on load or a new world.
 ---@return integer id pass to `fablex.cancel`

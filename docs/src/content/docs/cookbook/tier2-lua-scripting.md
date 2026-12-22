@@ -85,27 +85,33 @@ Lua runs on the **frame thread** (do not rely on which OS thread that is: ticks 
 
 | Limit | Default | What happens when it is hit |
 | :--- | :--- | :--- |
-| `lua_limits.max_instructions_per_tick` | 100,000 instructions per mod | The current callback stops. The mod gets one strike for that frame (`FX-W410`). Three strikes within about 10 seconds suspend it (`FX-W430`). Other mods can keep running. |
+| `lua_limits.max_instructions_per_tick` | 100,000 instructions per mod | A task pauses and continues next frame. Any other callback stops, and the mod gets one strike for that frame (`FX-W410`). Three strikes within about 10 seconds suspend it (`FX-W430`). Other mods can keep running. |
 | `lua.frame_budget_ms` (player setting) | 2 ms shared by all Lua mods | Mods that have not run yet this frame run next frame instead. Their `on_tick` then gets the combined `dt`, so timers and game time stay correct. |
 | `lua.slow_mod_ms` (player setting) | 1 ms average | `FX-W411`, then the mod runs every 2nd, 4th, then 8th frame until it is fast again. |
 
-**Your callbacks share one frame allowance.** Hooks, events, `on_tick`, timers and tasks all count toward it. A `pcall` cannot clear an overrun. Due timers, tasks and queued actor and window notifications that have yet to start wait for the next frame.
+**Your callbacks share one frame allowance.** Hooks, events, `on_tick`, timers and tasks all count toward it. Tasks run last, on what the others left. If one is paused, the frame's tasks are taken off the count again, so event handlers later in the frame still have room. A `pcall` cannot clear an overrun. Due timers, tasks and queued actor and window notifications that have yet to start wait for the next frame.
 
 The host samples instruction counts. Each task or coroutine resume reserves up to 63 instructions to cover work between samples. Tighter limits reduce the reservation. Frequent yields can exhaust the allowance early.
 
 Code outside frame delivery (top-level scripts, `on_init`, console commands) still gets the `max_instructions_per_call` limit.
 
-**Spread heavy work across frames.** Instead of a big loop in `on_tick`, run it as a task and yield every so often:
+**Spread heavy work across frames.** Instead of a big loop in `on_tick`, run it as a task:
 
 ```lua
 fablex.task(function()
   local npcs = build_npc_list()           -- thousands of entries
   for i, npc in ipairs(npcs) do
     refresh_outfit(npc)
-    if i % 50 == 0 then fablex.yield() end -- continue next frame
   end
 end)
 ```
+
+When the task uses up the mod's allowance, FableExt pauses it and continues it next frame. That is not a strike. The console's `perf` command counts these pauses.
+
+- A pause can fall between any two instructions, and your other callbacks can run before the task continues. If they must not see half-finished data, build it in a local table and assign it at the end.
+- Values can change during a pause. An actor that existed before it may be gone.
+- Lua cannot pause inside `pcall`, a `table.sort` comparator, an event handler the task triggers, or a coroutine you made yourself. A task that goes well over the limit there is stopped with `FX-W410`. Put the loop outside the `pcall`.
+- Call `fablex.yield()` yourself to use less than the whole allowance per frame. If your mod has several long tasks, they take turns.
 
 **Run things less often.** Most mods do not need to run every frame:
 

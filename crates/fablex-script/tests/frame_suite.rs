@@ -335,30 +335,217 @@ fn per_tick_limit_does_not_apply_outside_frames() {
     assert_eq!(host.mod_status("boot_heavy"), Some(ModVmStatus::Active));
 }
 
+fn load_with_limit(host: &ScriptHost, id: &str, per_tick: u64, src: &str) {
+    let limits = LuaLimits {
+        max_instructions_per_tick: per_tick,
+        ..LuaLimits::default()
+    };
+    host.load_inline_mod(id, &format!("{id}.lua"), src, Some(limits), None)
+        .unwrap();
+}
+
+fn overruns(report: &fablex_script::FrameReport) -> usize {
+    report
+        .events
+        .iter()
+        .filter(|e| matches!(e, FrameEvent::TickOverBudget { .. }))
+        .count()
+}
+
+fn stats(host: &ScriptHost, id: &str) -> fablex_script::ModFrameStats {
+    host.frame_stats()
+        .into_iter()
+        .find(|s| s.mod_id == id)
+        .unwrap()
+}
+
 #[test]
-fn a_runaway_task_is_stopped_not_frozen() {
+fn a_long_task_pauses_at_the_limit_and_finishes() {
+    let host = host();
+    load(
+        &host,
+        "sum",
+        "fablex.task(function()
+            local n = 0
+            for i = 1, 10000000 do n = n + i end
+            total = n
+        end)",
+    );
+    let mut frames = 0;
+    while eval(&host, "sum", "total == nil") == json!(true) {
+        assert_eq!(overruns(&host.run_frame(DT)), 0);
+        frames += 1;
+        assert!(frames < 1_000, "the task never finished");
+    }
+    assert_eq!(eval(&host, "sum", "total"), json!(50_000_005_000_000_i64));
+    // Each of the ten million steps costs at least one of the 100,000 instructions a frame has.
+    assert!(frames > 100, "{frames}");
+    let st = stats(&host, "sum");
+    assert_eq!((st.overruns, st.tasks), (0, 0));
+    assert_eq!(st.task_pauses, frames - 1);
+}
+
+#[test]
+fn a_paused_task_leaves_other_work_of_the_mod_alone() {
+    let host = host();
+    load_with_limit(
+        &host,
+        "busy",
+        5_000,
+        r#"
+        progress, ticks, others, seen = 0, 0, 0, {}
+        function on_tick() ticks = ticks + 1 end
+        fablex.task(function() while true do progress = progress + 1 end end)
+        fablex.task(function() while true do others = others + 1; fablex.yield() end end)
+        fablex.hooks.on("tick", function() end)
+        fablex.events.on("look", function()
+            local n = 0
+            for i = 1, 500 do n = n + i end
+            seen[#seen + 1] = progress
+        end)
+        "#,
+    );
+    let mut before = 0;
+    for frame in 1..=20 {
+        assert_eq!(overruns(&host.run_frame(DT)), 0);
+        host.event_bus().emit("look", &json!({})).unwrap();
+        let seen = eval(&host, "busy", "seen[#seen]").as_u64().unwrap();
+        assert!(seen > before, "no progress in frame {frame}");
+        before = seen;
+    }
+    assert_eq!(eval(&host, "busy", "{ticks, #seen}"), json!([20, 20]));
+    // The endless task uses up the first frame. After that both get a turn.
+    assert_eq!(eval(&host, "busy", "others"), json!(19));
+    assert_eq!(host.mod_status("busy"), Some(ModVmStatus::Active));
+}
+
+#[test]
+fn a_handler_that_runs_after_a_pause_in_the_same_frame_is_no_overrun() {
+    let host = host();
+    load_with_limit(
+        &host,
+        "paused",
+        5_000,
+        r#"
+        handled = 0
+        fablex.task(function() while true do end end)
+        fablex.events.on("later", function()
+            for i = 1, 500 do handled = handled + 1 end
+        end)
+        "#,
+    );
+    // Runs after "paused" and calls its handler while the frame is still going.
+    load(
+        &host,
+        "sender",
+        "function on_tick() fablex.events.emit('later', {}) end",
+    );
+    for _ in 0..5 {
+        assert_eq!(overruns(&host.run_frame(DT)), 0);
+    }
+    assert_eq!(eval(&host, "paused", "handled"), json!(2_500));
+}
+
+#[test]
+fn a_task_is_stopped_where_lua_cannot_pause() {
+    for (what, body) in [
+        (
+            "a comparator",
+            "local t = {}
+             for i = 1, 100 do t[i] = -i end
+             table.sort(t, function(a, b) for i = 1, 200 do end return a < b end)",
+        ),
+        ("pcall", "pcall(function() while true do end end)"),
+        (
+            "a coroutine in the task",
+            "coroutine.wrap(function() while true do end end)()",
+        ),
+    ] {
+        let host = host();
+        load_with_limit(
+            &host,
+            "stuck",
+            5_000,
+            &format!("fablex.task(function() {body}; finished = true end)"),
+        );
+        assert_eq!(overruns(&host.run_frame(DT)), 1, "{what}");
+        assert_eq!(eval(&host, "stuck", "finished"), json!(null), "{what}");
+        let st = stats(&host, "stuck");
+        assert_eq!((st.overruns, st.tasks, st.task_pauses), (1, 0, 0), "{what}");
+    }
+}
+
+#[test]
+fn a_pause_never_yields_a_coroutine_the_mod_made() {
+    let host = host();
+    load_with_limit(
+        &host,
+        "generator",
+        5_000,
+        r#"
+        got, wrong = 0, 0
+        fablex.task(function()
+            local next_value = coroutine.wrap(function()
+                local i = 0
+                while true do
+                    i = i + 1
+                    for _ = 1, 20 do end
+                    coroutine.yield(i)
+                end
+            end)
+            for want = 1, 2000 do
+                if next_value() ~= want then wrong = wrong + 1 end
+                got = got + 1
+            end
+        end)
+        "#,
+    );
+    for _ in 0..200 {
+        assert_eq!(overruns(&host.run_frame(DT)), 0);
+    }
+    assert_eq!(eval(&host, "generator", "{got, wrong}"), json!([2000, 0]));
+    assert!(stats(&host, "generator").task_pauses > 10);
+}
+
+#[test]
+fn a_task_pauses_before_an_equal_per_call_limit_quarantines_the_mod() {
     let host = host();
     let limits = LuaLimits {
         max_instructions_per_tick: 5_000,
+        max_instructions_per_call: 5_000,
         ..LuaLimits::default()
     };
-    host.load_inline_mod(
-        "spin",
-        "spin.lua",
-        "fablex.task(function() while true do end end)",
-        Some(limits),
-        None,
-    )
-    .unwrap();
-    let report = host.run_frame(DT);
-    assert!(report
-        .events
-        .iter()
-        .any(|e| matches!(e, FrameEvent::TickOverBudget { .. })));
-    // The stopped coroutine is dead and gets cleaned up on the next frame.
-    host.run_frame(DT);
-    let stats = host.frame_stats();
-    assert_eq!(stats.iter().find(|s| s.mod_id == "spin").unwrap().tasks, 0);
+    let src = "fablex.task(function() while true do end end)";
+    host.load_inline_mod("equal", "equal.lua", src, Some(limits), None)
+        .unwrap();
+    for _ in 0..10 {
+        assert_eq!(overruns(&host.run_frame(DT)), 0);
+    }
+    assert_eq!(host.mod_status("equal"), Some(ModVmStatus::Active));
+}
+
+#[test]
+fn many_endless_tasks_keep_every_mod_running() {
+    let host = host();
+    for i in 0..50 {
+        load(
+            &host,
+            &format!("endless_{i}"),
+            "n = 0; fablex.task(function() while true do n = n + 1 end end)",
+        );
+    }
+    host.set_frame_settings(FrameSettings::default());
+    for _ in 0..200 {
+        assert_eq!(overruns(&host.run_frame(DT)), 0);
+    }
+    for i in 0..50 {
+        let id = format!("endless_{i}");
+        assert_eq!(host.mod_status(&id), Some(ModVmStatus::Active));
+        assert!(eval(&host, &id, "n").as_u64().unwrap() > 0, "{id}");
+        // One run is bounded by the per-tick limit, so the frame is too.
+        let st = stats(&host, &id);
+        assert_eq!(st.task_pauses, st.runs, "{id}");
+    }
 }
 
 #[test]
@@ -1109,14 +1296,16 @@ fn short_coroutines_cannot_hide_below_the_main_hook_interval() {
             assert_eq!(eval(&host, "many", "done"), json!(0));
         }
         let report = host.run_frame(DT);
-        assert!(
-            report
-                .events
-                .iter()
-                .any(|e| matches!(e, FrameEvent::TickOverBudget { strikes: 1, .. })),
-            "{launch}"
-        );
+        let is_task = launch == "fablex.task(work)";
+        assert_eq!(overruns(&report), usize::from(!is_task), "{launch}");
         assert!((1..64).contains(&eval(&host, "many", "done").as_u64().unwrap()));
+        if is_task {
+            // The tasks that found no room run in the next frames.
+            for _ in 0..20 {
+                assert_eq!(overruns(&host.run_frame(DT)), 0);
+            }
+            assert_eq!(eval(&host, "many", "done"), json!(64));
+        }
         assert_eq!(host.mod_status("many"), Some(ModVmStatus::Active));
     }
 }

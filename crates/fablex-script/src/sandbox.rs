@@ -91,6 +91,10 @@ pub(crate) struct QuotaState {
     /// A host binding already reported `Fault::InvalidCall` during the current callback so
     /// `invoke_mod_callback` drops the call without double-striking as `Fault::ScriptError`.
     pub invalid_call_reported: AtomicBool,
+    /// Address of the `fablex.task` coroutine being resumed, `0` outside one.
+    task_thread: AtomicUsize,
+    /// The running task reached the per-tick limit and pauses as soon as Lua can.
+    task_at_limit: AtomicBool,
 }
 
 impl QuotaState {
@@ -118,6 +122,8 @@ impl QuotaState {
             tripped_tick: AtomicBool::new(false),
             tripped_slow_run: AtomicBool::new(false),
             invalid_call_reported: AtomicBool::new(false),
+            task_thread: AtomicUsize::new(0),
+            task_at_limit: AtomicBool::new(false),
         }
     }
 
@@ -196,6 +202,22 @@ impl QuotaState {
             .instructions
             .fetch_add(steps, Ordering::AcqRel)
             .saturating_add(steps);
+        if self.task_thread.load(Ordering::Acquire) != 0 {
+            let spent = self
+                .frame_spent
+                .load(Ordering::Acquire)
+                .saturating_add(total);
+            if spent > self.max_instructions_per_tick {
+                self.task_at_limit.store(true, Ordering::Release);
+                // Lua may be inside a call it cannot pause (a `table.sort` comparator, an
+                // event handler). It gets a little extra to return from it.
+                let extra =
+                    (self.max_instructions_per_tick / 10).max(u64::from(self.coroutine_step()) * 2);
+                if spent <= self.max_instructions_per_tick.saturating_add(extra) {
+                    return true;
+                }
+            }
+        }
         if total > self.max_instructions {
             self.trip_instructions();
             return false;
@@ -272,6 +294,40 @@ impl QuotaState {
         ))
     }
 
+    /// Whether the frame has instructions left to resume a task with.
+    pub fn has_room_for_task(&self) -> bool {
+        self.frame_spent
+            .load(Ordering::Acquire)
+            .saturating_add(self.instructions.load(Ordering::Acquire))
+            .saturating_add(u64::from(self.coroutine_step()))
+            <= self.max_instructions_per_tick
+    }
+
+    /// Instructions the mod used this frame, up to now.
+    pub fn frame_spent(&self) -> u64 {
+        self.commit_instructions();
+        self.frame_spent.load(Ordering::Acquire)
+    }
+
+    /// Takes instructions off the frame's count again, back to an earlier [`Self::frame_spent`].
+    pub fn rewind_frame_spent(&self, spent: u64) {
+        self.instructions.store(0, Ordering::Release);
+        self.frame_spent.store(spent, Ordering::Release);
+    }
+
+    /// While the guard lives, `thread` pauses at the per-tick limit instead of failing.
+    pub fn enter_task(&self, thread: &Thread) -> QuotaTaskGuard<'_> {
+        self.task_at_limit.store(false, Ordering::Release);
+        self.task_thread
+            .store(thread.to_pointer() as usize, Ordering::Release);
+        QuotaTaskGuard { quota: self }
+    }
+
+    /// The latest task reached the per-tick limit.
+    pub fn task_reached_limit(&self) -> bool {
+        self.task_at_limit.load(Ordering::Acquire)
+    }
+
     pub fn enter_call(&self) -> QuotaCallGuard<'_> {
         let prev_depth = self.active_calls.fetch_add(1, Ordering::AcqRel);
         if prev_depth == 0 {
@@ -287,6 +343,16 @@ impl QuotaState {
             self.invalid_call_reported.store(false, Ordering::Release);
         }
         QuotaCallGuard { quota: self }
+    }
+}
+
+pub(crate) struct QuotaTaskGuard<'a> {
+    quota: &'a QuotaState,
+}
+
+impl Drop for QuotaTaskGuard<'_> {
+    fn drop(&mut self) {
+        self.quota.task_thread.store(0, Ordering::Release);
     }
 }
 
@@ -420,6 +486,16 @@ fn quota_hook_tick(lua_ref: &Lua, q: &QuotaState, step: u32) -> LuaResult<VmStat
         }
         if !q.charge(u64::from(step)) {
             return Err(q.instruction_error(""));
+        }
+        // Only the task itself may pause. Yielding from a coroutine the mod made inside it
+        // would hand that coroutine's caller an empty result. Where Lua cannot yield, mlua
+        // ignores the request and the next hook asks again.
+        let task = q.task_thread.load(Ordering::Acquire);
+        if task != 0
+            && q.task_at_limit.load(Ordering::Acquire)
+            && lua_ref.current_thread().to_pointer() as usize == task
+        {
+            return Ok(VmState::Yield);
         }
     }
 

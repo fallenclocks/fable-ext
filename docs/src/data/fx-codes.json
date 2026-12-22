@@ -1232,7 +1232,7 @@
     "player_steps": [
       "If your game stutters, try disabling the mod named in the message."
     ],
-    "author_fix": "Spread per-frame work with `fablex.task`.",
+    "author_fix": "Move the long loop into `fablex.task`. A task is paused at the limit and continues in the next frame.",
     "audience": "author"
   },
   {
