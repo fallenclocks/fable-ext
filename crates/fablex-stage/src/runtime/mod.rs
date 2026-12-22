@@ -50,6 +50,7 @@ use crate::hot_reload::HotReloader;
 use crate::isolation::{check_with_isolation, dependents_closure};
 use crate::native_loader::{NativeHostContext, NativePluginManager};
 use crate::safety_gate::{self, OnlineState, SafetyMode, SafetyVerdict};
+use crate::timing::{ms, startup_step_line};
 
 /// Boot progress reported by [`boot_stage`] / `fablex_boot_stage`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,6 +85,15 @@ pub(crate) fn with_native_api_for_test(visit: impl FnOnce(fablex_sdk::HostApi<'_
     // SAFETY: the lock keeps the live host table and context alive throughout the visit.
     let api = unsafe { fablex_sdk::HostApi::from_raw(native.host_api_for_tests()) }.unwrap();
     visit(api);
+}
+
+/// Adds an in-memory plugin to the running game (tests without a DLL).
+#[cfg(test)]
+pub(crate) fn add_native_plugin_for_test(mod_id: &str, vtable: fablex_abi::FablexPluginVTable) {
+    let mut slot = lock_runtime();
+    let live = slot.as_mut().unwrap().live.as_mut().unwrap();
+    live.native_plugins
+        .register_in_memory_plugin_for_tests(mod_id, vtable);
 }
 
 /// Only call while holding the runtime lock.
@@ -279,6 +289,10 @@ pub struct StageRuntime {
     startup_phases: Vec<fablex_settings_menu::StartupPhaseTiming>,
     /// Per-mod boot conflict notes (VFS overrides, patch conflicts) shown in F10 Mod Status.
     boot_conflicts: BTreeMap<String, Vec<String>>,
+    /// When Stage 0 began (`#291`).
+    stage0_started_at: Instant,
+    /// When Stage 0 finished, to time the wait for the first Present (`#291`).
+    stage0_ended_at: Instant,
     /// Timestamp when Stage 1 began, used alongside `BOOT_HEALTHY_FRAMES` for boot-loop health.
     stage1_started_at: Option<Instant>,
     /// Deterministic quest graph state-machine engine populated from active mods' `quests/*.json`.
@@ -395,6 +409,53 @@ impl StageRuntime {
     pub(crate) fn log(&self, line: &str) {
         emit_log(&self.mods_dir, self.crashwatch.as_ref(), line);
     }
+
+    /// Records one start-up step for F10 and the log (`#291`).
+    fn log_startup_step(&mut self, step: &str, took: Duration) {
+        log_startup_step(
+            &self.mods_dir,
+            self.crashwatch.as_ref(),
+            &mut self.startup_phases,
+            step,
+            took,
+        );
+    }
+
+    /// Logs the start-up total once the first frame is done (`#291`).
+    fn log_startup_total(&self) {
+        let since_stage0 = self.stage0_started_at.elapsed();
+        // Windows knows when the game started, a moment before it loaded the proxy.
+        let line = match crate::timing::process_age() {
+            Some(age) => {
+                self.log(&startup_step_line(
+                    STARTUP_BEFORE_FABLEX,
+                    None,
+                    age.saturating_sub(since_stage0),
+                ));
+                startup_step_line(STARTUP_TOTAL, None, age)
+            }
+            None => startup_step_line(STARTUP_TOTAL, None, since_stage0),
+        };
+        self.log(&line);
+    }
+}
+
+/// Start-up step names that `fablex doctor` looks for.
+const STARTUP_BEFORE_FABLEX: &str = "Before FableExt";
+const STARTUP_TOTAL: &str = "Total to the first frame";
+
+fn log_startup_step(
+    mods_dir: &Path,
+    cw: Option<&CrashWatch>,
+    phases: &mut Vec<fablex_settings_menu::StartupPhaseTiming>,
+    step: &str,
+    took: Duration,
+) {
+    phases.push(fablex_settings_menu::StartupPhaseTiming {
+        name: step.to_owned(),
+        duration_ms: ms(took),
+    });
+    emit_log(mods_dir, cw, &startup_step_line(step, None, took));
 }
 
 /// [`emit_log`] before the runtime (and its crash watcher) exists.
@@ -717,7 +778,9 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
 /// boot ([`crate::sledgehammer_boot`]); `[core] runtime = "fablex"` runs the code below
 /// instead. Everything after the gate is the same code.
 pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
+    let stage0_started = Instant::now();
     init_tracing();
+    *STAGE0_STARTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(stage0_started);
     let mods_dir = resolve_mods_dir(explicit_mods_dir);
     if crate::sledgehammer_boot::selected(&mods_dir) {
         return crate::sledgehammer_boot::stage0(mods_dir);
@@ -797,6 +860,10 @@ pub(crate) fn init_tracing() {
         .try_init();
 }
 
+/// When [`boot_stage0`] was entered, so the Stage 0 time includes the gate and the build probe
+/// that Sledgehammer's staged boot runs before [`stage0_armed`].
+static STAGE0_STARTED: Mutex<Option<Instant>> = Mutex::new(None);
+
 /// What Stage 0 decided before anything is hooked or written: the executable is allowed
 /// and the safety gate armed (possibly with warnings).
 pub(crate) struct ArmedStage0 {
@@ -816,7 +883,11 @@ pub(crate) fn stage0_armed(
     slot: &mut Option<StageRuntime>,
     armed: ArmedStage0,
 ) -> Result<(), String> {
-    let stage0_started = Instant::now();
+    let stage0_started = STAGE0_STARTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_else(Instant::now);
     let mut startup_phases = Vec::new();
     let ArmedStage0 {
         mods_dir,
@@ -1024,6 +1095,13 @@ pub(crate) fn stage0_armed(
     let check_opts_for_stage1 = check_opts.clone();
     let mut installed_save_owners = fablex_scene::solver::DiscoveredOwners::default();
     let mut boot_conflicts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    log_startup_step(
+        &mods_dir,
+        cw,
+        &mut startup_phases,
+        "Stage 0: setup",
+        stage0_started.elapsed(),
+    );
     let preflight_t0 = Instant::now();
     let (
         resolved_mods,
@@ -1042,10 +1120,13 @@ pub(crate) fn stage0_armed(
     ) = if effective_safe_mode == BootSafeMode::NoMods {
         let addr_t0 = Instant::now();
         let (addressing, addr_log) = crate::addressing::boot_for_runtime(&mods_dir, &*bridge);
-        startup_phases.push(fablex_settings_menu::StartupPhaseTiming {
-            name: "Stage 0: addressing".to_owned(),
-            duration_ms: addr_t0.elapsed().as_secs_f64() * 1000.0,
-        });
+        log_startup_step(
+            &mods_dir,
+            cw,
+            &mut startup_phases,
+            "Stage 0: addressing",
+            addr_t0.elapsed(),
+        );
         for msg in &addr_log {
             emit_log(
                 &mods_dir,
@@ -1098,10 +1179,13 @@ pub(crate) fn stage0_armed(
         let isolated = crate::isolation::check_with_discovery(&mods_dir, &check_opts, |scan| {
             installed_save_owners = scan;
         });
-        startup_phases.push(fablex_settings_menu::StartupPhaseTiming {
-            name: "Stage 0: preflight".to_owned(),
-            duration_ms: preflight_t0.elapsed().as_secs_f64() * 1000.0,
-        });
+        log_startup_step(
+            &mods_dir,
+            cw,
+            &mut startup_phases,
+            "Stage 0: preflight",
+            preflight_t0.elapsed(),
+        );
         if !installed_save_owners.complete {
             emit_log(&mods_dir, cw, &serde_json::json!({
                 "code": "FX-W060", "level": "warn", "component": "fablex-cosave",
@@ -1172,10 +1256,13 @@ pub(crate) fn stage0_armed(
         // the preflight is re-run with those mods excluded.
         let addr_t0 = Instant::now();
         let (addressing, addr_log) = crate::addressing::boot_for_runtime(&mods_dir, &*bridge);
-        startup_phases.push(fablex_settings_menu::StartupPhaseTiming {
-            name: "Stage 0: addressing".to_owned(),
-            duration_ms: addr_t0.elapsed().as_secs_f64() * 1000.0,
-        });
+        log_startup_step(
+            &mods_dir,
+            cw,
+            &mut startup_phases,
+            "Stage 0: addressing",
+            addr_t0.elapsed(),
+        );
         for msg in &addr_log {
             emit_log(
                 &mods_dir,
@@ -1317,10 +1404,13 @@ pub(crate) fn stage0_armed(
             report.reverted_steps.len()
         ));
     }
-    startup_phases.push(fablex_settings_menu::StartupPhaseTiming {
-        name: "Stage 0: VFS & cache".to_owned(),
-        duration_ms: vfs_t0.elapsed().as_secs_f64() * 1000.0,
-    });
+    log_startup_step(
+        &mods_dir,
+        cw,
+        &mut startup_phases,
+        "Stage 0: VFS & cache",
+        vfs_t0.elapsed(),
+    );
     // Content problems drop only the record at fault (see isolation), so log them here.
     for diag in content_diags.iter().filter(|d| {
         matches!(
@@ -1422,15 +1512,22 @@ pub(crate) fn stage0_armed(
             }
         }
     }
-    startup_phases.push(fablex_settings_menu::StartupPhaseTiming {
-        name: "Stage 0: lifecycle".to_owned(),
-        duration_ms: lifecycle_t0.elapsed().as_secs_f64() * 1000.0,
-    });
-    startup_phases.push(fablex_settings_menu::StartupPhaseTiming {
-        name: "Stage 0: total".to_owned(),
-        duration_ms: stage0_started.elapsed().as_secs_f64() * 1000.0,
-    });
+    log_startup_step(
+        &mods_dir,
+        cw,
+        &mut startup_phases,
+        "Stage 0: lifecycle",
+        lifecycle_t0.elapsed(),
+    );
+    log_startup_step(
+        &mods_dir,
+        cw,
+        &mut startup_phases,
+        "Stage 0: total",
+        stage0_started.elapsed(),
+    );
 
+    let stage0_ended_at = Instant::now();
     let selftest_disabled = disabled_codes.clone();
     let rt = StageRuntime {
         mods_dir,
@@ -1482,6 +1579,8 @@ pub(crate) fn stage0_armed(
         notices,
         startup_phases,
         boot_conflicts,
+        stage0_started_at: stage0_started,
+        stage0_ended_at,
         stage1_started_at: None,
         quest_engine: Arc::new(fablex_scene::QuestGraphEngine::new(quest_graphs)),
         spatial_deltas: Arc::new(spatial_deltas),
@@ -1683,6 +1782,8 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         return;
     }
     rt.stage1_started_at = Some(stage1_started);
+    let waited = stage1_started.saturating_duration_since(rt.stage0_ended_at);
+    rt.log_startup_step("Waiting for the first frame", waited);
     trigger.clone_into(&mut rt.stage1_trigger);
     rt.log(
         &serde_json::json!({
@@ -1851,8 +1952,12 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         max_suspensions: rt.boot_cfg.supervisor.max_suspensions,
         forgive_frames: rt.boot_cfg.supervisor.forgive_frames,
     });
+    let interop_state = crate::native_interop::NativeInteropState::with_save_policy(&script_host);
     let mut console = fablex_script::Console::new(Arc::clone(&script_host))
-        .with_id_source(Arc::new(crate::console_window::AddressingIds));
+        .with_id_source(Arc::new(crate::console_window::AddressingIds))
+        .with_native_perf(crate::console_window::native_perf_source(
+            interop_state.timings(),
+        ));
     if let Some(host) = crate::addressing::active() {
         let explorer: Arc<dyn fablex_bridge_api::Explorer> =
             Arc::new(crate::explorer_window::GameExplorer::for_game(host));
@@ -1887,7 +1992,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         leases: Arc::clone(script_host.leases()),
         morphs: Arc::clone(script_host.morphs()),
         pipelines: Arc::clone(script_host.pipelines()),
-        interop_state: crate::native_interop::NativeInteropState::with_save_policy(&script_host),
+        interop_state,
         pipeline_state: crate::native_pipelines::NativePipelineState::default(),
         actuator: Some(Arc::new(move |mod_id, name, args| {
             sh_for_act.actuate(mod_id, name, args)
@@ -1959,6 +2064,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
             }
             continue;
         }
+        let mod_t0 = Instant::now();
         for rel_dll in &tiers.plugins {
             let dll_path = mod_dir.join(rel_dll.as_str());
             rt.log(
@@ -1996,12 +2102,15 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
                 break;
             }
         }
+        if !tiers.plugins.is_empty() {
+            rt.log(&startup_step_line(
+                "Native plugins",
+                Some(&resolved.mod_id),
+                mod_t0.elapsed(),
+            ));
+        }
     }
-    rt.startup_phases
-        .push(fablex_settings_menu::StartupPhaseTiming {
-            name: "Stage 1: native plugins".to_owned(),
-            duration_ms: native_t0.elapsed().as_secs_f64() * 1000.0,
-        });
+    rt.log_startup_step("Stage 1: native plugins", native_t0.elapsed());
 
     // Stage 0 already mounted every enabled mod's data patches and VFS files. If a plugin
     // failure disabled mods here, remount without them so the game never reads half a mod.
@@ -2016,12 +2125,10 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         .filter(|m| !rt.disabled_mods.contains(&m.mod_id))
         .cloned()
         .collect();
-    script_host.load_resolved_mods(&lua_mods, Some(&mut tx));
-    rt.startup_phases
-        .push(fablex_settings_menu::StartupPhaseTiming {
-            name: "Stage 1: Lua VMs".to_owned(),
-            duration_ms: lua_t0.elapsed().as_secs_f64() * 1000.0,
-        });
+    script_host.load_resolved_mods_timed(&lua_mods, Some(&mut tx), &mut |mod_id, took| {
+        rt.log(&startup_step_line("Lua scripts", Some(mod_id), took));
+    });
+    rt.log_startup_step("Stage 1: Lua VMs", lua_t0.elapsed());
     let (boot_diags, script_diag_seq) = script_host.diagnostics_since(0);
     for diag in boot_diags {
         rt.log(&script_diagnostic_log_line(&diag));
@@ -2047,7 +2154,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
 
     let native_configs = native_plugins.merged_configs_handle();
     let native_states = Some(native_plugins.supervisor_states_handle());
-    let native_timings = Some(native_plugins.tick_timings_handle());
+    let native_timings = Some(native_plugins.timings_handle());
 
     rt.transaction_log = Some(tx);
     rt.live = Some(LiveRuntime {
@@ -2063,11 +2170,8 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     });
     update_crashwatch_snapshots(rt);
 
-    rt.startup_phases
-        .push(fablex_settings_menu::StartupPhaseTiming {
-            name: "Stage 1: ready".to_owned(),
-            duration_ms: stage1_started.elapsed().as_secs_f64() * 1000.0,
-        });
+    rt.log_startup_step("Stage 1: ready", stage1_started.elapsed());
+    let init_t0 = Instant::now();
 
     // Optional mod settings menu (overlay window; native pause-menu adapter once one exists).
     let menu_catalog = build_settings_mod_catalog(rt);
@@ -2177,6 +2281,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
             disabled_mods: rt.disabled_codes.clone(),
         },
     );
+    rt.log_startup_step("Stage 1: on_init", init_t0.elapsed());
     info!("FableExt Stage 1 complete ({trigger})");
     crate::runtime_log::flush_active();
 }
@@ -2552,6 +2657,31 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
     rt.bridge.dispatch_hook(HookPoint::Tick, &mut hook_ctx);
     live.native_plugins
         .tick_all_at_frame(rt.frames_ticked, dt_seconds);
+    let slow_mod = live.script_host.frame_settings().slow_mod;
+    for (mod_id, avg_ms) in live.native_plugins.finish_timing_frame(slow_mod) {
+        let msg =
+            format!("Native plugin of '{mod_id}' is slow: {avg_ms:.1} ms per frame on average");
+        emit_log(
+            &rt.mods_dir,
+            rt.crashwatch.as_ref(),
+            &serde_json::json!({
+                "code": "FX-W413",
+                "level": "warn",
+                "component": "fablex-frame",
+                "mod_id": mod_id,
+                "message": msg,
+                "avg_ms": avg_ms,
+            })
+            .to_string(),
+        );
+        rt.notices.push(
+            "FX-W413",
+            Some(mod_id),
+            crate::notices::NoticeSeverity::Warn,
+            msg,
+            rt.frames_ticked,
+        );
+    }
 
     // Who holds which lease, so a crash bundle's recent log shows it. At most once a second.
     if rt.frames_ticked.is_multiple_of(60) {
@@ -2602,6 +2732,9 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
         rt.boot_health_cleared = true;
     }
 
+    if rt.frames_ticked == 1 {
+        rt.log_startup_total();
+    }
     if crate::selftest::is_active() {
         selftest_tick_locked(rt, dt_seconds);
     }

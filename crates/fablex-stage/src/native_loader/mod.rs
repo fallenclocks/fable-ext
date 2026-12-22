@@ -22,6 +22,7 @@ use libloading::Library;
 use tracing::{error, info, warn};
 
 use crate::notices::{NoticeQueue, NoticeSeverity};
+use crate::timing::{timed_native_call, NativeTimings};
 
 #[cfg(windows)]
 extern "C" {
@@ -138,33 +139,7 @@ impl std::fmt::Debug for LoadedNativePlugin {
     }
 }
 
-/// Per-mod `on_tick` frame timing stats for Tier 3 native plugins shown in Mod Profiler (`#291`).
-#[derive(Debug, Clone, Default)]
-pub struct NativeTickStats {
-    /// Exponential moving average `on_tick` duration in milliseconds.
-    pub avg_ms: f64,
-    /// Worst observed single `on_tick` call duration in milliseconds.
-    pub peak_ms: f64,
-    /// Most recent `on_tick` call duration in milliseconds.
-    pub last_ms: f64,
-    /// Total `on_tick` invocations measured for this mod.
-    pub calls: u64,
-}
-
-impl NativeTickStats {
-    fn record(&mut self, elapsed_ms: f64) {
-        self.calls = self.calls.saturating_add(1);
-        self.last_ms = elapsed_ms;
-        if elapsed_ms > self.peak_ms {
-            self.peak_ms = elapsed_ms;
-        }
-        if self.calls == 1 {
-            self.avg_ms = elapsed_ms;
-        } else {
-            self.avg_ms = self.avg_ms * 0.9 + elapsed_ms * 0.1;
-        }
-    }
-}
+pub use crate::timing::NativeTickStats;
 
 /// Registry managing loaded Tier 3 native plugins and SEH-guarded lifecycle invocations.
 #[derive(Debug, Default)]
@@ -176,8 +151,8 @@ pub struct NativePluginManager {
     /// Shared per-mod worst supervisor state snapshot (`Quarantined > Suspended > Running`)
     /// so the F10 Mod Status panel can reflect live native plugin health without locking the runtime.
     shared_states: Arc<Mutex<BTreeMap<String, SupervisorState>>>,
-    /// Shared per-mod native `on_tick` timing stats for the F10 Mod Profiler (`#291`).
-    tick_timings: Arc<Mutex<BTreeMap<String, NativeTickStats>>>,
+    /// Time spent in each mod's native plugins, for `perf` and the F10 Mod Profiler (`#291`).
+    timings: NativeTimings,
     frame_counter: AtomicU64,
     notices: Option<Arc<NoticeQueue>>,
 }
@@ -192,6 +167,7 @@ impl NativePluginManager {
     #[must_use]
     pub fn new(host_ctx: NativeHostContext) -> Self {
         host_ctx.interop_state.bind_current_thread();
+        let timings = host_ctx.interop_state.timings();
         let mut ctx_box = Box::new(host_ctx);
         let ctx_ptr: *mut NativeHostContext = &mut *ctx_box;
         let host_api = Box::new(FablexHostApi {
@@ -243,7 +219,7 @@ impl NativePluginManager {
             host_api: Some(host_api),
             supervisor_policy: Mutex::new(SupervisorPolicy::default()),
             shared_states: Arc::new(Mutex::new(BTreeMap::new())),
-            tick_timings: Arc::new(Mutex::new(BTreeMap::new())),
+            timings,
             frame_counter: AtomicU64::new(0),
             notices: None,
         }
@@ -263,10 +239,24 @@ impl NativePluginManager {
         Arc::clone(&self.shared_states)
     }
 
-    /// Returns a shared handle to per-mod native `on_tick` timing stats for Mod Profiler (`#291`).
+    /// Returns a shared handle to the per-mod native timings for Mod Profiler (`#291`).
     #[must_use]
-    pub fn tick_timings_handle(&self) -> Arc<Mutex<BTreeMap<String, NativeTickStats>>> {
-        Arc::clone(&self.tick_timings)
+    pub fn timings_handle(&self) -> NativeTimings {
+        Arc::clone(&self.timings)
+    }
+
+    /// Closes the timing frame. Returns the mods to report as slow (`FX-W413`), with their
+    /// average time per frame in milliseconds.
+    pub(crate) fn finish_timing_frame(&self, slow_mod: std::time::Duration) -> Vec<(String, f64)> {
+        crate::timing::finish_frame(&self.timings, slow_mod)
+    }
+
+    fn start_timing(&self, mod_id: &str) {
+        self.timings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(mod_id.to_owned())
+            .or_default();
     }
 
     fn sync_mod_state(&self, mod_id: &str) {
@@ -362,6 +352,7 @@ impl NativePluginManager {
             supervisor: Mutex::new(Supervisor::new(policy)),
             library: None,
         });
+        self.start_timing(mod_id);
         self.sync_mod_state(mod_id);
     }
 
@@ -397,6 +388,7 @@ impl NativePluginManager {
                     supervisor: Mutex::new(Supervisor::new(policy)),
                     library: Some(lib),
                 });
+                self.start_timing(mod_id);
                 self.sync_mod_state(mod_id);
                 Ok(())
             }
@@ -606,12 +598,19 @@ impl NativePluginManager {
             }
             let cb = task.callback;
             let ud = task.user_data;
-            let _ = call_closure_seh_guarded(&task.mod_id_c, c"frame_task", || {
-                unsafe {
-                    cb(ud as *mut c_void);
-                }
-                0
-            });
+            timed_native_call(
+                &self.timings,
+                &task.mod_id,
+                || "frame task".to_owned(),
+                || {
+                    let _ = call_closure_seh_guarded(&task.mod_id_c, c"frame_task", || {
+                        unsafe {
+                            cb(ud as *mut c_void);
+                        }
+                        0
+                    });
+                },
+            );
         }
     }
 
@@ -678,21 +677,20 @@ impl NativePluginManager {
                         arg: 0,
                     },
                 );
-                let started = std::time::Instant::now();
-                let rc = call_tick_guarded(
-                    &plugin.mod_id_c,
-                    c"on_tick",
-                    Some(tick_fn),
-                    plugin.vtable.plugin_ctx,
-                    dt_seconds,
+                let rc = timed_native_call(
+                    &self.timings,
+                    &plugin.mod_id,
+                    || "on_tick".to_owned(),
+                    || {
+                        call_tick_guarded(
+                            &plugin.mod_id_c,
+                            c"on_tick",
+                            Some(tick_fn),
+                            plugin.vtable.plugin_ctx,
+                            dt_seconds,
+                        )
+                    },
                 );
-                let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-                self.tick_timings
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .entry(plugin.mod_id.clone())
-                    .or_default()
-                    .record(elapsed_ms);
                 if rc != FablexStatus::Ok.as_i32() {
                     self.handle_native_fault(plugin, "on_tick", rc, Fault::NativeStatus, frame);
                 }
@@ -1303,21 +1301,30 @@ unsafe extern "C" fn host_subscribe_event(
             return FablexStatus::ErrInvalidArg;
         };
         let ud = user_data as usize;
+        let timings = ctx.interop_state.timings();
+        let owner = mod_str.to_owned();
         let Ok(sub_id) = ctx.event_bus.subscribe(
             mod_str,
             topic_str,
             Arc::new(move |delivered_topic, payload| {
                 let json = payload.to_string();
-                let _ = call_closure_seh_guarded(&mod_id_c, c"event_callback", || {
-                    unsafe {
-                        func(
-                            ud as *mut c_void,
-                            FablexStr::from_str(delivered_topic),
-                            FablexStr::from_str(&json),
-                        );
-                    }
-                    0
-                });
+                timed_native_call(
+                    &timings,
+                    &owner,
+                    || format!("event {delivered_topic}"),
+                    || {
+                        let _ = call_closure_seh_guarded(&mod_id_c, c"event_callback", || {
+                            unsafe {
+                                func(
+                                    ud as *mut c_void,
+                                    FablexStr::from_str(delivered_topic),
+                                    FablexStr::from_str(&json),
+                                );
+                            }
+                            0
+                        });
+                    },
+                );
             }),
         ) else {
             return FablexStatus::ErrInvalidArg;

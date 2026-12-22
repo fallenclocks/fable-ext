@@ -89,6 +89,7 @@ allow_store_build = false # Store/Game Pass builds are refused (FX-E502). Not su
 frame_budget_ms = 2.0
 # A single mod whose Lua work averages more than this per frame is slow: FX-W411, then throttled.
 # Lower this (e.g. 0.5) on large 300-500+ mod lists if individual medium-cost mods cause deferrals.
+# A native plugin above this for 120 frames in a row is reported once (FX-W413), never throttled.
 slow_mod_ms = 1.0
 # true = slow mods run every 2nd, 4th, then 8th frame until they are fast again (FX-I411).
 # false = only warn.

@@ -987,6 +987,14 @@ Some script mods ran a frame late. Normal with many script mods; only a problem 
 
 1. If the game stutters, try disabling script mods one at a time.
 
+### `FX-W413`: A native plugin is slow
+
+The named mod's native plugin has used more time per frame than `lua.slow_mod_ms` (1 ms by default) for 120 frames in a row. FableExt only reports this: it cannot run a native plugin less often. Shown once per session.
+
+1. If your game stutters, try disabling the mod named in the message.
+
+*For the mod's author:* Run `perf` in the console: it shows your average, last and peak time per frame and which call was slowest. Time inside your own hooks is not included.
+
 ### `FX-W420`: A mod exceeded a co-save data limit
 
 The mod's save data per character, or in total, hit FableExt's limit, so that write was refused. Your saves are fine.

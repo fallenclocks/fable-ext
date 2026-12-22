@@ -23,8 +23,8 @@ use forzatech_bridge::ForzaTechBridge;
 use serde_json::{json, Map as JsonMap, Value};
 
 use crate::boot::{load_user_disabled_mods, set_user_mod_disabled};
-use crate::native_loader::NativeTickStats;
 use crate::notices::{NoticeQueue, NoticeSeverity};
+use crate::timing::NativeTimings;
 
 static INSTALLED: Mutex<Option<InstalledMenu>> = Mutex::new(None);
 
@@ -78,7 +78,7 @@ struct StageSettingsBackend {
     non_lua_configs: BTreeMap<String, NonLuaModConfig>,
     native_configs: Option<Arc<Mutex<BTreeMap<String, String>>>>,
     native_states: Option<Arc<Mutex<BTreeMap<String, SupervisorState>>>>,
-    native_timings: Option<Arc<Mutex<BTreeMap<String, NativeTickStats>>>>,
+    native_timings: Option<NativeTimings>,
     startup_phases: Vec<StartupPhaseTiming>,
     user_disabled: Mutex<BTreeSet<String>>,
     notices: Arc<NoticeQueue>,
@@ -95,7 +95,7 @@ impl StageSettingsBackend {
         disabled_mods: &BTreeSet<String>,
         native_configs: Option<Arc<Mutex<BTreeMap<String, String>>>>,
         native_states: Option<Arc<Mutex<BTreeMap<String, SupervisorState>>>>,
-        native_timings: Option<Arc<Mutex<BTreeMap<String, NativeTickStats>>>>,
+        native_timings: Option<NativeTimings>,
         startup_phases: Vec<StartupPhaseTiming>,
         ui_locale: Option<&str>,
         notices: Arc<NoticeQueue>,
@@ -308,6 +308,7 @@ fn write_core_setting_atomic(
     }
     let rendered = toml::to_string_pretty(&root).map_err(|e| format!("encode fablex.toml: {e}"))?;
     let tmp = cfg_dir.join(format!("fablex.toml.{}.tmp", std::process::id()));
+    let started = std::time::Instant::now();
     fs::write(&tmp, rendered.as_bytes()).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     if let Err(err) = fs::rename(&tmp, &cfg_path) {
         let _ = fs::remove_file(&cfg_path);
@@ -316,6 +317,7 @@ fn write_core_setting_atomic(
             format!("replace {}: {err}; retry: {e2}", cfg_path.display())
         })?;
     }
+    fablex_script::mod_config::log_slow_write("FableExt settings", &cfg_path, started.elapsed());
     Ok(())
 }
 
@@ -894,7 +896,7 @@ pub fn install_from_config(
     disabled_mods: &BTreeSet<String>,
     native_configs: Option<Arc<Mutex<BTreeMap<String, String>>>>,
     native_states: Option<Arc<Mutex<BTreeMap<String, SupervisorState>>>>,
-    native_timings: Option<Arc<Mutex<BTreeMap<String, NativeTickStats>>>>,
+    native_timings: Option<NativeTimings>,
     startup_phases: Vec<StartupPhaseTiming>,
     ui_locale: Option<&str>,
     game_build_label: String,
@@ -949,6 +951,7 @@ pub fn uninstall() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::timing::NativeTickStats;
     use fablex_bridge_api::{EngineBridge, MockEngineBridge};
     use fablex_scene::ModManifest;
     use fablex_script::ScriptHostOptions;
@@ -1089,14 +1092,13 @@ step = 0.5
             "native_tweaks".to_owned(),
             SupervisorState::Suspended { until_frame: 120 },
         )])));
+        let mut timing = NativeTickStats::default();
+        timing.avg_ms = 0.42;
+        timing.peak_ms = 0.90;
+        timing.last_ms = 0.35;
         let native_timings = Arc::new(Mutex::new(BTreeMap::from([(
             "native_tweaks".to_owned(),
-            NativeTickStats {
-                avg_ms: 0.42,
-                peak_ms: 0.90,
-                last_ms: 0.35,
-                calls: 5,
-            },
+            timing,
         )])));
         let startup_phases = vec![StartupPhaseTiming {
             name: "Stage 0: total".to_owned(),

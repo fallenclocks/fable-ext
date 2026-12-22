@@ -23,6 +23,28 @@ use crate::runtime::{HostShared, ModVmHandle};
 /// Default debounce window for off-thread `_config/<mod_id>.toml` writes (`#290`).
 pub const DEFAULT_CONFIG_WRITE_DEBOUNCE: Duration = Duration::from_millis(80);
 
+/// A co-save or settings write that takes longer than this gets a log line (`#291`).
+pub const SLOW_WRITE: Duration = Duration::from_millis(50);
+
+/// Logs a finished co-save or settings write (`what`) if it took longer than [`SLOW_WRITE`].
+pub fn log_slow_write(what: &str, path: &Path, took: Duration) {
+    if let Some(message) = slow_write_message(what, path, took) {
+        tracing::info!(target: "fablex-timing", "{message}");
+    }
+}
+
+fn slow_write_message(what: &str, path: &Path, took: Duration) -> Option<String> {
+    if took <= SLOW_WRITE {
+        return None;
+    }
+    let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
+    let file = path.file_name().unwrap_or_default().to_string_lossy();
+    Some(format!(
+        "Writing the {what} '{file}' ({bytes} bytes) took {} ms",
+        took.as_millis()
+    ))
+}
+
 struct CoalescerInner {
     pending: BTreeMap<String, JsonMap<String, JsonValue>>,
     deadline: Option<Instant>,
@@ -95,6 +117,7 @@ impl ConfigWriteCoalescer {
                     }
 
                     for (mod_id, diff) in batch {
+                        let started = Instant::now();
                         if let Err(err) = save_user_config_override(
                             &override_dir,
                             &mod_id,
@@ -105,6 +128,9 @@ impl ConfigWriteCoalescer {
                                 error = %err,
                                 "off-thread config override write failed"
                             );
+                        } else {
+                            let path = override_dir.join(format!("{mod_id}.toml"));
+                            log_slow_write("mod settings", &path, started.elapsed());
                         }
                     }
 
@@ -420,5 +446,18 @@ mod tests {
         assert!(key_matches("cheats", "cheats.scale"));
         assert!(!key_matches("cheats", "cheatsheet"));
         assert!(!key_matches("cheats.scale", "cheats"));
+    }
+
+    #[test]
+    fn only_slow_writes_are_logged() {
+        use super::{slow_write_message, Duration, SLOW_WRITE};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("slot1.fablex");
+        std::fs::write(&file, [0u8; 1234]).unwrap();
+        assert_eq!(slow_write_message("co-save", &file, SLOW_WRITE), None);
+        assert_eq!(
+            slow_write_message("co-save", &file, Duration::from_millis(80)).unwrap(),
+            "Writing the co-save 'slot1.fablex' (1234 bytes) took 80 ms"
+        );
     }
 }

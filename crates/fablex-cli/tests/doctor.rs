@@ -1349,3 +1349,37 @@ fn doctor_bundle_redacts_user_paths_and_excludes_crash_dumps() {
         );
     }
 }
+
+#[test]
+fn startup_times_of_the_last_run_are_listed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    assert!(!doctor(&game).checks.iter().any(|c| c.id == "startup_times"));
+
+    let log = game.join("FableExtMods/_runtime/logs/fablex.jsonl");
+    let mut text_in = fs::read_to_string(&log).unwrap();
+    for (step, mod_id, ms) in [
+        ("Stage 0: total", None, 812.4),
+        ("Lua scripts", Some("hello_mod"), 31.0),
+        ("Total to the first frame", None, 2345.6),
+    ] {
+        let mut line = serde_json::json!({"component": "fablex-timing", "step": step, "ms": ms});
+        if let Some(id) = mod_id {
+            line["mod_id"] = id.into();
+        }
+        text_in.push_str(&format!("{line}\n"));
+    }
+    fs::write(&log, text_in).unwrap();
+
+    let report = doctor(&game);
+    let c = check(&report, "startup_times");
+    assert_eq!(c.status, Status::Info);
+    assert!(c.title.contains("2.3 s"), "{}", c.title);
+    assert_eq!(
+        c.details,
+        [
+            "Stage 0: total: 812 ms",
+            "Lua scripts of 'hello_mod': 31 ms"
+        ]
+    );
+}
