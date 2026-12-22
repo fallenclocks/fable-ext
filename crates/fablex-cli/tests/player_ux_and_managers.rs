@@ -355,9 +355,13 @@ fn install_uninstall_update_and_mods_json_contracts() {
         .output()
         .unwrap();
     let states: Value = serde_json::from_slice(&states.stdout).unwrap();
-    assert_eq!(states["mods"][0]["state"], "off");
-    assert_eq!(states["mods"][1]["state"], "blocked");
-    let reason = states["mods"][1]["reason"].as_str().unwrap();
+    let entry = |id: &str| {
+        let mods = states["mods"].as_array().unwrap();
+        mods.iter().find(|m| m["mod_id"] == id).unwrap()
+    };
+    assert_eq!(entry("base_lib")["state"], "off");
+    assert_eq!(entry("child_mod")["state"], "blocked");
+    let reason = entry("child_mod")["reason"].as_str().unwrap();
     assert!(reason.contains("switched off"), "{reason}");
 
     let en = fablex_bin()

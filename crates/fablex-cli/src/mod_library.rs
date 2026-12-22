@@ -1094,7 +1094,8 @@ fn simulate_boot(
             let culprits = latest.map_or(d.mods.as_slice(), std::slice::from_ref);
             for id in culprits {
                 if options.excluded_mods.insert(id.clone()) {
-                    blocked.insert(id.clone(), (d.code.as_str().to_owned(), d.what.clone()));
+                    let reason = format!("{}. {}", d.what.trim_end_matches('.'), d.why);
+                    blocked.insert(id.clone(), (d.code.as_str().to_owned(), reason));
                 }
             }
         }
