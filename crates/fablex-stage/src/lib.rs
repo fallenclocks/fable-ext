@@ -3,6 +3,7 @@
 
 pub mod addressing;
 pub mod asset_breaker;
+pub mod bench;
 pub mod boot;
 pub mod boot_state;
 pub mod cache_prune;
@@ -1058,6 +1059,33 @@ mod tests {
             assert_eq!(boot_stage(), BootStage::Stage0);
             let _ = shutdown_runtime();
             assert_eq!(boot_stage(), BootStage::NotBooted);
+        });
+    }
+
+    /// `[safety] kill_switch = true` holds on both runtimes when something else in the file is
+    /// broken (`#329`).
+    #[test]
+    fn config_kill_switch_survives_other_broken_settings() {
+        run_isolated("stage_kill_config", || {
+            let store = "allow_store_build = \"yes\"\n";
+            for config in [
+                format!(
+                    "[core]\nruntime = \"sledgehammer\"\n[safety]\nkill_switch = true\n{store}"
+                ),
+                format!("[core]\nruntime = \"fablex\"\n[safety]\nkill_switch = true\n{store}"),
+                "[ui]\noverlay_enabled = tru\n[safety]\nkill_switch = true\n".to_owned(),
+            ] {
+                let tmp = tempdir().unwrap();
+                let mods_dir = tmp.path().join("FableExtMods");
+                fs::create_dir_all(mods_dir.join("_config")).unwrap();
+                fs::write(mods_dir.join("_config/fablex.toml"), &config).unwrap();
+                let _ = shutdown_runtime();
+                let err = boot_stage0(Some(&mods_dir)).unwrap_err();
+                assert!(err.contains("FX-E501"), "{config}: {err}");
+                assert_eq!(boot_stage(), BootStage::NotBooted);
+                let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+                assert!(!log.contains("FX-I001"), "{config}: {log}");
+            }
         });
     }
 
@@ -2354,7 +2382,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let mut cursor = 0usize;
+        let mut cursor = 0u64;
         let mut total_seen = 0usize;
         for _ in 0..3_600 {
             let _ = host.run_frame(1.0 / 60.0);

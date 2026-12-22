@@ -37,7 +37,7 @@ Run these from this folder after each edit, and fix what they report before sayi
 4. Errors start with a code such as `FX-E401`. Run `fablex explain FX-E401` for what it
    means and how to fix it. Run `fablex sync-sdk .` after updating `fablex` to refresh `.fablex/`.
 
-Log what your change does with `fablex.log.info(...)` so step 1 can see it.
+Log what your change does with `fablex.log.info(...)` so step 2 can see it.
 
 ## Rules
 

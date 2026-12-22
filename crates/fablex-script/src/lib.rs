@@ -24,6 +24,7 @@ pub mod events;
 pub mod explorer_text;
 pub mod frame;
 mod gameplay;
+mod history;
 pub mod host;
 pub mod interop;
 mod interop_lua;
@@ -68,6 +69,11 @@ pub use frame::{
     SupervisorPolicy, SupervisorState,
 };
 pub use gameplay::TIME_SKIPPED_TOPIC;
+pub use history::{
+    clip_text, BoundedHistory, HistoryBatch, TextWeight, MAX_CONSOLE_LOG_BYTES,
+    MAX_CONSOLE_LOG_LINES, MAX_DIAGNOSTIC_BYTES, MAX_DIAGNOSTIC_FIELD_BYTES, MAX_LOG_MESSAGE_BYTES,
+    MAX_RETAINED_DIAGNOSTICS,
+};
 pub use host::{default_entry_script, ScriptHost, ScriptHostOptions};
 pub use interop::{InterfaceInfo, InteropError, InteropInvoker, InteropRegistry, ProviderKind};
 pub use lua_windows::{MAX_WIDGETS_PER_WINDOW, MAX_WINDOWS_PER_MOD};
@@ -78,7 +84,7 @@ pub use mod_config::{
 pub use morphs::{
     MorphCurve, MorphError, MorphHost, MorphStats, MorphStatus, MorphWrite, MORPHS_CAPABILITY,
 };
-pub use runtime::{ModVmStatus, ScriptLogEntry, MAX_CONSOLE_LOG_LINES};
+pub use runtime::{ModVmStatus, ScriptLogEntry};
 pub use scheduler::MAX_PENDING_PER_MOD;
 pub use stability::{namespace_stability, LuaApiStability};
 pub use syntax::{check_lua_syntax, check_mod_scripts};

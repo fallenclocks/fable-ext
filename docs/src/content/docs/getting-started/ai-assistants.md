@@ -51,6 +51,7 @@ language and copy its `AGENTS.md` and `CLAUDE.md` across, changing the mod id.
      "passed": false,
      "errors": ["FX-E401 [hero_boost] Lua syntax error in mod 'hero_boost': ..."],
      "missing_expectations": [],
+     "lost_log_lines": 0,
      "loaded": ["hero_boost"],
      "plugins": [],
      "frames": 120,

@@ -70,32 +70,9 @@ jobs:
           command: check advisories licenses bans sources
 
       - name: Guard against game binaries and archives in git
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The repo must never hold game code, binaries, extracted assets or keys (CLEAN_ROOM.md).
-          # Only small, hand-written fixtures are allowed: anything binary-looking
-          # must be on this list.
-          allowed=(
-            "examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml"
-          )
-          # Handwritten synthetic economy example. Pin the contents as well as the path.
-          echo "7560e3f76a65f8d3a1eb9440b5c4540cc1d4f10bde154d4c65dc18936cae7187  examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml" | sha256sum --check -
-          bad=0
-          while IFS= read -r f; do
-            case "$f" in
-              *.exe|*.dll|*.pdb|*.sys|*.pak|*.zip|*.minizip|*.slt|*.modelbin|*.swatchbin|*.materialbin|*.shaderbin|*.pb|*.str|*.bxml|*.dmp|*.key|*.pem|*.pfx)
-                if [[ ! " ${allowed[*]} " == *" $f "* ]]; then echo "::error file=$f::binary or game-format file is tracked in git"; bad=1; fi ;;
-            esac
-            # Executables under any name or extension (PE "MZ", ELF). See CLEAN_ROOM.md.
-            magic=$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')
-            if [[ "$magic" == 4d5a* || "$magic" == 7f454c46 ]] && [[ ! " ${allowed[*]} " == *" $f "* ]]; then
-              echo "::error file=$f::file has an executable header (PE or ELF)"; bad=1
-            fi
-            size=$(stat -c%s "$f")
-            if (( size > 1048576 )) && [[ "$f" != *package-lock.json ]]; then echo "::error file=$f::file over 1 MiB is tracked in git"; bad=1; fi
-          done < <(git ls-files)
-          exit $bad
+        # Rules, allow list and reasons are in the script; tests/e2e/test_repo_content_guard.py
+        # plants forbidden files and checks that it refuses them.
+        run: python3 scripts/ci/check_repo_content.py
 
   rust-core:
     name: Rust Workspace (${{ matrix.os }})
@@ -163,7 +140,7 @@ jobs:
           cargo nextest run --locked --workspace --no-fail-fast
           cargo test --locked --workspace --doc
 
-      - name: Run release-mode Lua delivery and VFS/PatchEngine/solver perf gates
+      - name: Run release-mode Lua delivery, VFS/PatchEngine/solver and frame cost perf gates
         if: runner.os == 'Linux'
         env:
           CARGO_PROFILE_RELEASE_LTO: "false"
@@ -171,6 +148,7 @@ jobs:
         run: |
           cargo test --locked --release -p fablex-script --test delivery_workload -- --ignored --nocapture
           cargo test --locked --release -p fablex-scene --test perf_gates -- --ignored --nocapture
+          cargo test --locked --release -p fablex-stage --test frame_cost -- --ignored --nocapture
 
       - name: Run Clippy with warnings denied
         run: cargo clippy --workspace --all-targets -- -D warnings

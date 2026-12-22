@@ -1,6 +1,6 @@
 # Guild HUD Toolkit
 
-A flagship runnable FableExt example combining:
+A larger example mod that shows how these parts work together:
 
 - **Config-driven Tier-1 patches** (`patches/guild_bounties.patch.json` using `when.config` and `value_from_config`)
 - **Conditional settings UI with color picker** (`config.ui.toml` using `type = "color"` and `visible_when`)

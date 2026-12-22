@@ -42,7 +42,7 @@ Age class is information only. FableExt does not block any rule on it. The class
 
 ```json
 {
-  "$schema": "https://fable-ext.dev/schemas/character_tags.schema.json",
+  "$schema": "https://fablex.dev/schemas/character_tags.schema.json",
   "define": [
     { "tag": "my_bodies:guards", "description": "Town guards of every faction" }
   ],
@@ -77,7 +77,7 @@ Rules are compiled to a flat program at boot and evaluated in native code when a
 
 ```json
 {
-  "$schema": "https://fable-ext.dev/schemas/character_bodies.schema.json",
+  "$schema": "https://fablex.dev/schemas/character_bodies.schema.json",
   "families": [
     {
       "id": "my_bodies:standard",
@@ -138,7 +138,7 @@ Every distinct body package in view costs memory. The host can cap the number of
 
 ```json
 {
-  "$schema": "https://fable-ext.dev/schemas/character_exclusions.schema.json",
+  "$schema": "https://fablex.dev/schemas/character_exclusions.schema.json",
   "actors": [42],
   "templates": ["merchant_hero_ally"],
   "tags": ["core:player"]

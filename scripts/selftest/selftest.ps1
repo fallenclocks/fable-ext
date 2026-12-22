@@ -42,17 +42,29 @@
   still says TODO and the script cannot pick the EXE by itself).
 
 .PARAMETER Scenario
-  One or more of: full, late-boot, crash, overlay, gamepass.
+  One or more of: full, late-boot, crash, overlay, gamepass, gameplay.
     full       every automated check (default)
     late-boot  same checks with the proxy's fallback boot thread forced
     crash      a test plugin crashes the game on purpose; checks the crash dump
     overlay    turns the overlay on and asks you what you see (needs you watching)
     gamepass   expects FableExt to refuse a Microsoft Store / Game Pass copy
+    gameplay   runs the gameplay test mods (health, gold, files) and compares the result
+               with the last good run in this game (Run-GameplayTests*.cmd)
   Default: full, late-boot, crash.
 
 .PARAMETER Save
   Optional save name, passed with the profile's SaveArg (Cyberpunk: -save=<name>) to load
   straight into a save. Refused when the profile has no SaveArg.
+
+.PARAMETER ThrowawaySave
+  gameplay only: also run the checks that change the save. The script copies the game's
+  save folder into the run folder first and refuses when it does not know that folder
+  (SaveDir in the profile). Load a save you don't mind losing.
+
+.PARAMETER IdTable
+  gameplay only: ID table to test instead of the one in the bundle. When the table does
+  not list this game build, a local stand-in table is used and gameplay checks report
+  NOT_MAPPED.
 
 .PARAMETER RenderReport
   Only rebuild report.html and summary.txt from an existing run folder.
@@ -86,9 +98,11 @@ param(
     [string]$Game = 'cyberpunk',
     [string]$GameDir = '',
     [string]$ExeRel = '',
-    [ValidateSet('full', 'late-boot', 'crash', 'overlay', 'gamepass')]
+    [ValidateSet('full', 'late-boot', 'crash', 'overlay', 'gamepass', 'gameplay')]
     [string[]]$Scenario = @('full', 'late-boot', 'crash'),
     [string]$Save = '',
+    [switch]$ThrowawaySave,
+    [string]$IdTable = '',
     [switch]$SkipOfflineCheck,
     [switch]$AllowOtherMods,
     [switch]$KeepInstalled,
@@ -110,6 +124,10 @@ $BundleDir = $PSScriptRoot
 $GamesDir = Join-Path $PSScriptRoot 'games'
 $MarkerName = '.fablex-selftest'
 $ResultsRel = '_runtime\selftest\results.jsonl'
+# gameplay: how long the tester has to load a save before the checks give up.
+$LoadSaveSeconds = 600
+# gameplay: the last good run of each game, kept between bundles.
+$BenchHistory = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'FableExt\bench'
 
 # ------------------------------------------------------------------------------------
 # Small helpers (Windows PowerShell 5.1 compatible)
@@ -179,7 +197,7 @@ function Import-GameProfile([string]$name) {
         if (-not $p.ContainsKey($k)) { Stop-WithMessage "Game profile $file is missing $k." }
     }
     $defaults = @{
-        ExeCandidates = @(); Args = @(); SaveArg = ''; SaveHint = ''; OtherModFiles = @(); OtherModFilesNextToExe = @()
+        ExeCandidates = @(); Args = @(); SaveArg = ''; SaveHint = ''; SaveDir = ''; BenchFile = ''; OtherModFiles = @(); OtherModFilesNextToExe = @()
         OtherModDirsNonEmpty = @(); IgnoreInModDirs = @(); ModPackageDirs = @(); ModPackageManifest = ''
         OtherModHint = 'other mod tools'; VersionDllOwnerHint = 'another mod loader'
         StorePackagePattern = ''; StoreFolderName = ''; StoreExeRel = ''; CrashMayHang = $false
@@ -554,6 +572,49 @@ function Uninstall-Scratch($paths) {
     if (Test-Path -LiteralPath $paths.Mods) { Remove-Item -LiteralPath $paths.Mods -Recurse -Force }
 }
 
+function Get-GameplayTable([string]$path, [string]$exeHash) {
+    # The ID table to test, when it lists this exact EXE; otherwise '' (stand-in table).
+    if (-not (Test-Path -LiteralPath $path)) { return '' }
+    $builds = Get-Prop (Get-Content -LiteralPath $path -Raw | ConvertFrom-Json) 'builds'
+    if ($null -eq (Get-Prop $builds $exeHash)) { return '' }
+    return $path
+}
+
+function Backup-SaveFolder($prof, [string]$runDir) {
+    # Copies the whole save folder before a check may change a save. Returns the copy.
+    $dir = [string]$prof.SaveDir
+    if (-not $dir -or (Test-Todo $dir)) {
+        Stop-WithMessage ("The $($prof.Name) profile does not say where the game keeps its saves (SaveDir in $($prof.File)), " +
+            "so they cannot be backed up. Fill it in, or run without -ThrowawaySave.")
+    }
+    $dir = Expand-ProfilePath $dir
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
+        Stop-WithMessage "The save folder of $($prof.Name) was not found:`n  $dir`nStart the game once and save, or fix SaveDir in $($prof.File)."
+    }
+    $copy = Join-Path $runDir 'save-backup'
+    Copy-Item -LiteralPath $dir -Destination $copy -Recurse -Force
+    $from = @(Get-ChildItem -LiteralPath $dir -Recurse -File -Force)
+    $to = @(Get-ChildItem -LiteralPath $copy -Recurse -File -Force)
+    if ($from.Count -eq 0 -or $from.Count -ne $to.Count) { Stop-WithMessage "The save folder of $($prof.Name) could not be copied (or is empty):`n  $dir" }
+    return $copy
+}
+
+function Install-BenchMods([string]$mods, $prof, [string]$gameDir) {
+    # The gameplay test mods and their check list. The replaced file is a byte-for-byte
+    # copy of the player's own file, made here and removed with the rest.
+    $src = Join-Path $BundleDir 'bench-mods'
+    foreach ($m in (Get-ChildItem -LiteralPath $src -Directory)) {
+        Copy-Item -LiteralPath $m.FullName -Destination (Join-Path $mods $m.Name) -Recurse -Force
+    }
+    Copy-Item -LiteralPath (Join-Path $src 'catalogue.toml') -Destination (Join-Path $mods '_selftest\bench-catalogue.toml') -Force
+    $rel = [string]$prof.BenchFile
+    if ($rel -and -not (Test-Todo $rel) -and (Test-Path -LiteralPath (Join-Path $gameDir $rel))) {
+        $dest = Join-Path (Join-Path $mods 'bench_files\assets') $rel
+        New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
+        Copy-Item -LiteralPath (Join-Path $gameDir $rel) -Destination $dest -Force
+    }
+}
+
 function Install-Scratch($paths, [string]$exePath, [string]$scenario, [string]$nonce, [string[]]$exclude, [string[]]$dropMods, [string]$runDir) {
     Uninstall-Scratch $paths
     $bin = Join-Path $BundleDir 'bin'
@@ -573,7 +634,10 @@ function Install-Scratch($paths, [string]$exePath, [string]$scenario, [string]$n
     foreach ($f in @('fablex_core.dll', 'fablex-crashwatch.exe')) {
         Copy-Item -LiteralPath (Join-Path $bin $f) -Destination (Join-Path $mods "_bin\$f") -Force
     }
+    $gameplay = $scenario -eq 'gameplay'
+    if ($gameplay) { Install-BenchMods $mods $script:prof $script:GameDir }
     foreach ($m in (Get-ChildItem -LiteralPath (Join-Path $BundleDir 'mods') -Directory)) {
+        if ($gameplay) { break }
         if ($dropMods -contains $m.Name) { continue }
         Copy-Item -LiteralPath $m.FullName -Destination (Join-Path $mods $m.Name) -Recurse -Force
     }
@@ -582,12 +646,21 @@ function Install-Scratch($paths, [string]$exePath, [string]$scenario, [string]$n
     $table = Join-Path $mods '_bin\fablex-ids.json'
     # A table bundled with a release runtime could outrank the stand-in (FableExt uses the newer one).
     Remove-Item -LiteralPath (Join-Path $mods '_bin\fablex-ids.bundled.json') -Force -ErrorAction SilentlyContinue
-    $out = & (Join-Path $bin 'fablex.exe') addrlib standin-table --exe $exePath --out $table 2>&1
-    $tableOk = ($LASTEXITCODE -eq 0)
+    $realTable = if ($gameplay) { $script:gameplayTable } else { '' }
+    if ($realTable) {
+        Copy-Item -LiteralPath $realTable -Destination $table -Force
+        $out = 'not used: the ID table lists this build'
+        $tableOk = $true
+    } else {
+        $out = & (Join-Path $bin 'fablex.exe') addrlib standin-table --exe $exePath --out $table 2>&1
+        $tableOk = ($LASTEXITCODE -eq 0)
+    }
     Add-Content -LiteralPath (Join-Path $runDir 'orchestrator.log') -Value ("standin-table: " + ($out -join ' '))
 
     $overlay = if ($scenario -eq 'overlay') { 'true' } else { 'false' }
     $exeName = Split-Path -Leaf $exePath
+    # With the real table the game says itself when a save is loaded.
+    $worldReady = if ($realTable) { '' } else { "world_ready_after_frames = $($script:prof.WorldReadyAfterFrames)" }
     $toml = @"
 # Written by the FableExt self-test. Removed when the run ends.
 [core]
@@ -606,7 +679,7 @@ recon = $overlay
 
 [dev]
 hot_reload = true
-world_ready_after_frames = $($script:prof.WorldReadyAfterFrames)
+$worldReady
 
 [selftest]
 enabled = true
@@ -626,6 +699,10 @@ enabled = true
         cases    = $cases
         exclude  = @($exclude)
         budgets  = $script:prof.FrameBudgets
+    }
+    if ($gameplay) {
+        $plan.throwaway_save = [bool]$ThrowawaySave
+        $plan.world_ready_seconds = $script:LoadSaveSeconds
     }
     Write-Utf8 (Join-Path $mods '_selftest\plan.json') ($plan | ConvertTo-Json -Depth 5)
     return $tableOk
@@ -792,6 +869,7 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
     $lastHeartbeatChange = Get-Date
     $limits = $prof.Timeouts
     $deadline = $started.AddMinutes([int]$limits.TotalMinutes)
+    if ($scenario -eq 'gameplay') { $deadline = $deadline.AddSeconds($LoadSaveSeconds) }
     $lines = New-Object System.Collections.ArrayList
 
     while ((Get-Date) -lt $deadline) {
@@ -865,6 +943,10 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
     $lines = Read-JsonLines $resultsPath
     $mine = @($lines | Where-Object { (Get-Prop $_ 'nonce') -eq $nonce })
     $mine | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 6 } | Set-Content -LiteralPath (Join-Path $launchDir 'results.jsonl') -Encoding UTF8
+    foreach ($f in @('bench-report.json', 'canary-report.json')) {
+        $p = Join-Path (Split-Path $resultsPath) $f
+        if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination $launchDir -Force }
+    }
     $logDir = Join-Path $ctx.Paths.Mods '_runtime\logs'
     if (Test-Path -LiteralPath $logDir) { Copy-Item -LiteralPath $logDir -Destination (Join-Path $launchDir 'logs') -Recurse -Force }
     $crashDir = Join-Path $ctx.Paths.Mods '_runtime\crash_reports'
@@ -971,6 +1053,22 @@ function Get-CaseRows($launch) {
     return , $rows
 }
 
+function Get-BenchCompareRow([string]$fablex, [string]$report, [string]$history) {
+    # What stopped working since the last good run in this game.
+    if (-not (Test-Path -LiteralPath $report)) { return New-Row 'gameplay' 'bench.compare' 'FAIL' 'the game wrote no gameplay report' }
+    # 'Continue': Windows PowerShell 5.1 turns redirected native stderr into errors under 'Stop'.
+    $ErrorActionPreference = 'Continue'
+    $out = (& $fablex bench compare $report --history $history --json 2>$null) -join "`n"
+    if (@(0, 2) -notcontains $LASTEXITCODE) { return New-Row 'gameplay' 'bench.compare' 'FAIL' "fablex bench compare failed (exit code $LASTEXITCODE)" }
+    $c = $out | ConvertFrom-Json
+    $detail = if (@($c.regressions).Count -gt 0) { "stopped working: $(@($c.regressions) -join '; ')" }
+    elseif ($null -eq (Get-Prop $c 'baseline_build')) { 'no earlier good run to compare with' }
+    else { "nothing stopped working; newly passing: $(@($c.progress).Count), not checked this time: $(@($c.not_checked).Count)" }
+    if (Get-Prop $c 'frame_cost') { $detail += "; FableExt's cost per frame: $($c.frame_cost)" }
+    if ($c.saved) { $detail += '; saved as the last good run' }
+    return New-Row 'gameplay' 'bench.compare' ($(if (@($c.regressions).Count -gt 0) { 'FAIL' } else { 'PASS' })) $detail
+}
+
 function Get-ScenarioRows($scenario, $launches, $ctx) {
     $rows = @()
     $last = $launches[-1]
@@ -1029,6 +1127,9 @@ function Get-ScenarioRows($scenario, $launches, $ctx) {
             }
         }
     }
+    if ($scenario -eq 'gameplay') {
+        $rows += Get-BenchCompareRow (Join-Path $BundleDir 'bin\fablex.exe') (Join-Path $last.Dir 'bench-report.json') $BenchHistory
+    }
     if ($Runtime -eq 'sledgehammer' -and $scenario -ne 'gamepass') {
         # The run only counts for the runtime that ships if FableExt really booted on it:
         # FX-I001 names the runtime, FX-W004 means it fell back to its own plumbing.
@@ -1063,6 +1164,10 @@ function Invoke-OverlayQuestions($ctx) {
         @('console.history', 'Press the Up arrow. Does help come back in the input line?'),
         @('console.mouse', 'Move the mouse and scroll over the console. Is there a cursor, does the log scroll, and does the camera stay still?'),
         @('console.fg_on', 'Turn frame generation ON and open the console again. Is it visible and steady, and does typing still work?'),
+        @('display.resize', 'Keep the console open. Change the resolution in the game settings, then change it back. Is the console still visible, sharp and usable each time?'),
+        @('display.minimise', 'Keep the console open. Minimise the game (Win+Down or Win+D), wait a few seconds and restore it. Do the game and the console come back normally?'),
+        @('display.hdr', 'Keep the console open and switch HDR on in the game (s if your screen has no HDR). Are the console colours normal, not washed out or glaring?'),
+        @('display.upscaling', 'Keep the console open and switch upscaling (DLSS, FSR or XeSS) on, then off. Is the console still steady and sharp?'),
         @('console.closes', 'Press Escape. Does the console close, and do keyboard, mouse and camera work normally again (no stuck keys)?')
     )
     # Asked only when the game has frame generation.
@@ -1097,25 +1202,28 @@ function Write-Report([string]$runDir, $rows, $meta) {
     $rows | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $runDir 'rows.json') -Encoding UTF8
     $meta | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $runDir 'meta.json') -Encoding UTF8
 
-    $counts = @{ PASS = 0; FAIL = 0; SKIP = 0; OK = 0; BROKEN = 0 }
+    $counts = @{ PASS = 0; FAIL = 0; SKIP = 0; OK = 0; BROKEN = 0; UNSTABLE = 0; NOT_MAPPED = 0; MANUAL = 0 }
     foreach ($r in $rows) { $counts[(Get-Verdict $r)]++ }
-    $overall = if (($counts.FAIL + $counts.BROKEN) -eq 0) { 'PASSED' } else { 'FAILED' }
+    # Only the gameplay scenario has these; shown when there are any.
+    $extra = ''
+    foreach ($k in @('UNSTABLE', 'NOT_MAPPED', 'MANUAL')) { if ($counts[$k]) { $extra += ", $(($k -replace '_', ' ').ToLower()) $($counts[$k])" } }
+    $overall = if (($counts.FAIL + $counts.BROKEN + $counts.UNSTABLE) -eq 0) { 'PASSED' } else { 'FAILED' }
 
     # Redacted summary: IDs, statuses, counts and short reasons. No paths or user names.
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.AppendLine("FableExt self-test: $overall")
     [void]$sb.AppendLine("game: $($meta.Game); exe sha256 $($meta.ExeHashShort)...; steam build $($meta.SteamBuild); bundle $($meta.BundleVersion)")
-    [void]$sb.AppendLine("pass $($counts.PASS), fail $($counts.FAIL), skip $($counts.SKIP), canaries ok $($counts.OK), harness broken $($counts.BROKEN)")
+    [void]$sb.AppendLine("pass $($counts.PASS), fail $($counts.FAIL), skip $($counts.SKIP), canaries ok $($counts.OK), harness broken $($counts.BROKEN)$extra")
     foreach ($r in $rows) {
         $v = Get-Verdict $r
         $d = ($r.Detail -replace '[A-Za-z]:\\[^\s;,]*', '<path>') -replace '\s+', ' '
         if ($d.Length -gt 160) { $d = $d.Substring(0, 160) + '...' }
-        [void]$sb.AppendLine(("{0,-7} {1,-10} {2} {3}" -f $v, $r.Scenario, $r.Id, $d))
+        [void]$sb.AppendLine(("{0,-10} {1,-10} {2} {3}" -f $v, $r.Scenario, $r.Id, $d))
     }
     $summary = $sb.ToString()
     Write-Utf8 (Join-Path $runDir 'summary.txt') $summary
 
-    $color = @{ PASS = '#1f7a3a'; OK = '#1f7a3a'; FAIL = '#b3261e'; BROKEN = '#b3261e'; SKIP = '#666' }
+    $color = @{ PASS = '#1f7a3a'; OK = '#1f7a3a'; FAIL = '#b3261e'; BROKEN = '#b3261e'; SKIP = '#666'; UNSTABLE = '#b3261e'; NOT_MAPPED = '#8a6100'; MANUAL = '#8a6100' }
     $html = New-Object System.Text.StringBuilder
     [void]$html.Append(@"
 <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>FableExt self-test: $overall</title>
@@ -1128,8 +1236,8 @@ th{background:#f5f5f5} .st{font-weight:700} code{font-size:12px} pre{background:
 </style></head><body>
 <h1>FableExt self-test</h1>
 <div class="sub">$(HtmlEnc $meta.Game) &middot; $(HtmlEnc $meta.When) &middot; bundle $(HtmlEnc $meta.BundleVersion) &middot; exe $(HtmlEnc $meta.ExeHashShort)... &middot; Steam build $(HtmlEnc $meta.SteamBuild)</div>
-<div class="big" style="background:$(if ($overall -eq 'PASSED') { '#1f7a3a' } else { '#b3261e' })">${overall}: $($counts.PASS) pass, $($counts.FAIL) fail, $($counts.SKIP) skip, $($counts.OK) canaries OK$(if ($counts.BROKEN) { ", $($counts.BROKEN) HARNESS BROKEN" })</div>
-<p>Canaries are checks that must fail on purpose; "OK" means they did. SKIP means the check could not run here (the reason says why).</p>
+<div class="big" style="background:$(if ($overall -eq 'PASSED') { '#1f7a3a' } else { '#b3261e' })">${overall}: $($counts.PASS) pass, $($counts.FAIL) fail, $($counts.SKIP) skip, $($counts.OK) canaries OK$extra$(if ($counts.BROKEN) { ", $($counts.BROKEN) HARNESS BROKEN" })</div>
+<p>Canaries are checks that must fail on purpose; "OK" means they did. SKIP means the check could not run here (the reason says why). UNSTABLE means it passed only sometimes. NOT_MAPPED means FableExt does not know the game function yet, so nothing was tested. MANUAL means a person has to look.</p>
 <table><tr><th>Result</th><th>Scenario</th><th>Check</th><th>Details</th></tr>
 "@)
     foreach ($r in $rows) {
@@ -1177,6 +1285,12 @@ $script:Catalogue = @{
     'crash.bundle_written' = 'Crash dump and report bundle written'
     'crash.attributed_to_mod' = 'Crash blamed on the right mod'
     'late_boot.fallback_thread' = 'Booted from the proxy fallback thread'
+    'ids.resolve_all' = 'Every ID in the table resolves on this build'
+    'files.override_served' = 'The game opened the replaced copy of a file'
+    'health.read' = 'Health is above zero and not above max health'
+    'health.round_trip' = 'Halved health reads back, and the old value returns'
+    'gold.round_trip' = 'One gold added is exactly one more, and it can be taken back'
+    'bench.compare' = 'Nothing stopped working since the last good run in this game'
     'gamepass.refused' = 'Store / Game Pass copy refused (FX-E502)'
 }
 
@@ -1214,6 +1328,10 @@ if ($prof.RequireFirewallBlock -and $KeepInstalled) {
     Stop-WithMessage ("-KeepInstalled is refused for $($prof.Name): the proxy must never stay in the game folder, " +
         "where a later online launch would load it.")
 }
+if (($ThrowawaySave -or $IdTable) -and @($Scenario) -notcontains 'gameplay') {
+    Stop-WithMessage '-ThrowawaySave and -IdTable only work with -Scenario gameplay (Run-GameplayTests.cmd).'
+}
+if ($IdTable -and -not (Test-Path -LiteralPath $IdTable)) { Stop-WithMessage "ID table not found: $IdTable" }
 if ($Save -and -not $prof.SaveArg) {
     Stop-WithMessage "The $($prof.Name) profile has no launch argument for loading a save yet (SaveArg in $($prof.File)). Run without -Save."
 }
@@ -1224,6 +1342,7 @@ if (@($prof.Todo).Count -gt 0) {
 }
 
 $needFiles = @('bin\version.dll', 'bin\fablex_core.dll', 'bin\fablex-crashwatch.exe', 'bin\fablex.exe', 'mods')
+if ($Scenario -contains 'gameplay') { $needFiles += 'bench-mods' }
 if ($Runtime -eq 'fablex') { $needFiles += 'bin\fablex\version.dll' }
 foreach ($f in $needFiles) {
     try {
@@ -1332,6 +1451,20 @@ $importsVersion = $false
 try { $importsVersion = @((($recon -join "`n") | ConvertFrom-Json).pe_imports | Where-Object { $_.dll -ieq 'version.dll' }).Count -gt 0 } catch { }
 if ($importsVersion) { Write-Ok 'version.dll is imported by the EXE' } else { Write-Warn2 'version.dll is not a direct import; it may still load through another DLL' }
 
+$gameplayTable = ''
+if ($Scenario -contains 'gameplay') {
+    $gameplayTable = Get-GameplayTable $(if ($IdTable) { $IdTable } else { Join-Path $BundleDir 'bin\fablex-ids.json' }) $exeHash
+    if ($gameplayTable) {
+        Write-Ok 'the ID table lists this game build'
+        Write-Warn2 "When the game is at its menu, load a save within $([int]($LoadSaveSeconds / 60)) minutes."
+    } else { Write-Warn2 'the ID table does not list this game build, so gameplay checks will report NOT_MAPPED' }
+    if ($ThrowawaySave) {
+        $saveCopy = Backup-SaveFolder $prof $runDir
+        Write-Ok "saves copied to $saveCopy"
+        Write-Warn2 'Load only a save you do not mind losing: these checks change health and gold in it.'
+    } else { Write-Warn2 'checks that change the save are skipped (add -ThrowawaySave to run them)' }
+}
+
 $ctx = @{ Profile = $prof; ExePath = $exePath; Paths = $paths; RunDir = $runDir; SteamRoot = $steamRoot; GamePass = $isGamePassRun; StoreAumid = $storeAumid }
 $rows = @()
 $rows += New-Row 'setup' 'setup.recon_imports_version_dll' ($(if ($importsVersion) { 'PASS' } else { 'SKIP' })) ($(if ($importsVersion) { 'direct import' } else { 'not a direct import' }))
@@ -1349,7 +1482,8 @@ try {
             # Relaunch once without whatever was running.
             $exclude = @()
             $drop = @()
-            if ($first.CrashMod -and $first.CrashMod -like 'fablex_selftest_*') { $drop += $first.CrashMod }
+            if ($sc -eq 'gameplay' -and $first.LastStarted) { $exclude += $first.LastStarted }
+            elseif ($first.CrashMod -and $first.CrashMod -like 'fablex_selftest_*') { $drop += $first.CrashMod }
             elseif ($first.LastStarted) { $exclude += $first.LastStarted }
             $during = (@($first.LastStarted, $first.CrashMod) | Where-Object { $_ }) -join ', '
             if (-not $during) { $during = 'start-up, before any case ran' }

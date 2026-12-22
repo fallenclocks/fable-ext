@@ -83,21 +83,22 @@ Launch day is five days after first access to the game. The realistic launch set
 - A per-mod size limit per actor, reported in `fablex check`.
 - *Built:* per-actor entries in `CoSaveStore` (`fablex-sdk/src/cosave.rs`) with save-time cleanup, reachable from Lua and the C ABI.
 
-**3. Tags, the shared condition engine and the exclusion list (new issue).** One vocabulary and one rule evaluator, used by body distribution, attachment visibility, material rules and animation replacement, so each framework does not invent its own.
+**3. Tags, the shared condition engine and the exclusion list. Built.** One vocabulary and one rule evaluator, used by body distribution, attachment visibility, material rules and animation replacement, so each framework does not invent its own.
 - **Tags** are namespaced strings (`<mod_id>:<tag>`) that data files attach to actor templates, equipment items, body packages and animations. The core supplies a small set of facts as built-in tags (body type, species, faction, age class, equipment slot covered). The core defines no content vocabulary.
 - **Conditions** are a data format over actor facts, tags, equipment, state and weighted random choice, with explicit priority. Native plugins can register extra condition types.
 - **Exclusion list.** One user-editable file, and a settings-menu page, lists actors, templates or tags that no registry may touch. Every registry honors it.
 - Rule results are computed when an actor loads and cached per actor.
+- *Built:* see [Character data](/reference/character-data/).
 
-**4. Body registry: data side (#72).** Mods register named body packages (`<mod_id>:<name>`: mesh, materials, optional shape defaults) in data files. FableExt builds the registry once at boot and loads mesh data lazily.
+**4. Body registry: data side (#72). Built.** Mods register named body packages (`<mod_id>:<name>`: mesh, materials, optional shape defaults) in data files. FableExt builds the registry once at boot and loads mesh data lazily.
 - A package declares a **family**: the mesh topology, UV layout and bone set it shares with other packages. Outfits, skins and attachments declare which families they `fit`. The core never pairs an outfit or skin with a family it does not fit; it falls back to the vanilla body for that actor and reports it.
 - `fablex check` verifies that every file, bone and family a package refers to exists, so a missing piece is a diagnostic at install time and not a crash or a broken texture in game.
 - The engine side is item 9 in tier B.
 
-**5. Conflict reporting and `actor explain` (#80).** Every registry reports overlaps the same way the VFS does: a diagnostic code, shown in `fablex check`, the crash bundle, and MO2 or Vortex. The console command `actor explain <actor>` lists, for one actor, the body, shape values, attachments, material layers, animations, bone claims and leases in effect, each with the mod and rule that set it.
+**5. Conflict reporting and `actor explain` (#80). Built.** Every registry reports overlaps the same way the VFS does: a diagnostic code, shown in `fablex check`, the crash bundle, and MO2 or Vortex. The console command `actor explain <actor>` lists, for one actor, the body, shape values, attachments, material layers, animations, bone claims and leases in effect, each with the mod and rule that set it.
 - *Current code:* `fablex-scene/src/diagnostics.rs`, `FX-E209` / `FX-E407`.
 
-**6. Content rating (#81).** An optional, information-only `content_rating` in the manifest. See [Content rating and child characters](#content-rating-and-child-characters).
+**6. Content rating (#81). Built.** An optional, information-only `content_rating` in the manifest. See [Content rating and child characters](#content-rating-and-child-characters).
 
 **7. Actor events, bus side (#70).** Events on the existing bus: `actor.model_ready` (fires after every model build or rebuild, the point where appearance can be changed), `actor.unloaded`, `actor.spawned`, `actor.equipment_changed`, `actor.appearance_changed`, `actor.died`.
 - Subscriptions take a filter (tags or templates) that the core checks natively before any payload is built, because a town can stream in hundreds of actors and the bus serializes JSON per subscriber. Payloads carry IDs only.

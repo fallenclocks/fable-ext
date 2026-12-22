@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fable-ext.dev/schemas/spatial_delta.schema.json",
+  "$id": "https://fablex.dev/schemas/spatial_delta.schema.json",
   "title": "FableExt spatial delta (DRAFT)",
   "description": "DRAFT specification (`fablex.spatial-delta/1`). No runtime reads this format yet; it reserves the file shape and merge semantics for post-launch region deltas.",
   "type": "object",

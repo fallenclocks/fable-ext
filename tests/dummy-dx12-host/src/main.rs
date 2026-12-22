@@ -32,6 +32,8 @@ struct CliArgs {
     mods_dir: std::path::PathBuf,
     probe_winhttp: bool,
     expect_module: Option<String>,
+    /// File next to the EXE that `--mode selftest` opens again and again, as a game would.
+    open_file: Option<String>,
     refuse_module: Option<String>,
 }
 
@@ -40,6 +42,7 @@ fn parse_cli_args() -> Result<CliArgs, String> {
     let mut mods_dir: Option<std::path::PathBuf> = None;
     let mut probe_winhttp = false;
     let mut expect_module: Option<String> = None;
+    let mut open_file: Option<String> = None;
     let mut refuse_module: Option<String> = None;
 
     let mut iter = std::env::args().skip(1);
@@ -61,6 +64,8 @@ fn parse_cli_args() -> Result<CliArgs, String> {
         } else if flag == "--expect-module" {
             let val = iter.next().ok_or("missing value for --expect-module")?;
             expect_module = Some(val);
+        } else if flag == "--open-file" {
+            open_file = Some(iter.next().ok_or("missing value for --open-file")?);
         } else if flag == "--refuse-module" {
             let val = iter.next().ok_or("missing value for --refuse-module")?;
             refuse_module = Some(val);
@@ -83,6 +88,7 @@ fn parse_cli_args() -> Result<CliArgs, String> {
         mods_dir: resolved_mods,
         probe_winhttp,
         expect_module,
+        open_file,
         refuse_module,
     })
 }
@@ -197,6 +203,124 @@ mod win_host {
 
         extern "C" fn scale_f64_body(actor: u64, mult: f64) -> f64 {
             (actor as f64) * mult
+        }
+    }
+
+    /// The hero of a tiny made-up game, for the gameplay tests (`scenario = "gameplay"`).
+    /// `gameplay-ids.json` finds these functions by their markers, so health and gold go
+    /// through the ID table, the recipes and real calls into this EXE.
+    mod hero {
+        use std::sync::atomic::{AtomicI64, AtomicU32, Ordering::Relaxed};
+
+        /// Items and stats are numbered from 1.
+        static ITEMS: [AtomicI64; 2] = [AtomicI64::new(250), AtomicI64::new(3)];
+        static STATS: [AtomicU32; 2] = [
+            AtomicU32::new(12.0f32.to_bits()),
+            AtomicU32::new(7.0f32.to_bits()),
+        ];
+        static HEALTH: AtomicU32 = AtomicU32::new(120.0f32.to_bits());
+        static MAX_HEALTH: AtomicU32 = AtomicU32::new(120.0f32.to_bits());
+        static DAMAGE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+        static GOD_MODE: AtomicI64 = AtomicI64::new(0);
+        /// The clock moves a second each time it is read.
+        static CLOCK_READS: AtomicU32 = AtomicU32::new(0);
+
+        fn held(item: i64) -> Option<&'static AtomicI64> {
+            ITEMS.get(usize::try_from(item).ok()?.checked_sub(1)?)
+        }
+
+        fn stat_bits(stat: i64) -> Option<&'static AtomicU32> {
+            STATS.get(usize::try_from(stat).ok()?.checked_sub(1)?)
+        }
+
+        /// A function that starts with a 7-byte no-op holding `$mark`, so that one short
+        /// pattern in `gameplay-ids.json` finds it in any build of this EXE.
+        macro_rules! marked {
+            ($name:ident, $mark:literal, ($($arg:ident: $ty:ty),*) $(-> $ret:ty)?, $body:block) => {
+                #[unsafe(naked)]
+                #[allow(unused_variables)]
+                pub extern "C" fn $name($($arg: $ty),*) $(-> $ret)? {
+                    extern "C" fn body($($arg: $ty),*) $(-> $ret)? $body
+                    core::arch::naked_asm!(
+                        concat!(".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, ", $mark),
+                        "jmp {body}",
+                        body = sym body,
+                    )
+                }
+            };
+        }
+
+        marked!(get_health, "0x06", () -> f32, {
+        f32::from_bits(HEALTH.load(Relaxed))
+        });
+        marked!(get_max_health, "0x07", () -> f32, {
+        f32::from_bits(MAX_HEALTH.load(Relaxed))
+        });
+        marked!(set_health, "0x08", (value: f32), {
+        HEALTH.store(value.to_bits(), Relaxed);
+        });
+        marked!(count_item, "0x09", (item: i64) -> i64, {
+        held(item).map_or(0, |count| count.load(Relaxed))
+        });
+        marked!(add_item, "0x0A", (item: i64, count: i64), {
+        if let Some(held) = held(item) {
+        held.fetch_add(count, Relaxed);
+        }
+        });
+        marked!(remove_item, "0x0B", (item: i64, count: i64), {
+        if let Some(held) = held(item) {
+        held.fetch_sub(count, Relaxed);
+        }
+        });
+        marked!(returns_one, "0x0C", () -> i64, {
+        1
+        });
+        marked!(set_max_health, "0x0D", (value: f32), {
+        MAX_HEALTH.store(value.to_bits(), Relaxed);
+        });
+        marked!(get_god_mode, "0x0E", () -> i64, {
+        GOD_MODE.load(Relaxed)
+        });
+        marked!(set_god_mode, "0x0F", (on: i64), {
+        GOD_MODE.store(on, Relaxed);
+        });
+        marked!(get_damage, "0x10", () -> f32, {
+        f32::from_bits(DAMAGE.load(Relaxed))
+        });
+        marked!(set_damage, "0x11", (value: f32), {
+        DAMAGE.store(value.to_bits(), Relaxed);
+        });
+        marked!(get_stat, "0x12", (stat: i64) -> f32, {
+        stat_bits(stat).map_or(0.0, |bits| f32::from_bits(bits.load(Relaxed)))
+        });
+        marked!(set_stat, "0x13", (stat: i64, value: f32), {
+        if let Some(bits) = stat_bits(stat) {
+        bits.store(value.to_bits(), Relaxed);
+        }
+        });
+        marked!(clock_hours, "0x14", () -> f64, {
+        8.0 + f64::from(CLOCK_READS.fetch_add(1, Relaxed)) / 3600.0
+        });
+
+        /// Keeps the functions in the EXE.
+        pub fn keep() {
+            std::hint::black_box([
+                get_health as *const () as usize,
+                get_max_health as *const () as usize,
+                set_health as *const () as usize,
+                count_item as *const () as usize,
+                add_item as *const () as usize,
+                remove_item as *const () as usize,
+                returns_one as *const () as usize,
+                set_max_health as *const () as usize,
+                get_god_mode as *const () as usize,
+                set_god_mode as *const () as usize,
+                get_damage as *const () as usize,
+                set_damage as *const () as usize,
+                get_stat as *const () as usize,
+                set_stat as *const () as usize,
+                clock_hours as *const () as usize,
+            ]);
         }
     }
 
@@ -872,6 +996,12 @@ mod win_host {
             HostMode::SelfTest => {
                 // Keeps the function in the EXE.
                 std::hint::black_box(returns_one as extern "C" fn() -> i32);
+                hero::keep();
+                let game_file = args.open_file.as_ref().map(|rel| {
+                    let exe = std::env::current_exe().unwrap_or_default();
+                    exe.with_file_name(rel)
+                });
+                let mut game_file_text = String::new();
                 // The in-game self-test runner: the mods folder (test mods, plan, config)
                 // is staged by CI. Present until the runner writes "done"; CI checks results.
                 let results = args.mods_dir.join("_runtime/selftest/results.jsonl");
@@ -879,6 +1009,10 @@ mod win_host {
                 for _ in 0..400 {
                     dx12.submit_both_queues_and_present(30)?;
                     std::thread::sleep(Duration::from_millis(30));
+                    if let Some(path) = &game_file {
+                        game_file_text = fs::read_to_string(path)
+                            .map_err(|e| format!("open {}: {e}", path.display()))?;
+                    }
                     let text = fs::read_to_string(&results).unwrap_or_default();
                     if text.lines().any(|l| l.contains("\"type\":\"done\"")) {
                         done = true;
@@ -889,6 +1023,12 @@ mod win_host {
                     "dummy-dx12-host: selftest done={done}, frames ticked={}",
                     unsafe { (core.frames_ticked)() }
                 );
+                if game_file.is_some() {
+                    println!(
+                        "dummy-dx12-host: game file reads '{}'",
+                        game_file_text.trim()
+                    );
+                }
                 let _ = unsafe { (core.shutdown)() };
                 if !done {
                     return Err(format!(
@@ -1190,6 +1330,7 @@ fn main() {
             args.expect_module,
             args.refuse_module
         );
+        let _ = &args.open_file;
     }
 }
 

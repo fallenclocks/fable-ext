@@ -1,0 +1,294 @@
+# Checks the `gameplay` self-test runs, in order. Format: crates/fablex-stage/src/bench.rs.
+#
+# level         what a pass proves: read, round_trip, effect, lasting or together
+# mod           test mod that runs the check, or "runtime"
+# needs         gameplay functions the check calls; without them it is NOT_MAPPED, not a pass
+# needs_items   items the build must know
+# needs_world   false when the check also works at the main menu
+# changes_save  writes to the game, so it only runs on a throwaway save
+# automatic     false when a person has to look (MANUAL)
+# canary        check ID it stands for in the report `fablex addrlib verify-release` reads
+# with_mods     other test mods the check works with; it fails when one is not running
+# runs          run it this often instead of three times
+# caught_by     broken mock games that must fail the check; every automatic check needs one
+schema = 1
+
+[[check]]
+id = "ids.resolve_all"
+system = "ids"
+title = "Every ID in the table resolves on this build"
+level = "read"
+mod = "runtime"
+canary = "ids.resolve_all"
+caught_by = ["id_unresolved"]
+
+[[check]]
+id = "files.override_served"
+system = "files"
+title = "The game opened the replaced copy of a file"
+level = "read"
+mod = "runtime"
+canary = "vfs.override_served"
+caught_by = ["file_not_opened"]
+
+[[check]]
+id = "health.read"
+system = "health"
+title = "Health is above zero and not above max health"
+level = "read"
+mod = "bench_vitals"
+needs = ["player.get_health"]
+canary = "hero.health.read"
+caught_by = ["health_not_a_number", "health_zero", "health_above_max"]
+
+[[check]]
+id = "health.round_trip"
+system = "health"
+title = "Halved health reads back, and the old value returns"
+level = "round_trip"
+mod = "bench_vitals"
+needs = ["player.get_health", "player.set_health"]
+changes_save = true
+caught_by = ["writes_ignored", "off_by_one", "write_lost_next_frame"]
+
+[[check]]
+id = "gold.round_trip"
+system = "gold"
+title = "One gold added is exactly one more, and it can be taken back"
+level = "round_trip"
+mod = "bench_items"
+needs = ["inventory.get_count", "inventory.add_item", "inventory.remove_item"]
+needs_items = ["fable:gold"]
+changes_save = true
+canary = "gold.adjust_round_trip"
+caught_by = ["writes_ignored", "off_by_one", "applied_twice", "write_lost_next_frame"]
+
+[[check]]
+id = "hooks.call"
+system = "hooks"
+title = "A game function called from Lua returns its real result"
+level = "read"
+mod = "bench_hooks"
+needs_ids = ["selftest.returns_one"]
+needs_world = false
+caught_by = ["call_result_wrong"]
+
+[[check]]
+id = "hooks.wrong_args_refused"
+system = "hooks"
+title = "A call with wrong arguments is refused"
+level = "effect"
+mod = "bench_hooks"
+needs_ids = ["selftest.returns_one"]
+needs_world = false
+caught_by = ["prototype_wrong"]
+
+[[check]]
+id = "hooks.hook_and_unhook"
+system = "hooks"
+title = "A hook changes the result, and unhooking restores it"
+level = "effect"
+mod = "bench_hooks"
+needs_ids = ["selftest.returns_one"]
+needs_world = false
+caught_by = ["hook_not_called", "unhook_ignored"]
+
+[[check]]
+id = "hooks.two_mods_in_order"
+system = "hooks"
+title = "Two mods hook one function and run in load order"
+level = "together"
+mod = "bench_hooks"
+needs_ids = ["selftest.returns_one"]
+needs_world = false
+with_mods = ["bench_hooks_guest"]
+caught_by = ["hook_not_called", "hook_order_reversed", "only_first_hook_called"]
+
+[[check]]
+id = "hooks.error_contained"
+system = "hooks"
+title = "A hook that raises an error does not change the result or stop other mods"
+level = "together"
+mod = "bench_hooks"
+needs_ids = ["selftest.returns_one"]
+needs_world = false
+with_mods = ["bench_hooks_guest"]
+# One error per run: a mod that keeps raising errors is suspended, as it should be.
+runs = 1
+caught_by = ["hook_error_loses_result", "only_first_hook_called"]
+
+[[check]]
+id = "health.at_one"
+system = "health"
+title = "Health can go down to 1"
+level = "round_trip"
+mod = "bench_vitals"
+needs = ["player.get_health", "player.set_health"]
+changes_save = true
+caught_by = ["writes_ignored", "off_by_one"]
+
+[[check]]
+id = "health.stops_at_max"
+system = "health"
+title = "Health set above max health stops at max health"
+level = "round_trip"
+mod = "bench_vitals"
+needs = ["player.get_health", "player.set_health", "player.get_max_health"]
+changes_save = true
+caught_by = ["health_passes_max"]
+
+[[check]]
+id = "max_health.round_trip"
+system = "max_health"
+title = "Higher max health reads back and leaves health alone"
+level = "round_trip"
+mod = "bench_vitals"
+needs = ["player.get_health", "player.get_max_health", "player.set_max_health"]
+changes_save = true
+caught_by = ["writes_ignored", "off_by_one", "write_lost_next_frame"]
+
+[[check]]
+id = "god_mode.round_trip"
+system = "god_mode"
+title = "God mode turns on and off"
+level = "round_trip"
+mod = "bench_vitals"
+needs = ["player.get_god_mode", "player.set_god_mode"]
+changes_save = true
+caught_by = ["writes_ignored", "write_lost_next_frame"]
+
+[[check]]
+id = "damage.round_trip"
+system = "damage"
+title = "Damage multipliers 0, 0.5 and 2 read back"
+level = "round_trip"
+mod = "bench_vitals"
+needs = ["player.get_damage_multiplier", "player.set_damage_multiplier"]
+changes_save = true
+caught_by = ["writes_ignored", "off_by_one", "multiplier_whole_numbers", "write_lost_next_frame"]
+
+[[check]]
+id = "gold.spend_more_than_owned"
+system = "gold"
+title = "Spending more gold than owned leaves zero, not a debt"
+level = "round_trip"
+mod = "bench_items"
+needs = ["inventory.get_count", "inventory.add_item", "inventory.remove_item"]
+needs_items = ["fable:gold"]
+changes_save = true
+caught_by = ["writes_ignored", "overspend_accepted"]
+
+[[check]]
+id = "items.one_and_stack"
+system = "items"
+title = "One item and a stack of five arrive and can be taken back"
+level = "round_trip"
+mod = "bench_items"
+needs = ["inventory.get_count", "inventory.add_item", "inventory.remove_item"]
+changes_save = true
+caught_by = ["writes_ignored", "off_by_one", "applied_twice", "write_lost_next_frame"]
+
+[[check]]
+id = "items.unknown_refused"
+system = "items"
+title = "An item that does not exist is refused"
+level = "read"
+mod = "bench_items"
+needs = ["inventory.get_count", "inventory.add_item"]
+needs_items = ["fable:gold"]
+changes_save = true
+caught_by = ["unknown_item_accepted"]
+
+[[check]]
+id = "stats.read_all"
+system = "stats"
+title = "Every known stat is a sensible number"
+level = "read"
+mod = "bench_stats"
+needs = ["stats.get"]
+caught_by = ["stat_not_a_number"]
+
+[[check]]
+id = "stats.round_trip"
+system = "stats"
+title = "Every stat can go up by one and back without changing another"
+level = "round_trip"
+mod = "bench_stats"
+needs = ["stats.get", "stats.set"]
+changes_save = true
+caught_by = ["writes_ignored", "off_by_one", "stats_linked", "write_lost_next_frame"]
+
+[[check]]
+id = "clock.moves_forward"
+system = "clock"
+title = "The clock only moves forward"
+level = "read"
+mod = "bench_clock"
+needs = ["world.game_time_hours"]
+caught_by = ["clock_runs_backwards", "clock_not_a_number"]
+
+[[check]]
+id = "god_mode.hit_does_nothing"
+system = "god_mode"
+title = "Look: an enemy hit takes no health in god mode, and a scripted death still works"
+level = "effect"
+mod = "bench_vitals"
+needs = ["player.set_god_mode"]
+automatic = false
+
+[[check]]
+id = "damage.hits_are_scaled"
+system = "damage"
+title = "Look: hits do no damage at 0 and twice the damage at 2"
+level = "effect"
+mod = "bench_vitals"
+needs = ["player.set_damage_multiplier"]
+automatic = false
+
+[[check]]
+id = "items.shown_and_usable"
+system = "items"
+title = "Look: an added item shows in the inventory and can be equipped"
+level = "effect"
+mod = "bench_items"
+needs = ["inventory.add_item"]
+automatic = false
+
+[[check]]
+id = "stats.menu_agrees"
+system = "stats"
+title = "Look: the menu shows the stats FableExt reads"
+level = "effect"
+mod = "bench_stats"
+needs = ["stats.get"]
+automatic = false
+
+[[check]]
+id = "clock.agrees_with_sky"
+system = "clock"
+title = "Look: the time matches the sky, and one sleep sends one time-skip event"
+level = "effect"
+mod = "bench_clock"
+needs = ["world.game_time_hours"]
+automatic = false
+
+[[check]]
+id = "saves.data_follows_save"
+system = "saves"
+title = "After a load, mod data is the data of that save (save and load a few times while it watches)"
+level = "lasting"
+mod = "bench_saves"
+needs = ["inventory.get_count", "world.game_time_hours"]
+needs_items = ["fable:gold"]
+changes_save = true
+runs = 1
+frames = 2000
+caught_by = ["mod_data_not_rolled_back", "mod_data_lost_on_load"]
+
+[[check]]
+id = "load.frame_cost"
+system = "load"
+title = "FableExt with all test mods loaded fits in its frame budget"
+level = "read"
+mod = "runtime"
+caught_by = ["tick_too_slow"]

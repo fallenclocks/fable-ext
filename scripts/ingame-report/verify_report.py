@@ -117,6 +117,7 @@ BUNDLE_EXTRA_PATTERNS = (
     ".github/workflows/selftest-bundle.yml",
     "scripts/selftest/**",
     "tests/selftest/**",
+    "tests/bench-mods/**",
     "tests/dummy-dx12-host/**",
 )
 

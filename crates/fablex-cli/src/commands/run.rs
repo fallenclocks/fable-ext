@@ -94,6 +94,9 @@ pub fn execute(args: &RunArgs) -> Result<ExitCode, String> {
     if args.enforce_budget {
         cmd.arg("--enforce-budget");
     }
+    if args.no_gameplay {
+        cmd.arg("--no-gameplay");
+    }
     let status = cmd
         .status()
         .map_err(|e| format!("failed to start {MOCK_EXE}: {e}"))?;

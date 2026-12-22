@@ -81,6 +81,22 @@ of 1 (` or ~), type help and press Enter, use the Up arrow, move the mouse over 
 close it with Escape. The answers go into the same kind of report.
 
 
+Gameplay tests
+--------------
+Run-GameplayTests.cmd (Cyberpunk 2077), Run-GameplayTests-Fable.cmd and
+Run-GameplayTests-FH6.cmd (offline only, same firewall rule as below) check what
+FableExt knows about the game: health, gold and replaced files. Same preparation as
+above. When the game is at its menu, load a save; you have 10 minutes. The rest runs by
+itself, and the report says what stopped working since your last good run in that game.
+In Cyberpunk and FH6 the health and gold checks say NOT_MAPPED, which is expected.
+
+Checks that change the save are left out unless you add -ThrowawaySave:
+    .\Run-GameplayTests-Fable.cmd -ThrowawaySave
+This first copies the game's save folder to local\selftest\<run>\save-backup. Turn
+Steam Cloud off for the game and load a save you don't mind losing. To go back, close
+the game and copy save-backup over the save folder yourself.
+
+
 Optional checks
 ---------------
 Run these from the black window (open PowerShell in this folder: click the folder's

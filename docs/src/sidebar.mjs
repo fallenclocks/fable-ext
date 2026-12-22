@@ -98,6 +98,7 @@ export const sidebar = [
       {
         label: 'Policies',
         items: [
+          { label: 'Performance budget', slug: 'reference/performance-budget' },
           { label: 'Stability & Deprecation Policy', slug: 'reference/stability' },
           { label: 'Licensing', slug: 'reference/licensing' },
           { label: 'Code Signing Policy', slug: 'reference/code-signing-policy' },
@@ -115,6 +116,7 @@ export const sidebar = [
       { label: 'Release-Day Runbook', slug: 'architecture/release-day-runbook' },
       { label: 'Patch-Day Runbook', slug: 'architecture/patch-day-runbook' },
       { label: 'In-Game Self-Test', slug: 'architecture/in-game-self-test' },
+      { label: 'Gameplay Tests', slug: 'architecture/gameplay-tests' },
     ],
   },
   {
@@ -127,6 +129,7 @@ export const sidebar = [
       { label: 'Runtime Asset Serving', slug: 'architecture/runtime-asset-serving' },
       { label: 'Character Extension Points', slug: 'architecture/character-extension-points' },
       { label: 'glTF Conventions for Meshes (preview)', slug: 'architecture/gltf-conventions' },
+      { label: 'What FableExt Protects Against', slug: 'architecture/threat-model' },
       { label: 'Fault Isolation & SEH Crash Bundles', slug: 'architecture/fault-isolation-and-seh' },
       { label: 'Pause Menu Integration (plan)', slug: 'architecture/pause-menu-integration' },
     ],

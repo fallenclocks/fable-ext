@@ -226,6 +226,26 @@ foreach ($c in @(
     Check "crash attribution: $($c.Name)" ((Get-CrashAttribution "$src.zip") -eq $c.Want)
 }
 
+# Gameplay tests: the real ID table only for a build it lists, and no save-changing run
+# without a verified copy of the save folder.
+$gp = New-Fake @('Saves\a\one.sav', 'Saves\two.sav')
+$tbl = Join-Path $gp 'ids.json'
+Set-Content -LiteralPath $tbl -Value '{"format":1,"ids":{},"builds":{"abc":{"offsets":{}}}}'
+Check 'gameplay: a listed build uses the table' ((Get-GameplayTable $tbl 'abc') -eq $tbl)
+Check 'gameplay: an unlisted build does not' ((Get-GameplayTable $tbl 'def') -eq '')
+Check 'gameplay: a missing table does not' ((Get-GameplayTable (Join-Path $gp 'none.json') 'abc') -eq '')
+Set-Content -LiteralPath $tbl -Value '{"format":1,"ids":{},"builds":{}}'
+Check 'gameplay: a table with no builds does not' ((Get-GameplayTable $tbl 'abc') -eq '')
+$run = New-Fake @()
+$prof1 = @{ Name = 'Game'; File = 'game.psd1'; SaveDir = (Join-Path $gp 'Saves') }
+Check 'gameplay: saves are copied first' (@(Get-ChildItem -LiteralPath (Backup-SaveFolder $prof1 $run) -Recurse -File).Count -eq 2)
+foreach ($bad in @('', 'TODO', (Join-Path $gp 'nowhere'), (New-Fake @()))) {
+    $prof1.SaveDir = $bad
+    Check "gameplay: refuses a save folder it cannot copy" (Stops { Backup-SaveFolder $prof1 (New-Fake @()) })
+}
+$noReport = Get-BenchCompareRow 'fablex' (Join-Path $gp 'none.json') $gp
+Check 'gameplay: no report is a failure' ($noReport.Status -eq 'FAIL')
+
 # Store discovery needs Windows; elsewhere it must quietly find nothing.
 if ($env:OS -eq 'Windows_NT') {
     $fbNoStore = Import-GameProfile 'fable'

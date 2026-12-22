@@ -1,22 +1,21 @@
 ---
 title: Fault Isolation & SEH Crash Bundles
-description: How FableExt suspends and quarantines faulty Tier 2 Lua mods, attributes Tier 3 native SEH hardware faults, rolls back boot failures, and writes out-of-process crash zips.
+description: How FableExt suspends and quarantines faulty Tier 2 Lua mods, attributes Tier 3 native SEH hardware faults, rolls back boot failures, and writes crash report zips.
 ---
 
 FableExt separates recoverable scripting faults from non-recoverable native hardware faults so players get actionable attribution instead of silent crashes or corrupted saves.
 
 ## 1. Tier 2 Lua 5.4 Supervision and Quarantine (`FX-E401`, `FX-E402`, `FX-W430`)
 
-- Each Tier 2 mod executes inside its own `mlua::Lua` 5.4 VM with `io`, `os`, `debug`, `package.loadlib`, `dofile`, and `loadfile` stripped.
+- Each Tier 2 mod executes inside its own `mlua::Lua` 5.4 VM. `io`, `os`, `debug`, `dofile`, `loadfile`, `package.loadlib` and `package.searchpath` are removed, and `require` only finds modules inside the mod's own `scripts/` folder.
 - `Lua::set_memory_limit` and `HookTriggers::every_nth_instruction` enforce deterministic RAM and CPU step budgets.
 - The instruction hook cannot interrupt C functions, so `string.find`, `string.match`, `string.gmatch` and `string.gsub` run on a budgeted port of the Lua 5.4 pattern matcher that charges every matcher step to the same per-call instruction quota. A pathological pattern ends in `FX-E402` instead of freezing the game thread. Results are identical to stock Lua 5.4 (checked by a differential test over several thousand cases).
-- `package.searchpath`, `package.loadlib`, `io`, `os`, `debug`, `dofile` and `loadfile` are removed; `require` only resolves modules inside the mod's own `scripts/` folder.
 - Each mod has its own supervisor (`fablex-script/src/frame.rs`). A runtime error (`FX-E401`), a per-frame overrun (`FX-W410`), a refused host call or a run over `lua_limits.max_run_ms` is a strike: the call is dropped and the mod keeps running. Three strikes in the rolling window suspend the mod with exponential backoff (`FX-W430`, then `FX-I430` on resume); after `max_suspensions` it is quarantined. A memory or per-call instruction limit trip (`FX-E402`) quarantines at once. Native plugins get the same supervision, suspended or quarantined without `FreeLibrary`. The thresholds are `[supervisor]` in [`fablex.toml`](/reference/runtime-config/); the mod-author view is [Strikes, suspension and quarantine](/cookbook/tier2-lua-scripting/#strikes-suspension-and-quarantine).
 - Quarantine detaches everything the mod registered (callbacks, timers, pipeline handlers, contracts, hooks, leases) while other mods and Fable continue uninterrupted; tests check that no registry keeps a trace of it. Co-save data is kept.
 
 ## 2. Static `ArcSwap` Hook Multiplexers & Rollback (`FX-E407`)
 
-Inline engine detours (`sledgehammer-hook` by default, MinHook directly with `[core] runtime = "fablex"`) are installed **once** at startup and dispatch through lock-free `arc-swap::ArcSwap` callback chains. Hot-reload, quarantine, and transactional boot rollback (`FX-E407`) atomically swap the dispatch slice—never unpatching live machine code or calling `FreeLibrary` on active threads.
+Inline engine detours (`sledgehammer-hook` by default, MinHook directly with `[core] runtime = "fablex"`) are installed **once** at startup and dispatch through lock-free `arc-swap::ArcSwap` callback chains. Hot-reload, quarantine, and transactional boot rollback (`FX-E407`) swap the list of callbacks in one step. They never unpatch live machine code or call `FreeLibrary` on active threads.
 
 ## 3. Tier 3 C SEH Attribution & Crash Bundles (`FX-E405`)
 

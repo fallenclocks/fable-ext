@@ -31,6 +31,8 @@
     # RDR2 has no launch argument that loads a save.
     SaveArg       = ''
     SaveHint      = 'Documents\Rockstar Games\Red Dead Redemption 2\Profiles'
+    # Copied by the gameplay tests before a check may change a save.
+    SaveDir       = '{Documents}\Rockstar Games\Red Dead Redemption 2\Profiles'
 
     # The self-test hooks DX12 Present, so the game must run on DirectX 12, not Vulkan.
     # Checked before any launch; a missing settings file is only a warning.

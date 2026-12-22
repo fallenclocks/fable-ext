@@ -163,8 +163,13 @@ def test_bundle_paths_are_the_gate_list_plus_bundle_inputs() -> None:
         "crates/fablex-proxy/src/lib.rs",
         "crates/fablex-stage/src/mockgame.rs",
         "tests/selftest/mods/x/init.lua",
+        "tests/bench-mods/x/scripts/main.lua",
         "docs/README.md",
     ]
-    assert vr.bundle_files(files, patterns) == ["crates/fablex-proxy/src/lib.rs", "tests/selftest/mods/x/init.lua"]
+    assert vr.bundle_files(files, patterns) == [
+        "crates/fablex-proxy/src/lib.rs",
+        "tests/selftest/mods/x/init.lua",
+        "tests/bench-mods/x/scripts/main.lua",
+    ]
     # Everything the gate asks a report for is built.
     assert set(vr.risky_files(files, patterns)) <= set(vr.bundle_files(files, patterns))

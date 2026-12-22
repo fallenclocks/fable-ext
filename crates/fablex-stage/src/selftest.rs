@@ -476,7 +476,14 @@ pub struct Plan {
     /// Case IDs to skip (for example the case that crashed the previous launch).
     pub exclude: Vec<String>,
     /// Scenario label (`full`, `late-boot`, `crash`, `overlay`), echoed in the results.
+    /// `gameplay` runs the test mods in [`crate::bench`] instead of the catalogue.
     pub scenario: String,
+    /// `gameplay` only: the loaded save may be changed, and a copy of it was made.
+    pub throwaway_save: bool,
+    /// `gameplay` only: times each check runs (default 3).
+    pub repeat: Option<u32>,
+    /// `gameplay` only: seconds to wait for a loaded save (default 600).
+    pub world_ready_seconds: Option<u64>,
     /// Frame budgets.
     pub budgets: Budgets,
 }
@@ -588,6 +595,8 @@ pub struct BootFacts {
     pub proxy_boot_path: Option<String>,
     /// Safety-gate codes from Stage 0 (warnings only: a blocking verdict stops boot).
     pub safety_codes: Vec<String>,
+    /// The running program and its ID table, for the gameplay reports.
+    pub build: crate::bench::BuildFacts,
 }
 
 impl Default for BootFacts {
@@ -604,6 +613,7 @@ impl Default for BootFacts {
             addr_call_id: false,
             proxy_boot_path: None,
             safety_codes: Vec::new(),
+            build: crate::bench::BuildFacts::default(),
         }
     }
 }
@@ -1352,6 +1362,9 @@ pub fn start(mods_dir: &Path, facts: &BootFacts) -> Option<String> {
     if let Some(parent) = results.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    if plan.scenario == crate::bench::SCENARIO {
+        return Some(start_gameplay(mods_dir, &results, plan, facts));
+    }
     let file = match OpenOptions::new().create(true).append(true).open(&results) {
         Ok(f) => f,
         Err(e) => return Some(format!("self-test results file unwritable: {e}")),
@@ -1370,6 +1383,25 @@ pub fn start(mods_dir: &Path, facts: &BootFacts) -> Option<String> {
     Some(msg)
 }
 
+fn start_gameplay(mods_dir: &Path, results: &Path, plan: Plan, facts: &BootFacts) -> String {
+    let defaults = crate::bench::Options::default();
+    let nonce = plan.nonce.clone();
+    let options = crate::bench::Options {
+        nonce: plan.nonce,
+        only: plan.cases,
+        exclude: plan.exclude,
+        throwaway_save: plan.throwaway_save,
+        repeat: plan.repeat.unwrap_or(defaults.repeat),
+        world_ready_seconds: plan
+            .world_ready_seconds
+            .unwrap_or(defaults.world_ready_seconds),
+    };
+    match crate::bench::start(mods_dir, results, options, facts.build.clone()) {
+        Ok(count) => format!("gameplay tests running: {count} checks, nonce {nonce}"),
+        Err(e) => format!("gameplay tests enabled but unusable: {e}"),
+    }
+}
+
 /// `true` while a self-test run is active.
 #[must_use]
 pub fn is_active() -> bool {
@@ -1378,6 +1410,7 @@ pub fn is_active() -> bool {
 
 /// Subscribes the runner to [`RESULT_TOPIC`]. Called in Stage 1 before any mod loads.
 pub fn attach_event_bus(bus: &fablex_script::EventBus) {
+    crate::bench::attach_event_bus(bus);
     let Some(inbox) = global().as_ref().map(|g| Arc::clone(&g.inbox)) else {
         return;
     };
@@ -1456,6 +1489,7 @@ pub fn runtime_result(id: &str, status: Status, detail: &str, frame: u64) {
 
 /// Stops the runner (runtime shutdown).
 pub fn stop() {
+    crate::bench::stop();
     *global() = None;
 }
 

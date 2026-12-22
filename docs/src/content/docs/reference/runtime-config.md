@@ -70,6 +70,11 @@ explorer_hotkey = "F9"    # key that opens it
 fallback_fonts = true
 # A font file of your own (.ttf, .otf or .ttc), used first for every script.
 # fallback_font_path = "C:\\Fonts\\NotoSansCJK-Regular.ttc"
+ui_scale = 0.0            # 0 = follow the Windows display scale; otherwise 0.5 to 4.0
+font_size = 16.0          # overlay text size in pixels, 10 to 36
+persist_layout = true     # remember window positions in _config/imgui.ini
+gamepad_menu_chord = "LB+RB+Back" # controller buttons that open the settings menu; "" = none
+# locale = "de"           # language for mod settings pages; leave out for automatic
 
 [settings_menu]           # optional mod settings menu; needs the overlay
 enabled = true
@@ -78,7 +83,8 @@ pause_menu = "auto"       # "auto" | "overlay" | "off"; see reference/settings-m
 
 [safety]
 kill_switch = false       # true = FX-E501, fable-ext stays off (also: an empty
-                          # _config/DISABLE_FABLEX file, or FABLEX_DISABLE=1)
+                          # _config/DISABLE_FABLEX file, or FABLEX_DISABLE=1).
+                          # true still counts when another line in this file is broken
 allow_store_build = false # Store/Game Pass builds are refused (FX-E502). Not supported: setting this to true is for maintainers' tests only
 
 [lua]

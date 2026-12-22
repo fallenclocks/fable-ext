@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fable-ext.dev/schemas/quest_graph.schema.json",
+  "$id": "https://fablex.dev/schemas/quest_graph.schema.json",
   "title": "FableExt quest graph (DRAFT)",
   "description": "DRAFT specification (`fablex.quest-graph/1`). No runtime reads this format yet; it reserves thin-hook quest attachment and co-save state machine semantics for post-launch quests.",
   "type": "object",
