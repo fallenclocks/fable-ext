@@ -82,7 +82,7 @@ pub use installed::{
 pub use mockworld::{MockAddressing, MockWorld};
 #[cfg(feature = "patch-tools")]
 pub use patch::{patch, Accept, ApplyPolicy, PatchOptions, PatchReport, PatchStatus};
-pub use pe::{PeImage, PeLayout, PeSection, RuntimeFunction};
+pub use pe::{CodeState, PeImage, PeLayout, PeSection, RuntimeFunction};
 #[cfg(feature = "patch-tools")]
 pub use regen::{regenerate, DiffEntry, DiffReport, DiffStatus, NewBuild};
 pub use resolver::{

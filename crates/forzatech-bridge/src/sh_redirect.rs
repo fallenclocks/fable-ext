@@ -10,8 +10,9 @@ use std::sync::Arc;
 
 use sledgehammer_io::files::{OpenApi, OpenRequest, RedirectPolicy, WidePath};
 
+use crate::game_folder::may_change_file;
 use crate::recon::ReconLogger;
-use crate::vfs::VfsOverrideTable;
+use crate::vfs::{NotRedirected, VfsOverrideTable};
 
 /// Answers Sledgehammer's file-open hooks from FableExt's [`VfsOverrideTable`].
 #[derive(Debug)]
@@ -66,7 +67,9 @@ impl RedirectPolicy for VfsRedirectPolicy {
                 format!("{verb} {}", String::from_utf16_lossy(raw)),
             );
         }
-        let _ = self.vfs.resolve_wide(raw, |target| {
+        let access = request.access();
+        let may_change = may_change_file(access.desired_access, access.creation_disposition);
+        let outcome = self.vfs.resolve_open(raw, may_change, |target| {
             let Some(path) = WidePath::from_nul_terminated(target.disk_path_wide()) else {
                 return;
             };
@@ -84,6 +87,19 @@ impl RedirectPolicy for VfsRedirectPolicy {
             }
             open(path);
         });
+        if let (Some(recon), Some(note)) =
+            (recon, outcome.err().and_then(NotRedirected::recon_note))
+        {
+            record(
+                recon,
+                api,
+                format!(
+                    "{} {note} {}",
+                    api_label(api),
+                    String::from_utf16_lossy(raw)
+                ),
+            );
+        }
     }
 }
 
@@ -91,6 +107,7 @@ impl RedirectPolicy for VfsRedirectPolicy {
 mod tests {
     use super::*;
     use fablex_bridge_api::{OverrideSource, VPath};
+    use sledgehammer_io::files::OpenAccess;
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
@@ -140,6 +157,73 @@ mod tests {
         )
         .is_empty());
         assert!(ask(&policy, OpenApi::CreateFileW, "").is_empty());
+    }
+
+    /// `#392`: a write, a delete or a truncating open must never reach a mod's file.
+    #[test]
+    fn opens_that_could_change_the_file_keep_their_own_path() {
+        const READ: u32 = 0x8000_0000;
+        let (policy, vfs) = policy_with("data/settings.xml", "/mods/a/settings.xml");
+        let raw = wide(r"C:\Game\Data\settings.xml");
+        let redirected = |desired_access, creation_disposition| {
+            let request = OpenRequest::new(OpenApi::CreateFileW, &raw).with_access(OpenAccess {
+                desired_access,
+                creation_disposition,
+            });
+            let mut opened = false;
+            policy.redirect(&request, &mut |_| opened = true);
+            opened
+        };
+        assert!(redirected(READ, 3));
+        for (access, disposition) in [
+            (0x4000_0000, 2),        // GENERIC_WRITE, CREATE_ALWAYS
+            (READ | 0x4000_0000, 3), // read and write
+            (READ, 5),               // TRUNCATE_EXISTING
+            (0x0001_0000, 3),        // DELETE
+        ] {
+            assert!(
+                !redirected(access, disposition),
+                "{access:#x} {disposition}"
+            );
+        }
+        let hits = vfs.hit_count(&VPath::new("data/settings.xml").unwrap());
+        assert_eq!(hits, 1, "only the read counts as served");
+    }
+
+    #[test]
+    fn recon_names_the_opens_that_were_left_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("game/Fable.exe");
+        let vfs = Arc::new(
+            VfsOverrideTable::new(None)
+                .within(crate::game_folder::GameFolders::for_game(Some(&exe), None)),
+        );
+        vfs.mount(
+            &VPath::new("data/settings.xml").unwrap(),
+            &OverrideSource::FilePath("/mods/a/settings.xml".into()),
+        )
+        .unwrap();
+        let recon = Arc::new(ReconLogger::new(true, Some(tmp.path())));
+        let policy = VfsRedirectPolicy::new(vfs, Some(Arc::clone(&recon)));
+
+        let inside = tmp.path().join("game/data/settings.xml");
+        let outside = tmp.path().join("other/data/settings.xml");
+        assert_eq!(
+            ask(&policy, OpenApi::CreateFileW, inside.to_str().unwrap()).len(),
+            1
+        );
+        assert!(ask(&policy, OpenApi::CreateFileW, outside.to_str().unwrap()).is_empty());
+        let raw = wide(inside.to_str().unwrap());
+        let write = OpenRequest::new(OpenApi::CreateFileW, &raw).with_access(OpenAccess {
+            desired_access: 0x4000_0000,
+            creation_disposition: 2,
+        });
+        policy.redirect(&write, &mut |_| panic!("a write must not be redirected"));
+
+        recon.flush_vfs_events();
+        let log = format!("{:?}", recon.events());
+        assert!(log.contains("outside the game folder"), "{log}");
+        assert!(log.contains("opens it for writing"), "{log}");
     }
 
     #[test]

@@ -17,13 +17,14 @@ use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use fablex_addrlib::{
-    resolve_with_policy, select_installed_table, Addressing, FieldRef, FieldSpec,
+    resolve_with_policy, select_installed_table, Addressing, CodeState, FieldRef, FieldSpec,
     FunctionPrototype, HookArgValue, HookError, IdKind, IdTable, PathArg, PeImage, RawCallFrame,
-    Resolution, ResolveOptions, ResolvePolicy, ScriptHookInstall, ScriptedHookFn, SuccessReturn,
-    BUNDLED_ID_TABLE_FILE, ID_TABLE_FILE, MAX_SCRIPT_HOOK_ARGS,
+    Resolution, ResolveFailure, ResolveOptions, ResolvePolicy, ScriptHookInstall, ScriptedHookFn,
+    SuccessReturn, BUNDLED_ID_TABLE_FILE, ID_TABLE_FILE, MAX_SCRIPT_HOOK_ARGS,
 };
 
 /// Maximum scoped worker threads used by startup signature scans inside the game's first
@@ -694,7 +695,16 @@ impl AddressingHost {
                             (start, start + u64::from(s.virtual_size.max(s.raw_size)))
                         })
                         .collect();
-                    if let Some(table) = &table {
+                    if let (Some(table), CodeState::Unreadable { plausible, sampled }) =
+                        (&table, image.code_state())
+                    {
+                        log.push(format!(
+                            "FX-E302: the game's code is still encrypted or not loaded ({plausible} of {sampled} \
+                             function starts look like code). No game function is used this time. \
+                             The next start tries again"
+                        ));
+                        resolution = Some(unreadable_resolution(table, &input.build));
+                    } else if let Some(table) = &table {
                         let sha = input.build.exe_sha256.clone().unwrap_or_default();
                         let opts = ResolveOptions {
                             runtime_dir: Some(input.mods_dir.join("_runtime")),
@@ -1446,6 +1456,60 @@ pub fn game_update_notice(
     ))
 }
 
+/// Every ID unresolved, for a start that cannot read the game's code. Stored offsets are not
+/// used either: a hook written into code that is decrypted later is destroyed, or destroys it.
+fn unreadable_resolution(table: &IdTable, build: &GameBuildInfo) -> Resolution {
+    let exe_sha256 = build.exe_sha256.clone().unwrap_or_default();
+    Resolution {
+        known_build: table.builds.contains_key(&exe_sha256),
+        exe_sha256,
+        table_version: table.table_version,
+        resolved: BTreeMap::new(),
+        failed: table
+            .ids
+            .keys()
+            .map(|id| {
+                let attempts = vec!["the game's code was not readable at start-up".to_owned()];
+                (id.clone(), ResolveFailure { attempts })
+            })
+            .collect(),
+    }
+}
+
+/// How often, and how long apart, start-up looks again at code it cannot read. This runs in
+/// one of the game's first calls, so the total stays at half a second.
+const CODE_WAITS: u32 = 5;
+const CODE_WAIT: Duration = Duration::from_millis(100);
+
+/// Copies the game image, and copies it again after a short wait while its code still looks
+/// encrypted. Returns the last copy, and a log line when it had to wait.
+fn copy_readable_image(
+    mut copy: impl FnMut() -> Option<(Vec<u8>, u64)>,
+    mut wait: impl FnMut(Duration),
+) -> (Option<(Vec<u8>, u64)>, Option<String>) {
+    let unreadable = |image: &Option<(Vec<u8>, u64)>| {
+        image.as_ref().is_some_and(|(bytes, base)| {
+            PeImage::from_mapped(bytes, *base)
+                .is_ok_and(|i| matches!(i.code_state(), CodeState::Unreadable { .. }))
+        })
+    };
+    let mut image = copy();
+    let mut waits = 0;
+    while waits < CODE_WAITS && unreadable(&image) {
+        wait(CODE_WAIT);
+        waits += 1;
+        image = copy();
+    }
+    let log = (waits > 0).then(|| {
+        let state = if unreadable(&image) { "still not" } else { "now" };
+        format!(
+            "the game's code was not readable yet; looked again {waits} time(s), {} ms apart, and it is {state} readable",
+            CODE_WAIT.as_millis()
+        )
+    });
+    (image, log)
+}
+
 /// Boots the address library for the running game: build identity from the engine
 /// bridge, image from the live process (Windows), and the hook backend of the active
 /// runtime ([`crate::core_runtime::active`]).
@@ -1454,7 +1518,8 @@ pub fn boot_for_runtime(
     mods_dir: &Path,
     bridge: &dyn fablex_bridge_api::EngineBridge,
 ) -> (Arc<AddressingHost>, Vec<String>) {
-    let image = forzatech_bridge::copy_main_module_image();
+    let (image, wait_log) =
+        copy_readable_image(forzatech_bridge::copy_main_module_image, std::thread::sleep);
     let mut build = bridge.build_info();
     let mut hash_log = None;
     // The EXE hash selects stored offsets and the scan cache. Fill it in here when
@@ -1476,6 +1541,7 @@ pub fn boot_for_runtime(
         platform_backend_for(crate::core_runtime::active()),
     );
     log.extend(hash_log);
+    log.extend(wait_log);
     let host = host.with_memory(Arc::new(crate::memory::ProcessMemory));
     (Arc::new(host), log)
 }

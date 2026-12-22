@@ -494,7 +494,12 @@ def check_runtime(name: str, files: dict[str, bytes], report: Report) -> None:
     check_bundled_table(name, files, report)
     toml = files.get("FableExtMods/_config/fablex.example.toml", b"").decode("utf-8", "replace")
     m = re.search(r"(?m)^\s*overlay_enabled\s*=\s*(true|false)", toml)
-    report.ok(f"{name}: shipped overlay_enabled = {m.group(1) if m else 'unset'}")
+    if m:
+        report.fail(
+            f"{name}: fablex.example.toml sets overlay_enabled = {m.group(1)}; leave it commented so the built-in default applies"
+        )
+    else:
+        report.ok(f"{name}: overlay_enabled is not set, so the built-in default applies")
     if re.search(r"(?m)^\s*recon\s*=\s*true", toml):
         report.fail(f"{name}: fablex.example.toml ships with recon = true")
 

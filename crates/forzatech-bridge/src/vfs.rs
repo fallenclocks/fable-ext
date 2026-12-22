@@ -26,6 +26,8 @@ use fablex_bridge_api::{
     BridgeError, BridgeResult, OverrideHandle, OverrideSource, SpillPolicy, VPath,
 };
 
+use crate::game_folder::GameFolders;
+
 thread_local! {
     /// Per-thread re-entrancy guard protecting `CreateFileW` / DirectStorage hook paths
     /// against infinite recursion or deadlock inside USVFS-virtualized workspaces.
@@ -138,7 +140,7 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 /// Folds one UTF-16 unit for matching: ASCII lowercase and `/` to `\`.
 #[inline]
-fn fold_unit(c: u16) -> u16 {
+pub(crate) fn fold_unit(c: u16) -> u16 {
     match c {
         0x2F => 0x5C,
         0x41..=0x5A => c + 0x20,
@@ -147,7 +149,7 @@ fn fold_unit(c: u16) -> u16 {
 }
 
 #[inline]
-fn is_separator(c: u16) -> bool {
+pub(crate) fn is_separator(c: u16) -> bool {
     c == 0x5C || c == 0x2F
 }
 
@@ -163,7 +165,7 @@ fn hash_key(key: &[u16]) -> u64 {
     key.iter().rev().fold(FNV_OFFSET, |h, &c| hash_step(h, c))
 }
 
-fn strip_long_path_prefix(path: &[u16]) -> &[u16] {
+pub(crate) fn strip_long_path_prefix(path: &[u16]) -> &[u16] {
     // `\\?\` and `\??\` are both four units.
     const LONG: [u16; 4] = [0x5C, 0x5C, 0x3F, 0x5C];
     const NT: [u16; 4] = [0x5C, 0x3F, 0x3F, 0x5C];
@@ -174,7 +176,7 @@ fn strip_long_path_prefix(path: &[u16]) -> &[u16] {
     }
 }
 
-fn trim_wide(mut path: &[u16]) -> &[u16] {
+pub(crate) fn trim_wide(mut path: &[u16]) -> &[u16] {
     while let [first, rest @ ..] = path {
         if *first == 0x20 || *first == 0x09 {
             path = rest;
@@ -192,14 +194,20 @@ fn trim_wide(mut path: &[u16]) -> &[u16] {
     path
 }
 
-fn path_to_wide_nul(path: &Path) -> Box<[u16]> {
+pub(crate) fn path_to_wide(path: &Path) -> Vec<u16> {
     #[cfg(windows)]
-    let mut wide: Vec<u16> = {
+    {
         use std::os::windows::ffi::OsStrExt;
         path.as_os_str().encode_wide().collect()
-    };
+    }
     #[cfg(not(windows))]
-    let mut wide: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
+    {
+        path.to_string_lossy().encode_utf16().collect()
+    }
+}
+
+fn path_to_wide_nul(path: &Path) -> Box<[u16]> {
+    let mut wide = path_to_wide(path);
     wide.push(0);
     wide.into_boxed_slice()
 }
@@ -289,6 +297,30 @@ pub struct VfsOverrideTable {
     by_handle: Mutex<BTreeMap<OverrideHandle, String>>,
     next_id: AtomicU64,
     cache_dir: Mutex<Option<PathBuf>>,
+    game_folders: GameFolders,
+}
+
+/// Why an open was not sent to a mod's file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotRedirected {
+    /// No mod replaces this path.
+    NoMatch,
+    /// A mod replaces it, but the open could change the file.
+    Write,
+    /// The end of the path matches a mod's file, but it lies outside the game's folder.
+    OutsideGameFolder,
+}
+
+impl NotRedirected {
+    /// The reason for the recon log, or `None` when no mod file was involved.
+    #[must_use]
+    pub const fn recon_note(self) -> Option<&'static str> {
+        match self {
+            Self::NoMatch => None,
+            Self::Write => Some("not redirected, the game opens it for writing:"),
+            Self::OutsideGameFolder => Some("not redirected, it is outside the game folder:"),
+        }
+    }
 }
 
 impl Default for VfsOverrideTable {
@@ -308,7 +340,15 @@ impl VfsOverrideTable {
             by_handle: Mutex::new(BTreeMap::new()),
             next_id: AtomicU64::new(1),
             cache_dir: Mutex::new(cache_dir),
+            game_folders: GameFolders::default(),
         }
+    }
+
+    /// Redirects only opens of files inside `folders`.
+    #[must_use]
+    pub fn within(mut self, folders: GameFolders) -> Self {
+        self.game_folders = folders;
+        self
     }
 
     /// Updates the cache directory used to materialize in-memory byte overrides for `CreateFileW`.
@@ -442,15 +482,35 @@ impl VfsOverrideTable {
         self.index.store(Arc::new(index));
     }
 
-    /// Resolves a raw UTF-16 path from a file-open hook without allocating.
+    /// Resolves a raw UTF-16 path that is opened for reading. See [`Self::resolve_open`].
+    pub fn resolve_wide<R>(&self, raw: &[u16], f: impl FnOnce(&RedirectTarget) -> R) -> Option<R> {
+        self.resolve_open(raw, false, f).ok()
+    }
+
+    /// Resolves a raw UTF-16 path from a file-open hook. It allocates only when a mod's file
+    /// matches a relative path or one with `.`, `..` or doubled separators.
     ///
     /// Matches the longest mounted key equal to the path or to one of its `\`-separated
     /// suffixes (case-insensitive for ASCII, `/` and `\` interchangeable, `\\?\` stripped),
     /// bumps that key's hit counter, and calls `f` with the target. The target borrows the
     /// current index, so use it (for example, call the original `CreateFileW`) inside `f`.
-    pub fn resolve_wide<R>(&self, raw: &[u16], f: impl FnOnce(&RedirectTarget) -> R) -> Option<R> {
+    ///
+    /// An open that `may_change` the file ([`crate::game_folder::may_change_file`]) and an open
+    /// outside the game's folder go to the original path.
+    pub fn resolve_open<R>(
+        &self,
+        raw: &[u16],
+        may_change: bool,
+        f: impl FnOnce(&RedirectTarget) -> R,
+    ) -> Result<R, NotRedirected> {
         let index = self.index.load();
-        let target = index.resolve(raw)?;
+        let target = index.resolve(raw).ok_or(NotRedirected::NoMatch)?;
+        if !self.game_folders.contains(raw) {
+            return Err(NotRedirected::OutsideGameFolder);
+        }
+        if may_change {
+            return Err(NotRedirected::Write);
+        }
         target.hits.fetch_add(1, Ordering::Relaxed);
         fablex_bridge_api::breadcrumbs::record_point(
             fablex_bridge_api::breadcrumbs::Boundary::VfsServe,
@@ -462,7 +522,7 @@ impl VfsOverrideTable {
                 arg: 0,
             },
         );
-        Some(f(target))
+        Ok(f(target))
     }
 
     /// Resolves a raw Windows or POSIX path against mounted VFS overrides.

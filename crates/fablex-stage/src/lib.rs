@@ -318,6 +318,33 @@ mod tests {
         handle.join().expect("stage bootstrap test thread panicked");
     }
 
+    /// `#393`: the file a first start creates must not count as the player's own choice.
+    #[test]
+    fn first_start_leaves_the_overlay_on_its_default() {
+        let _runtime_guard = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let handle = std::thread::Builder::new()
+            .name("stage_first_start".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let tmp = tempdir().unwrap();
+                let mods_dir = tmp.path().join("FableExtMods");
+                fs::create_dir_all(&mods_dir).unwrap();
+
+                // The second start reads the file that the first one wrote.
+                for _ in 0..2 {
+                    let _ = shutdown_runtime();
+                    bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+                    assert!(mods_dir.join("_config/fablex.toml").is_file());
+                    let log =
+                        fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+                    assert!(!log.contains("FX-E310"), "{log}");
+                    shutdown_runtime();
+                }
+            })
+            .expect("spawn first start test thread");
+        handle.join().expect("first start test thread panicked");
+    }
+
     #[test]
     fn stage_bootstrap_and_shutdown_write_recon_report_json() {
         let _runtime_guard = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -572,10 +599,17 @@ mod tests {
                 expected
             );
 
+            // Redirects apply inside the game's folder, which holds the mods folder.
+            let game_dir = mods.parent().unwrap().to_path_buf();
+            let in_game = |file: &str| game_dir.join(file).to_string_lossy().into_owned();
             let snapshot = || {
                 let guard = runtime::lock_runtime();
                 let rt = guard.as_ref().unwrap();
-                let served = rt.bridge.vfs().resolve_open_path(TARGET).map(fs::read);
+                let served = rt
+                    .bridge
+                    .vfs()
+                    .resolve_open_path(&in_game(TARGET))
+                    .map(fs::read);
                 (served, rt.disabled_mods.clone())
             };
             // Two independent oversized values cannot be attributed to one writer.
@@ -626,7 +660,7 @@ mod tests {
                     .unwrap()
                     .bridge
                     .vfs()
-                    .resolve_open_path(LABELS)
+                    .resolve_open_path(&in_game(LABELS))
                     .map(fs::read)
             };
 
