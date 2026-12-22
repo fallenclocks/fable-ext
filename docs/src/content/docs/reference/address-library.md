@@ -357,7 +357,7 @@ FableExt's plan for one:
 
 ## Stand-in tables for testing
 
-`fablex addrlib standin-table --exe <game.exe> --out <FableExtMods>/_bin/fablex-ids.json` writes a table for any x64 game with two IDs at its entry point: `selftest.entry_by_offset` (stored offset for this exact EXE) and `selftest.entry_by_signature` (signature scan only). The in-game self-test uses it on the pre-release stand-in game to exercise both resolution paths and a real hook install and removal. The table contains a short byte pattern copied from that EXE, so it is generated on the tester's PC and must never be committed or uploaded.
+`fablex addrlib standin-table --exe <game.exe> --out <FableExtMods>/_bin/fablex-ids.json` writes a table for any x64 game with two IDs at its entry point: `selftest.entry_by_offset` (stored offset for this exact EXE) and `selftest.entry_by_signature` (signature scan only). If the EXE has a function that does nothing but return 1, the table also has it as `selftest.returns_one`, which the self-test calls from Lua. The in-game self-test uses it on the pre-release stand-in game to exercise both resolution paths and a real hook install and removal. The table contains short byte patterns copied from that EXE, so it is generated on the tester's PC and must never be committed or uploaded.
 
 ## Preview an offline review
 

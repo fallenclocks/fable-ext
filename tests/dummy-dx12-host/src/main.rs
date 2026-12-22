@@ -194,6 +194,13 @@ mod win_host {
         }
     }
 
+    /// Gives this EXE a function that only returns 1, which `fablex addrlib standin-table`
+    /// looks for and the self-test calls from Lua.
+    #[inline(never)]
+    extern "C" fn returns_one() -> i32 {
+        1
+    }
+
     fn call_targets() -> (u64, u64, f32, i64, f64) {
         let health: extern "C" fn(u64, u64, u64, u64) -> u64 =
             std::hint::black_box(addr_targets::get_health);
@@ -844,6 +851,8 @@ mod win_host {
                 }
             }
             HostMode::SelfTest => {
+                // Keeps the function in the EXE.
+                std::hint::black_box(returns_one as extern "C" fn() -> i32);
                 // The in-game self-test runner: the mods folder (test mods, plan, config)
                 // is staged by CI. Present until the runner writes "done"; CI checks results.
                 let results = args.mods_dir.join("_runtime/selftest/results.jsonl");

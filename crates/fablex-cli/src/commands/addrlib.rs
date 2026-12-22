@@ -994,6 +994,91 @@ pub const STANDIN_OFFSET_ID: &str = "selftest.entry_by_offset";
 /// Stand-in ID resolved by signature scan only.
 pub const STANDIN_SIGNATURE_ID: &str = "selftest.entry_by_signature";
 
+/// Stand-in ID of a function in the EXE that only returns 1 (absent when there is none).
+pub const STANDIN_CALL_ID: &str = "selftest.returns_one";
+
+/// `mov eax, 1; ret`: takes nothing, touches nothing, returns 1.
+const RETURNS_ONE: [u8; 6] = [0xB8, 1, 0, 0, 0, 0xC3];
+/// How many `mov eax, 1; ret` functions to try for one with a unique signature.
+const MAX_CALL_CANDIDATES: usize = 8;
+
+/// Finds functions that only return 1, so the self-test can call one with no effect on
+/// the game. Each must start on a 16-byte boundary and sit between `int3` padding, and
+/// the exception directory must not place it inside another function.
+fn harmless_functions(image: &PeImage<'_>) -> Vec<Rva> {
+    let mut found = Vec::new();
+    for (section, bytes) in image.code_sections() {
+        // Sections are page-aligned, so offset and address share their low 4 bits.
+        for at in (16..bytes.len()).step_by(16) {
+            let end = at + RETURNS_ONE.len();
+            if bytes[at - 1] != 0xCC
+                || bytes.get(at..end) != Some(&RETURNS_ONE[..])
+                || bytes.get(end) != Some(&0xCC)
+            {
+                continue;
+            }
+            let Some(rva) = u32::try_from(at)
+                .ok()
+                .and_then(|at| section.virtual_address.checked_add(at))
+            else {
+                continue;
+            };
+            if image
+                .function_start(rva)
+                .is_some_and(|start| start != Rva(rva))
+            {
+                continue;
+            }
+            found.push(Rva(rva));
+            if found.len() == MAX_CALL_CANDIDATES {
+                return found;
+            }
+        }
+    }
+    found
+}
+
+/// Adds [`STANDIN_CALL_ID`] to a stand-in table when the EXE has a function that only
+/// returns 1 and a pattern that finds it. Returns whether it did.
+fn add_call_id(table: &mut IdTable, sha: &str, image: &PeImage<'_>) -> Result<bool, String> {
+    for rva in harmless_functions(image) {
+        // Reaches into the next function, because the function alone is rarely unique.
+        let Some(code) = image.read(rva, 64) else {
+            continue;
+        };
+        let sig: Signature = serde_json::from_value(serde_json::json!({
+            "kind": "pattern",
+            "pattern": pattern_for(code),
+        }))
+        .map_err(|e| format!("pattern: {e}"))?;
+        let mut probe = IdTable::new("selftest-standin");
+        probe.ids.insert(
+            STANDIN_CALL_ID.to_owned(),
+            IdEntry {
+                kind: IdKind::Function,
+                tier: None,
+                description: "Function in the stand-in game that only returns 1".to_owned(),
+                signatures: vec![sig],
+                path_arg: None,
+                field: None,
+                prototype: Some(fablex_addrlib::FunctionPrototype::four_ints()),
+                success_return: None,
+            },
+        );
+        let res = resolve(&probe, sha, image, &ResolveOptions::default());
+        if res.resolved.get(STANDIN_CALL_ID).map(|r| r.rva) != Some(rva) {
+            continue;
+        }
+        table.ids.append(&mut probe.ids);
+        if let Some(build) = table.builds.get_mut(sha) {
+            build.offsets.insert(STANDIN_CALL_ID.to_owned(), rva);
+        }
+        table.validate().map_err(|e| e.to_string())?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// Reads `AddressOfEntryPoint` from a PE32+ file.
 fn entry_point_rva(bytes: &[u8]) -> Result<u32, String> {
     let u32_at = |at: usize| -> Option<u32> {
@@ -1084,8 +1169,13 @@ pub fn standin_table(bytes: &[u8]) -> Result<(IdTable, String), String> {
         let by_sig = res.resolved.get(STANDIN_SIGNATURE_ID);
         match by_sig {
             Some(r) if r.rva == Rva(entry) && matches!(r.source, ResolvedSource::Scan { .. }) => {
+                let callable = if add_call_id(&mut table, &sha, &image)? {
+                    "found a harmless function to call"
+                } else {
+                    "no harmless function to call"
+                };
                 let summary = format!(
-                    "entry point pattern of {len} bytes resolves uniquely; build {}",
+                    "entry point pattern of {len} bytes resolves uniquely; {callable}; build {}",
                     sha.get(..12).unwrap_or(&sha)
                 );
                 return Ok((table, summary));
@@ -1153,6 +1243,71 @@ mod standin_tests {
             res.resolved[STANDIN_SIGNATURE_ID].source,
             ResolvedSource::Scan { .. }
         ));
+    }
+
+    /// An EXE with the entry point at 0x80 and each `(offset, bytes)` in `.text`.
+    fn exe_with(parts: &[(usize, &[u8])]) -> Vec<u8> {
+        let stub: Vec<u8> = (0u8..48)
+            .map(|i| i.wrapping_mul(37).wrapping_add(11))
+            .collect();
+        let mut blob = Blob::code(section_rva(0), 0x400);
+        blob.bytes.fill(0xCC);
+        let _ = blob.put(0x80, &stub);
+        for (at, bytes) in parts {
+            let _ = blob.put(*at, bytes);
+        }
+        let mut file = PeBuilder::new()
+            .section(".text", SCN_CODE, blob.bytes.clone())
+            .build_file();
+        let e_lfanew = u32::from_le_bytes([file[0x3C], file[0x3D], file[0x3E], file[0x3F]]);
+        let at_ep = e_lfanew as usize + 24 + 16;
+        file[at_ep..at_ep + 4].copy_from_slice(&(section_rva(0) + 0x80).to_le_bytes());
+        file
+    }
+
+    #[test]
+    fn standin_table_adds_a_function_that_only_returns_one() {
+        // Two of them: the first is followed by the same bytes as a decoy, so only the
+        // second has a unique signature.
+        let exe = exe_with(&[
+            (0x100, &RETURNS_ONE),
+            (0x180, &RETURNS_ONE),
+            (0x200, &RETURNS_ONE),
+            (0x210, &[0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0xC3]),
+        ]);
+        let (table, summary) = standin_table(&exe).unwrap();
+        assert!(summary.contains("found a harmless function"), "{summary}");
+        let image = PeImage::from_file_bytes(&exe).unwrap();
+        let res = resolve(
+            &table,
+            &sha256_hex(&exe),
+            &image,
+            &ResolveOptions::default(),
+        );
+        assert_eq!(
+            res.resolved[STANDIN_CALL_ID].rva,
+            Rva(section_rva(0) + 0x200)
+        );
+    }
+
+    #[test]
+    fn code_that_only_looks_like_it_returns_one_is_not_offered() {
+        for (why, parts) in [
+            ("not aligned", vec![(0x108, &RETURNS_ONE[..])]),
+            (
+                "falls through from other code",
+                vec![(0x10F, &[0x90][..]), (0x110, &RETURNS_ONE[..])],
+            ),
+            ("returns 2", vec![(0x100, &[0xB8, 2, 0, 0, 0, 0xC3][..])]),
+            (
+                "goes on after the return",
+                vec![(0x100, &[0xB8, 1, 0, 0, 0, 0xC3, 0x90][..])],
+            ),
+        ] {
+            let (table, summary) = standin_table(&exe_with(&parts)).unwrap();
+            assert!(!table.ids.contains_key(STANDIN_CALL_ID), "{why}");
+            assert!(summary.contains("no harmless function"), "{why}: {summary}");
+        }
     }
 
     #[test]

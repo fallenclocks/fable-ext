@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "mod_id": "fablex_selftest_lua_call",
+  "name": "FableExt Self-Test (Lua game call)",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Calls a function in the game EXE that only returns 1, found by the local self-test table. Disabled (correctly) when the table has no such function. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": ["selftest.returns_one"],
+  "tiers": {
+    "scripts": ["scripts/main.lua"]
+  }
+}

@@ -1157,6 +1157,7 @@ $script:Catalogue = @{
     'addr.resolve_offset' = 'ID resolved from the stored offset'
     'addr.resolve_signature' = 'ID resolved by signature scan'
     'addr.missing_id_disables_mod' = 'A mod needing a missing ID is disabled (FX-E304)'
+    'lua.addr_call' = 'Lua called a game function and read its result'
     'frame.stage1_from_present' = "Stage 1 started from the game's own Present"
     'frame.ticking' = 'Runtime ticks every frame'
     'frame.dt_sane' = 'Frame times are plausible'

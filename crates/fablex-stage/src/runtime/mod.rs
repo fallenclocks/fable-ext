@@ -2649,7 +2649,7 @@ fn selftest_boot_facts(
     rt: &StageRuntime,
     disabled_codes: &BTreeMap<String, Vec<String>>,
 ) -> crate::selftest::BootFacts {
-    use crate::selftest::{STANDIN_OFFSET_ID, STANDIN_SIGNATURE_ID};
+    use crate::selftest::{STANDIN_CALL_ID, STANDIN_OFFSET_ID, STANDIN_SIGNATURE_ID};
     let info = &rt.identity.info;
     let short_hash = info
         .exe_sha256
@@ -2682,6 +2682,10 @@ fn selftest_boot_facts(
         addr_table,
         addr_offset: source(STANDIN_OFFSET_ID),
         addr_signature: source(STANDIN_SIGNATURE_ID),
+        addr_call_id: addressing.as_ref().is_some_and(|a| {
+            use fablex_addrlib::Addressing as _;
+            a.prototype(STANDIN_CALL_ID).is_some()
+        }),
         proxy_boot_path: std::env::var("FABLEX_PROXY_BOOT").ok(),
         safety_codes: rt.safety.reasons.iter().map(|r| r.code.clone()).collect(),
     }

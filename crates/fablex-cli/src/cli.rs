@@ -1315,8 +1315,9 @@ pub enum AddrlibCommand {
     },
     /// Write a local-only ID table for a stand-in test game (for the in-game
     /// self-test): its entry point as `selftest.entry_by_offset` (stored offset) and
-    /// `selftest.entry_by_signature` (signature scan). The table holds a short byte
-    /// pattern from the EXE, so it must stay on this PC: never commit or upload it.
+    /// `selftest.entry_by_signature` (signature scan), and a function that only returns 1
+    /// as `selftest.returns_one` when the EXE has one. The table holds short byte
+    /// patterns from the EXE, so it must stay on this PC: never commit or upload it.
     StandinTable {
         /// Path to the stand-in game's executable (read locally).
         #[arg(long)]

@@ -52,6 +52,8 @@ pub const LUA_MOD_ID: &str = "fablex_selftest_lua";
 pub const NATIVE_MOD_ID: &str = "fablex_selftest_native";
 /// Mod ID of the Lua test mod that requires the stand-in ID (reports `lua.addr`).
 pub const LUA_ADDR_MOD_ID: &str = "fablex_selftest_lua_addr";
+/// Mod ID of the Lua test mod that calls a game function (reports `lua.addr_call`).
+pub const LUA_CALL_MOD_ID: &str = "fablex_selftest_lua_call";
 /// Mod ID of the deliberately broken mod (must be disabled at boot, others unaffected).
 pub const BROKEN_MOD_ID: &str = "fablex_selftest_broken";
 /// Mod ID of the mod that requires an ID no table defines (must be disabled, `FX-E304`).
@@ -60,6 +62,8 @@ pub const NEEDS_ID_MOD_ID: &str = "fablex_selftest_needs_id";
 pub const STANDIN_OFFSET_ID: &str = "selftest.entry_by_offset";
 /// Stand-in ID that only has a signature, so it resolves by scanning.
 pub const STANDIN_SIGNATURE_ID: &str = "selftest.entry_by_signature";
+/// Stand-in ID of a game function that only returns 1; absent when the EXE has none.
+pub const STANDIN_CALL_ID: &str = "selftest.returns_one";
 /// Line in the Lua test mod that the hot-reload case rewrites.
 pub const HOT_RELOAD_MARKER_V1: &str = "SELFTEST_REV = 1";
 /// Replacement written by the hot-reload case.
@@ -328,6 +332,12 @@ pub const CATALOGUE: &[CaseDef] = &[
         Source::Lua,
     ),
     case(
+        "lua.addr_call",
+        "Lua calls a game function and reads its result",
+        Gate::Live,
+        Source::Lua,
+    ),
+    case(
         "lua.error_contained",
         "A Lua error inside pcall does not quarantine the mod",
         Gate::Live,
@@ -572,6 +582,8 @@ pub struct BootFacts {
     pub addr_offset: Result<String, String>,
     /// How [`STANDIN_SIGNATURE_ID`] resolved, or the error.
     pub addr_signature: Result<String, String>,
+    /// `true` when the table defines [`STANDIN_CALL_ID`].
+    pub addr_call_id: bool,
     /// Value of `FABLEX_PROXY_BOOT` (which proxy path booted), if set.
     pub proxy_boot_path: Option<String>,
     /// Safety-gate codes from Stage 0 (warnings only: a blocking verdict stops boot).
@@ -589,6 +601,7 @@ impl Default for BootFacts {
             addr_table: None,
             addr_offset: Err("not resolved".to_owned()),
             addr_signature: Err("not resolved".to_owned()),
+            addr_call_id: false,
             proxy_boot_path: None,
             safety_codes: Vec::new(),
         }
@@ -941,6 +954,23 @@ impl Runner {
             } else if let Some(codes) = facts.disabled.get(LUA_ADDR_MOD_ID) {
                 let detail = format!("{LUA_ADDR_MOD_ID} disabled with {codes:?}");
                 self.settle("lua.addr", Status::Fail, &detail, f);
+            }
+        }
+        if self.wants("lua.addr_call") {
+            // Same as `lua.addr`, but the table itself may not have the ID.
+            if !table_loaded {
+                self.settle(
+                    "lua.addr_call",
+                    Status::Skip,
+                    "no local stand-in ID table",
+                    f,
+                );
+            } else if !facts.addr_call_id {
+                let detail = "no function in this EXE is known to be harmless to call";
+                self.settle("lua.addr_call", Status::Skip, detail, f);
+            } else if let Some(codes) = facts.disabled.get(LUA_CALL_MOD_ID) {
+                let detail = format!("{LUA_CALL_MOD_ID} disabled with {codes:?}");
+                self.settle("lua.addr_call", Status::Fail, &detail, f);
             }
         }
         if self.wants("canary.runtime") {
@@ -1479,6 +1509,32 @@ mod tests {
         let c = SelfTestConfig::parse("[selftest]\nenabled = true\nplan = \"p.json\"\n");
         assert!(c.enabled);
         assert_eq!(c.plan, "p.json");
+    }
+
+    #[test]
+    fn lua_call_skips_without_the_id_and_fails_when_its_mod_is_disabled() {
+        let status = |addr_call_id: bool, disabled: bool| {
+            let mut r = Runner::in_memory(plan(&["lua.addr_call"]));
+            let mut facts = BootFacts {
+                addr_table: Some(json!({"known_build": true})),
+                addr_call_id,
+                ..BootFacts::default()
+            };
+            if disabled {
+                facts
+                    .disabled
+                    .insert(LUA_CALL_MOD_ID.into(), vec!["FX-E304".into()]);
+            }
+            r.on_boot(&facts);
+            r.status("lua.addr_call")
+        };
+        assert_eq!(status(false, true), Some(Status::Skip));
+        assert_eq!(status(true, true), Some(Status::Fail));
+        // The mod is running: its own report decides.
+        assert!(!matches!(
+            status(true, false),
+            Some(Status::Pass | Status::Fail | Status::Skip)
+        ));
     }
 
     #[test]

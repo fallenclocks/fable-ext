@@ -59,6 +59,7 @@ fn run() {
         "fablex_selftest_broken",
         "fablex_selftest_needs_id",
         "fablex_selftest_lua_addr",
+        "fablex_selftest_lua_call",
     ] {
         copy_dir(&test_mods_dir().join(m), &mods_dir.join(m));
     }
@@ -77,7 +78,7 @@ fn run() {
             "addr.table_loaded", "canary.runtime",
             "frame.ticking", "mods.lua_active",
             "lua.boot", "lua.on_init", "lua.events", "lua.config", "lua.cosave_memory",
-            "lua.interop", "lua.cosave_actor", "lua.tick", "lua.addr", "lua.error_contained", "canary.lua",
+            "lua.interop", "lua.cosave_actor", "lua.tick", "lua.addr", "lua.addr_call", "lua.error_contained", "canary.lua",
             "world.ready", "lua.world_ready", "cosave.disk_roundtrip", "domains.contract",
             "hotreload.lua", "console.window", "console.lua", "console.capture",
             "explorer.index"
@@ -160,7 +161,12 @@ fn run() {
             "{id}:\n{dump}"
         );
     }
-    for id in ["addr.table_loaded", "lua.addr", "domains.contract"] {
+    for id in [
+        "addr.table_loaded",
+        "lua.addr",
+        "lua.addr_call",
+        "domains.contract",
+    ] {
         assert_eq!(
             final_status(&lines, id).as_deref(),
             Some("SKIP"),
