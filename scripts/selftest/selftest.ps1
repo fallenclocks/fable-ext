@@ -921,7 +921,8 @@ function Get-CrashAttribution([string]$zip) {
             $sr = New-Object System.IO.StreamReader($e.Open())
             $j = $sr.ReadToEnd() | ConvertFrom-Json
             $sr.Dispose()
-            return (Get-Prop $j 'mod_id')
+            # FableExt's crashwatch names the mod in mod_id, Sledgehammer's in owner.
+            return (Get-Prop $j 'mod_id' (Get-Prop $j 'owner'))
         } finally { $z.Dispose() }
     } catch { return $null }
 }
@@ -988,7 +989,7 @@ function Get-ScenarioRows($scenario, $launches, $ctx) {
                 if ($first.CrashCheck.Missing.Count -gt 0) { $detail += "; missing: $($first.CrashCheck.Missing -join ', ')" }
                 $rows += New-Row $scenario 'crash.bundle_written' ($(if ($ok) { 'PASS' } else { 'FAIL' })) $detail
                 $attrOk = $first.CrashMod -eq 'fablex_selftest_native'
-                $rows += New-Row $scenario 'crash.attributed_to_mod' ($(if ($attrOk) { 'PASS' } else { 'FAIL' })) "attribution: $($first.CrashMod)"
+                $rows += New-Row $scenario 'crash.attributed_to_mod' ($(if ($attrOk) { 'PASS' } else { 'FAIL' })) $(if ($first.CrashMod) { "attribution: $($first.CrashMod)" } else { 'the crash report names no mod' })
             } else {
                 $rows += New-Row $scenario 'crash.bundle_written' 'FAIL' 'no crash_report_*.zip written'
                 $rows += New-Row $scenario 'crash.attributed_to_mod' 'FAIL' 'no crash bundle'
