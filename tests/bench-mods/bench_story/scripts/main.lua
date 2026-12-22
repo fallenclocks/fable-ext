@@ -1,0 +1,40 @@
+local call, must = world.call, world.must
+
+world.check("story.stages_in_order", function()
+  local first = call("story.stage")
+  local stages = world.watch("story.on_stage")
+  for i = 1, 3 do
+    must("story.advance")
+    bench.expect(call("story.stage") == first + i, "the story skipped or missed a stage")
+    bench.expect(#stages == i and stages[i][1] == first + i, "a stage did not give one event")
+  end
+end)
+
+world.check("story.load_replays_nothing", function()
+  must("story.advance")
+  must("story.advance")
+  local stage = call("story.stage")
+  local stages = world.watch("story.on_stage")
+  world.reload()
+  bench.frames(5)
+  bench.expect(#stages == 0, "a load played old stages again")
+  bench.expect(call("story.stage") == stage, "a load changed the stage")
+end)
+
+world.check("story.choice_is_permanent", function()
+  local choices = world.watch("story.on_choice")
+  must("story.choose", 2)
+  bench.expect(#choices == 1 and choices[1][1] == 2, "a choice did not give exactly one event")
+  world.reload()
+  bench.expect(call("story.choice") == 2, "a reload forgot the choice")
+  bench.expect(call("story.choose", 1) == 0, "the choice could be made again")
+  bench.expect(call("story.choice") == 2, "the choice changed")
+end)
+
+world.check("story.door_opens_once", function()
+  bench.expect(call("story.door_open") == 0, "the door was open already")
+  must("story.open_door")
+  world.reload()
+  bench.expect(call("story.door_open") == 1, "a reload closed the door")
+  bench.expect(call("story.open_door") == 0, "the door opened twice")
+end)

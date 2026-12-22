@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_people",
+  "name": "FableExt Bench: people",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: who lives in a town, and what stays the same about them. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": [
+    "bench.area.town",
+    "bench.area.travel",
+    "bench.business.wage",
+    "bench.clock.advance",
+    "bench.combat.alive",
+    "bench.combat.finisher",
+    "bench.people.at",
+    "bench.people.count",
+    "bench.people.find",
+    "bench.people.home",
+    "bench.people.id",
+    "bench.people.is_child",
+    "bench.people.move",
+    "bench.people.pause",
+    "bench.people.place",
+    "bench.people.work",
+    "bench.save.load",
+    "bench.save.save"
+  ],
+  "tiers": {
+    "scripts": [
+      "scripts/bench.lua",
+      "scripts/world.lua",
+      "scripts/main.lua"
+    ]
+  }
+}

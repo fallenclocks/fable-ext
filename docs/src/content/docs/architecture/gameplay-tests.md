@@ -60,9 +60,19 @@ Changing the resolution, minimising, HDR, upscaling and frame generation with a 
 
 ## Systems FableExt cannot reach yet
 
-Combat, magic, people, reputation, crime, family, property, shops, jobs and quests have no FableExt function yet. Test mods for them are written against a small made-up world in `crates/fablex-stage/tests/mock_world/`. A mod reaches it as it would reach the game, with [`fablex.addr.call` and `fablex.addr.hook`](/reference/lua/addr/), under IDs that start with `bench.`.
+FableExt has no function yet for combat events, magic, people, reputation, crime, family, property, shops, jobs and quests. Their test mods are written already, against a small made-up world in `crates/fablex-stage/tests/mock_world/`. A mod reaches it as it would reach the game, with [`fablex.addr.call` and `fablex.addr.hook`](/reference/lua/addr/), under IDs that start with `bench.`.
 
-Nothing in that world comes from Fable. Its names, numbers and rules are guesses, so a pass there shows that a test mod works, not that the game does. In a real game the `bench.` IDs do not exist, and the checks report `NOT_MAPPED`. The world is test code and is never part of a release.
+| Test mods | Checks |
+| :--- | :--- |
+| `bench_strength`, `bench_skill`, `bench_will`, `bench_enemies`, `bench_progress` | Hits, arrows, spells, enemies and experience: each thing happens once, and names the right target. |
+| `bench_people`, `bench_reputation`, `bench_crime`, `bench_family` | People keep their ID, and opinions, bounties and marriages change once and survive a reload. |
+| `bench_property`, `bench_business`, `bench_shops`, `bench_jobs` | Every payment is made once, with the right amount. |
+| `bench_story`, `bench_looks`, `bench_companion` | Quest stages, looks and control over the companion last as long as they should, and no longer. |
+| `bench_scenarios` | Cases where several systems meet, such as the death of a tenant who is also an employee and a parent. Two of them need a restart of the game, so a person does them. |
+
+Nothing in that world comes from Fable. Its names, numbers and rules are guesses, so a pass there shows that a test mod works, not that the game does. In a real game the `bench.` IDs do not exist: FableExt turns these mods off (`FX-E304`) and their checks report `NOT_MAPPED`. The world is test code and is never part of a release.
+
+To use a check in the real game, find the functions in its `needs_ids`, add them to the ID table under their own names, and use those names in the test mod, its manifest and the catalogue. Where the game's rules differ from the made-up ones, record what the game does without mods first, and change the check to match.
 
 ## Add a check
 
@@ -76,9 +86,9 @@ Nothing in that world comes from Fable. Its names, numbers and rules are guesses
    ```
 
 2. List it in `tests/bench-mods/catalogue.toml`. `needs` names the gameplay functions it calls. Set `changes_save = true` if it writes anything, even if it puts it back, and `needs_world = false` if it also works at the main menu. `with_mods` names other test mods it works with.
-3. Name at least one broken mock game that must fail it in `caught_by`. A check that cannot fail proves nothing. The broken games are in `crates/fablex-stage/tests/bench_mods.rs`.
+3. Name at least one broken mock game that must fail it in `caught_by`. A check that cannot fail proves nothing. The broken games are in `crates/fablex-stage/tests/bench_mods.rs`, and the broken versions of the made-up world in `crates/fablex-stage/tests/mock_world/broken.rs`.
 4. Run `cargo test -p fablex-stage --test bench_mods`.
 
 Use only the public Lua API. Put no game values in failure messages, because reports are shared.
 
-In CI the tests also run inside a small Windows program with a made-up hero. Every check that needs neither a person nor a saved game must pass there, and the release check must still refuse the report because the program is not the real game.
+In CI the tests also run inside a small Windows program with a made-up hero. Every check that needs neither a person nor a saved game nor a `bench.` ID must pass there, and the release check must still refuse the report because the program is not the real game.

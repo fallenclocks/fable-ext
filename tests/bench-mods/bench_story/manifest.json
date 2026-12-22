@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_story",
+  "name": "FableExt Bench: story",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: quest stages, choices and doors. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": [
+    "bench.save.load",
+    "bench.save.save",
+    "bench.story.advance",
+    "bench.story.choice",
+    "bench.story.choose",
+    "bench.story.door_open",
+    "bench.story.on_choice",
+    "bench.story.on_stage",
+    "bench.story.open_door",
+    "bench.story.stage"
+  ],
+  "tiers": {
+    "scripts": [
+      "scripts/bench.lua",
+      "scripts/world.lua",
+      "scripts/main.lua"
+    ]
+  }
+}

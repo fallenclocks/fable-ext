@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_jobs",
+  "name": "FableExt Bench: jobs",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: pay and the state of the day. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": [
+    "bench.clock.advance",
+    "bench.hero.gold",
+    "bench.jobs.current",
+    "bench.jobs.done_today",
+    "bench.jobs.finish",
+    "bench.jobs.leave",
+    "bench.jobs.start",
+    "bench.jobs.strike",
+    "bench.save.load",
+    "bench.save.save"
+  ],
+  "tiers": {
+    "scripts": [
+      "scripts/bench.lua",
+      "scripts/world.lua",
+      "scripts/main.lua"
+    ]
+  }
+}

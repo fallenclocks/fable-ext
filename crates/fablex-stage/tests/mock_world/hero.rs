@@ -21,9 +21,9 @@ pub(super) struct Hero {
     pub defending: bool,
     pub slots: [combat::Slot; 4],
     experience: i64,
-    points_spent: i64,
+    pub points_spent: i64,
     skills: Vec<i64>,
-    weapon_level: i64,
+    pub weapon_level: i64,
     adult: bool,
     /// The home the hero lives in.
     pub home: i64,
@@ -35,7 +35,7 @@ pub(super) struct Hero {
     /// A mod controls the companion.
     pub lease: bool,
     stage: i64,
-    choice: i64,
+    pub choice: i64,
     door_open: bool,
 }
 

@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_reputation",
+  "name": "FableExt Bench: reputation",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: opinions and labels. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": [
+    "bench.area.town",
+    "bench.hero.gold",
+    "bench.people.at",
+    "bench.people.count",
+    "bench.people.id",
+    "bench.people.is_child",
+    "bench.people.opinion",
+    "bench.reputation.add_label",
+    "bench.reputation.deed",
+    "bench.reputation.label",
+    "bench.reputation.label_count",
+    "bench.reputation.on_deed",
+    "bench.reputation.on_label",
+    "bench.reputation.score",
+    "bench.reputation.town_crier",
+    "bench.save.load",
+    "bench.save.save"
+  ],
+  "tiers": {
+    "scripts": [
+      "scripts/bench.lua",
+      "scripts/world.lua",
+      "scripts/main.lua"
+    ]
+  }
+}

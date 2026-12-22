@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_will",
+  "name": "FableExt Bench: will",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: spells and their cooldowns. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": [
+    "bench.combat.health",
+    "bench.combat.max_health",
+    "bench.combat.set_health",
+    "bench.combat.spawn",
+    "bench.magic.cast",
+    "bench.magic.cooldown",
+    "bench.magic.equip",
+    "bench.magic.lifted",
+    "bench.magic.on_cast",
+    "bench.magic.on_cooldown",
+    "bench.magic.spell",
+    "bench.save.load",
+    "bench.save.save"
+  ],
+  "tiers": {
+    "scripts": [
+      "scripts/bench.lua",
+      "scripts/world.lua",
+      "scripts/main.lua"
+    ]
+  }
+}

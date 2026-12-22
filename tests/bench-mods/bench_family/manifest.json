@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_family",
+  "name": "FableExt Bench: family",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: marriage, divorce and children. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": [
+    "bench.area.town",
+    "bench.combat.finisher",
+    "bench.family.add_child",
+    "bench.family.divorce",
+    "bench.family.next_step",
+    "bench.family.on_relation",
+    "bench.family.parent",
+    "bench.family.relation",
+    "bench.family.spouses",
+    "bench.people.at",
+    "bench.people.count",
+    "bench.people.home",
+    "bench.people.id",
+    "bench.people.is_child",
+    "bench.property.buy",
+    "bench.property.live_in",
+    "bench.save.load",
+    "bench.save.save"
+  ],
+  "tiers": {
+    "scripts": [
+      "scripts/bench.lua",
+      "scripts/world.lua",
+      "scripts/main.lua"
+    ]
+  }
+}

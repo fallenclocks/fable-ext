@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_progress",
+  "name": "FableExt Bench: progress",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: experience, skills and weapon upgrades. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": [
+    "bench.combat.finisher",
+    "bench.combat.spawn",
+    "bench.hero.gold",
+    "bench.progress.experience",
+    "bench.progress.has_skill",
+    "bench.progress.learn",
+    "bench.progress.on_experience",
+    "bench.progress.points",
+    "bench.progress.set_difficulty",
+    "bench.progress.upgrade_weapon",
+    "bench.progress.weapon_level",
+    "bench.save.load",
+    "bench.save.save"
+  ],
+  "tiers": {
+    "scripts": [
+      "scripts/bench.lua",
+      "scripts/world.lua",
+      "scripts/main.lua"
+    ]
+  }
+}
