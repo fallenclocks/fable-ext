@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use fablex_bridge_api::{AgeClass, VPath};
 use serde::{Deserialize, Serialize};
@@ -305,7 +306,7 @@ pub struct BodyActor<'a> {
 pub fn resolve_body(
     registry: &BodyRegistry,
     actor: &BodyActor<'_>,
-    matching_rules: &[&Rule],
+    matching_rules: &[&Arc<Rule>],
     explicit: &[ExplicitBody],
     pool: Option<&VariantPool>,
     seed: u64,
@@ -320,12 +321,7 @@ pub fn resolve_body(
         d.code = Some("FX-I613".to_owned());
         d.losers = explicit
             .iter()
-            .map(|e| Loser {
-                value: Some(e.package.clone()),
-                mod_id: e.mod_id.clone(),
-                rule_id: None,
-                why: "the actor is excluded".to_owned(),
-            })
+            .map(|e| Loser::assignment(&e.mod_id, &e.package, "the actor is excluded".to_owned()))
             .chain(rule_losers(matching_rules, "the actor is excluded"))
             .collect();
         return d;
@@ -346,22 +342,11 @@ pub fn resolve_body(
             } else {
                 "none of its packages are installed"
             };
-            losers.push(Loser {
-                value: None,
-                mod_id: rule.mod_id.clone(),
-                rule_id: Some(rule.full_id.clone()),
-                why: why.to_owned(),
-            });
+            losers.push(Loser::rule(rule, why));
             continue;
         };
-        for other in &matching_rules[i + 1..] {
-            losers.push(Loser {
-                value: None,
-                mod_id: other.mod_id.clone(),
-                rule_id: Some(other.full_id.clone()),
-                why: format!("rule {} wins: {}", rule.full_id, rule.beats_because(other)),
-            });
-        }
+        let beaten = &matching_rules[i + 1..];
+        losers.extend(beaten.iter().map(|other| Loser::beaten(other, rule)));
         let family = registry.family_of(pkg).unwrap_or_default();
         if let Some(item) = registry.unfitted_item(family, actor.equipped) {
             let mut d = Decision::vanilla(
@@ -371,14 +356,13 @@ pub fn resolve_body(
             d.code = Some("FX-W604".to_owned());
             losers.insert(
                 0,
-                Loser {
-                    value: Some(pkg.to_owned()),
-                    mod_id: rule.mod_id.clone(),
-                    rule_id: Some(rule.full_id.clone()),
-                    why: format!("outfit {item} does not fit family {family}"),
-                },
+                Loser::choice(
+                    rule,
+                    pkg,
+                    format!("outfit {item} does not fit family {family}"),
+                ),
             );
-            d.losers = losers;
+            d.losers = losers.into();
             return d;
         }
         return Decision {
@@ -396,7 +380,7 @@ pub fn resolve_body(
                 )
             },
             code: None,
-            losers,
+            losers: losers.into(),
         };
     }
     let mut d = Decision::vanilla(
@@ -407,23 +391,18 @@ pub fn resolve_body(
             "rules matched but none could pick a package"
         },
     );
-    d.losers = losers;
+    d.losers = losers.into();
     d
 }
 
-fn rule_losers<'a>(rules: &'a [&Rule], why: &'a str) -> impl Iterator<Item = Loser> + 'a {
-    rules.iter().map(move |r| Loser {
-        value: None,
-        mod_id: r.mod_id.clone(),
-        rule_id: Some(r.full_id.clone()),
-        why: why.to_owned(),
-    })
+fn rule_losers<'a>(rules: &'a [&Arc<Rule>], why: &'static str) -> impl Iterator<Item = Loser> + 'a {
+    rules.iter().map(move |r| Loser::rule(r, why))
 }
 
 fn resolve_explicit(
     registry: &BodyRegistry,
     actor: &BodyActor<'_>,
-    matching_rules: &[&Rule],
+    matching_rules: &[&Arc<Rule>],
     explicit: &[ExplicitBody],
 ) -> Option<Decision> {
     const REG: &str = "body";
@@ -438,15 +417,13 @@ fn resolve_explicit(
     let exclusive_clash = winner.exclusive && rest.iter().any(|e| e.exclusive);
     let mut losers: Vec<Loser> = rest
         .iter()
-        .map(|e| Loser {
-            value: Some(e.package.clone()),
-            mod_id: e.mod_id.clone(),
-            rule_id: None,
-            why: if winner.exclusive {
+        .map(|e| {
+            let why = if winner.exclusive {
                 format!("{} holds an exclusive claim", winner.mod_id)
             } else {
                 format!("{} is later in the load order", winner.mod_id)
-            },
+            };
+            Loser::assignment(&e.mod_id, &e.package, why)
         })
         .chain(rule_losers(
             matching_rules,
@@ -464,7 +441,7 @@ fn resolve_explicit(
         );
         d.code = Some("FX-W612".to_owned());
         d.source_mod = Some(winner.mod_id.clone());
-        d.losers = losers;
+        d.losers = losers.into();
         return Some(d);
     };
     if let Some(item) = registry.unfitted_item(&pkg.def.family, actor.equipped) {
@@ -478,14 +455,13 @@ fn resolve_explicit(
         d.code = Some("FX-W604".to_owned());
         losers.insert(
             0,
-            Loser {
-                value: Some(winner.package.clone()),
-                mod_id: winner.mod_id.clone(),
-                rule_id: None,
-                why: format!("outfit {item} does not fit family {}", pkg.def.family),
-            },
+            Loser::assignment(
+                &winner.mod_id,
+                &winner.package,
+                format!("outfit {item} does not fit family {}", pkg.def.family),
+            ),
         );
-        d.losers = losers;
+        d.losers = losers.into();
         return Some(d);
     }
     Some(Decision {
@@ -500,7 +476,7 @@ fn resolve_explicit(
             "explicit assignment".to_owned()
         },
         code: exclusive_clash.then(|| "FX-E611".to_owned()),
-        losers,
+        losers: losers.into(),
     })
 }
 
