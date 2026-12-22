@@ -1264,6 +1264,16 @@
     "audience": "status"
   },
   {
+    "code": "FX-W413",
+    "title": "A native plugin is slow",
+    "meaning": "The named mod's native plugin has used more time per frame than `lua.slow_mod_ms` (1 ms by default) for 120 frames in a row. FableExt only reports this: it cannot run a native plugin less often. Shown once per session.",
+    "player_steps": [
+      "If your game stutters, try disabling the mod named in the message."
+    ],
+    "author_fix": "Run `perf` in the console: it shows your average, last and peak time per frame and which call was slowest. Time inside your own hooks is not included.",
+    "audience": "author"
+  },
+  {
     "code": "FX-W420",
     "title": "A mod exceeded a co-save data limit",
     "meaning": "The mod's save data per character, or in total, hit FableExt's limit, so that write was refused. Your saves are fine.",

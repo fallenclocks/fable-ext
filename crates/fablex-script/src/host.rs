@@ -468,7 +468,17 @@ impl ScriptHost {
     pub fn load_resolved_mods(
         &self,
         resolved_mods: &[ResolvedMod],
+        tx: Option<&mut TransactionLog>,
+    ) {
+        self.load_resolved_mods_timed(resolved_mods, tx, &mut |_, _| {});
+    }
+
+    /// [`Self::load_resolved_mods`], reporting how long each mod with scripts took to load.
+    pub fn load_resolved_mods_timed(
+        &self,
+        resolved_mods: &[ResolvedMod],
         mut tx: Option<&mut TransactionLog>,
+        on_loaded: &mut dyn FnMut(&str, Duration),
     ) {
         let ids: Vec<String> = resolved_mods.iter().map(|m| m.mod_id.clone()).collect();
         self.shared.pipelines.set_load_order(&ids);
@@ -515,7 +525,9 @@ impl ScriptHost {
                 load_order_index: idx,
                 inline_scripts: Vec::new(),
             };
+            let started = Instant::now();
             let _ = self.boot_mod_spec(spec);
+            on_loaded(&resolved.mod_id, started.elapsed());
 
             if let Some(ref mut log) = tx {
                 let shared = Arc::clone(&self.shared);

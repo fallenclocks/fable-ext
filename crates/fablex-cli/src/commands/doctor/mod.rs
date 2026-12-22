@@ -394,6 +394,9 @@ fn run_checks(opts: &DoctorOptions, allow_writes: bool) -> DoctorReport {
         checks.push(c);
     }
     checks.push(check_logs(&mods_dir, proxy_ok));
+    if let Some(c) = check_startup_times(&mods_dir) {
+        checks.push(c);
+    }
     checks.push(check_crash_reports(&mods_dir));
     if let Some(c) = check_asset_strikes(&mods_dir, allow_writes && opts.reset_asset_strikes) {
         checks.push(c);
