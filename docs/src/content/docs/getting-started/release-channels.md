@@ -17,6 +17,7 @@ There is no nightly download. A nightly that players are told to use becomes the
 
 - It passed the automated tests, and the in-game self-test when the change touches how FableExt runs in the game.
 - The Nexus page and GitHub have the same files. The [SHA-256 hashes](/getting-started/verifying-downloads/) match.
+- The Rust SDK comes only from GitHub: the release tag that `fablex new --lang rust` pins, or the SDK zip. FableExt is not on crates.io, so a crate there with a `fablex` name is not ours.
 - What mods can rely on between two stable releases is in the [stability policy](/reference/stability/).
 
 ## After a game patch
