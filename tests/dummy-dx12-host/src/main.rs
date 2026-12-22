@@ -32,6 +32,8 @@ struct CliArgs {
     mods_dir: std::path::PathBuf,
     probe_winhttp: bool,
     expect_module: Option<String>,
+    /// File next to the EXE that `--mode selftest` opens again and again, as a game would.
+    open_file: Option<String>,
 }
 
 fn parse_cli_args() -> Result<CliArgs, String> {
@@ -39,6 +41,7 @@ fn parse_cli_args() -> Result<CliArgs, String> {
     let mut mods_dir: Option<std::path::PathBuf> = None;
     let mut probe_winhttp = false;
     let mut expect_module: Option<String> = None;
+    let mut open_file: Option<String> = None;
 
     let mut iter = std::env::args().skip(1);
     while let Some(flag) = iter.next() {
@@ -59,6 +62,8 @@ fn parse_cli_args() -> Result<CliArgs, String> {
         } else if flag == "--expect-module" {
             let val = iter.next().ok_or("missing value for --expect-module")?;
             expect_module = Some(val);
+        } else if flag == "--open-file" {
+            open_file = Some(iter.next().ok_or("missing value for --open-file")?);
         } else {
             return Err(format!("unknown CLI flag '{flag}'"));
         }
@@ -78,6 +83,7 @@ fn parse_cli_args() -> Result<CliArgs, String> {
         mods_dir: resolved_mods,
         probe_winhttp,
         expect_module,
+        open_file,
     })
 }
 
@@ -191,6 +197,116 @@ mod win_host {
 
         extern "C" fn scale_f64_body(actor: u64, mult: f64) -> f64 {
             (actor as f64) * mult
+        }
+    }
+
+    /// The hero of a tiny made-up game, for the gameplay tests (`scenario = "gameplay"`).
+    /// `gameplay-ids.json` finds these functions by their markers, so health and gold go
+    /// through the ID table, the recipes and real calls into this EXE.
+    mod hero {
+        use std::sync::atomic::{AtomicI64, AtomicU32, Ordering::Relaxed};
+
+        const GOLD_ITEM: i64 = 1;
+        const MAX_HEALTH: f32 = 120.0;
+        static HEALTH_BITS: AtomicU32 = AtomicU32::new(MAX_HEALTH.to_bits());
+        static GOLD: AtomicI64 = AtomicI64::new(250);
+
+        #[unsafe(naked)]
+        pub extern "C" fn get_health() -> f32 {
+            core::arch::naked_asm!(
+                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x06",
+                "jmp {body}",
+                body = sym get_health_body,
+            )
+        }
+
+        extern "C" fn get_health_body() -> f32 {
+            f32::from_bits(HEALTH_BITS.load(Relaxed))
+        }
+
+        #[unsafe(naked)]
+        pub extern "C" fn get_max_health() -> f32 {
+            core::arch::naked_asm!(
+                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x07",
+                "jmp {body}",
+                body = sym get_max_health_body,
+            )
+        }
+
+        extern "C" fn get_max_health_body() -> f32 {
+            MAX_HEALTH
+        }
+
+        #[unsafe(naked)]
+        pub extern "C" fn set_health(_value: f32) {
+            core::arch::naked_asm!(
+                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x08",
+                "jmp {body}",
+                body = sym set_health_body,
+            )
+        }
+
+        extern "C" fn set_health_body(value: f32) {
+            HEALTH_BITS.store(value.to_bits(), Relaxed);
+        }
+
+        #[unsafe(naked)]
+        pub extern "C" fn count_item(_item: i64) -> i64 {
+            core::arch::naked_asm!(
+                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x09",
+                "jmp {body}",
+                body = sym count_item_body,
+            )
+        }
+
+        extern "C" fn count_item_body(item: i64) -> i64 {
+            if item == GOLD_ITEM {
+                GOLD.load(Relaxed)
+            } else {
+                0
+            }
+        }
+
+        #[unsafe(naked)]
+        pub extern "C" fn add_item(_item: i64, _count: i64) {
+            core::arch::naked_asm!(
+                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x0A",
+                "jmp {body}",
+                body = sym add_item_body,
+            )
+        }
+
+        extern "C" fn add_item_body(item: i64, count: i64) {
+            if item == GOLD_ITEM {
+                GOLD.fetch_add(count, Relaxed);
+            }
+        }
+
+        #[unsafe(naked)]
+        pub extern "C" fn remove_item(_item: i64, _count: i64) {
+            core::arch::naked_asm!(
+                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x0B",
+                "jmp {body}",
+                body = sym remove_item_body,
+            )
+        }
+
+        extern "C" fn remove_item_body(item: i64, count: i64) {
+            if item == GOLD_ITEM {
+                GOLD.fetch_sub(count, Relaxed);
+            }
+        }
+
+        /// Keeps the functions in the EXE.
+        pub fn keep() {
+            std::hint::black_box([
+                get_health as *const () as usize,
+                get_max_health as *const () as usize,
+                set_health as *const () as usize,
+                count_item as *const () as usize,
+                add_item as *const () as usize,
+                remove_item as *const () as usize,
+            ]);
         }
     }
 
@@ -853,6 +969,12 @@ mod win_host {
             HostMode::SelfTest => {
                 // Keeps the function in the EXE.
                 std::hint::black_box(returns_one as extern "C" fn() -> i32);
+                hero::keep();
+                let game_file = args.open_file.as_ref().map(|rel| {
+                    let exe = std::env::current_exe().unwrap_or_default();
+                    exe.with_file_name(rel)
+                });
+                let mut game_file_text = String::new();
                 // The in-game self-test runner: the mods folder (test mods, plan, config)
                 // is staged by CI. Present until the runner writes "done"; CI checks results.
                 let results = args.mods_dir.join("_runtime/selftest/results.jsonl");
@@ -860,6 +982,10 @@ mod win_host {
                 for _ in 0..400 {
                     dx12.submit_both_queues_and_present(30)?;
                     std::thread::sleep(Duration::from_millis(30));
+                    if let Some(path) = &game_file {
+                        game_file_text = fs::read_to_string(path)
+                            .map_err(|e| format!("open {}: {e}", path.display()))?;
+                    }
                     let text = fs::read_to_string(&results).unwrap_or_default();
                     if text.lines().any(|l| l.contains("\"type\":\"done\"")) {
                         done = true;
@@ -870,6 +996,12 @@ mod win_host {
                     "dummy-dx12-host: selftest done={done}, frames ticked={}",
                     unsafe { (core.frames_ticked)() }
                 );
+                if game_file.is_some() {
+                    println!(
+                        "dummy-dx12-host: game file reads '{}'",
+                        game_file_text.trim()
+                    );
+                }
                 let _ = unsafe { (core.shutdown)() };
                 if !done {
                     return Err(format!(
@@ -1170,6 +1302,7 @@ fn main() {
             args.probe_winhttp,
             args.expect_module
         );
+        let _ = &args.open_file;
     }
 }
 

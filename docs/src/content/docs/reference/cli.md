@@ -240,6 +240,18 @@ fablex recon <install folder> --assets [--json] [--modelbin-samples 50] [--repor
 
 Read-only survey of a game install for release day: file types with their four-byte magics, `.zip` and `.minizip` archives with entry counts, compression methods (0 store, 8 deflate, 21 Forza LZX, 22 encrypted) and encrypted entries, a parsed sample of `.modelbin` meshes, `.slt` databases, middleware DLLs (DirectStorage, Streamline, upscalers, Steam) and anything that looks like anti-cheat. Archives are read through their central directory only. The report holds paths relative to the install folder and counts, never file contents or absolute paths, so the Markdown summary can go into an issue.
 
+## `fablex bench`
+
+Compare a report of the [gameplay tests](/architecture/gameplay-tests/) with the last good run in the same game.
+
+```bash
+fablex bench compare <bench-report.json> --history <dir> [--json]
+```
+
+- Lists checks that passed in the last good run and no longer do, checks that pass now and did not before, and checks that were not run this time.
+- `--history` holds one last good run per game. Runs in the real game and in stand-in programs are kept apart. The new run replaces the old one only if nothing failed, was unstable, stopped working or was left unchecked.
+- Exits with `2` when something stopped working, `1` when the report cannot be read, and `0` otherwise. The report's own failures are listed but don't change the exit code.
+
 ## `fablex observations`
 
 Developer tool for Sledgehammer's offline discovery. It never launches or changes the game.

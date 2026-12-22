@@ -2605,6 +2605,9 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
     if crate::selftest::is_active() {
         selftest_tick_locked(rt, dt_seconds);
     }
+    if crate::bench::is_active() {
+        bench_tick_locked(rt);
+    }
 }
 
 fn script_diagnostic_log_line(diag: &fablex_scene::Diagnostic) -> String {
@@ -2688,6 +2691,91 @@ fn selftest_boot_facts(
         }),
         proxy_boot_path: std::env::var("FABLEX_PROXY_BOOT").ok(),
         safety_codes: rt.safety.reasons.iter().map(|r| r.code.clone()).collect(),
+        // Players' games never need this: it reads the ID table file again.
+        build: if crate::selftest::SelfTestConfig::load(&rt.mods_dir).enabled {
+            bench_build_facts(rt, addressing.as_deref())
+        } else {
+            crate::bench::BuildFacts::default()
+        },
+    }
+}
+
+/// The running program and its ID table, for the gameplay test reports.
+fn bench_build_facts(
+    rt: &StageRuntime,
+    addressing: Option<&crate::addressing::AddressingHost>,
+) -> crate::bench::BuildFacts {
+    use fablex_addrlib::Addressing as _;
+    let info = &rt.identity.info;
+    let exe_sha256 = info.exe_sha256.clone().unwrap_or_default();
+    let mut facts = crate::bench::BuildFacts {
+        exe: current_exe_file_name(),
+        steam_app_id: info.steam_app_id,
+        // Zero unless the EXE is in a Steam library with an app manifest.
+        steam_build_id: info.steam_build_id,
+        ..Default::default()
+    };
+    if let Some((host, table)) = addressing.and_then(|a| Some((a, a.table()?))) {
+        let build = table.builds.get(&exe_sha256);
+        let active = table
+            .ids
+            .keys()
+            .filter(|id| !build.is_some_and(|b| b.held.contains(*id)));
+        for id in active {
+            facts.ids_total += 1;
+            facts.ids_resolved += usize::from(host.is_resolved(id).is_ok());
+        }
+        facts.known_build = build.is_some();
+        facts.table_digest = crate::addressing::file_sha256(host.table_path())
+            .ok()
+            .map(|hex| format!("sha256:{hex}"));
+        facts.table_game = Some(table.game.clone());
+    }
+    facts.exe_sha256 = exe_sha256;
+    facts
+}
+
+/// Feeds one tick to the gameplay tests and passes on what they ask for (runtime lock held).
+fn bench_tick_locked(rt: &StageRuntime) {
+    use fablex_addrlib::Addressing as _;
+    use fablex_bridge_api::EngineBridge as _;
+    let Some(live) = rt.live.as_ref() else {
+        return;
+    };
+    let gameplay = rt.bridge.query_gameplay();
+    let addressing = crate::addressing::active();
+    let replaced = rt
+        .resolved_mods
+        .iter()
+        .find(|m| m.mod_id == crate::bench::FILES_MOD_ID)
+        .and_then(|m| m.mod_dir.as_deref())
+        .map(crate::bench::replaced_files)
+        .unwrap_or_default();
+    let served = replaced
+        .iter()
+        .filter(|path| rt.bridge.vfs().hit_count(path) > 0)
+        .count();
+    let request = crate::bench::tick(&crate::bench::Tick {
+        frame: rt.frames_ticked,
+        presented: frame::frames_presented(),
+        world_ready: rt.world_ready_count > 0,
+        files_served: (!replaced.is_empty()).then_some((served, replaced.len())),
+        supports: &|op| gameplay.is_some_and(|g| g.supports(op)),
+        id_resolved: &|id| {
+            addressing
+                .as_ref()
+                .is_some_and(|a| a.is_resolved(id).is_ok())
+        },
+        knows_item: &|item| {
+            gameplay.is_some_and(|g| g.known_item_ids().iter().any(|known| known == item))
+        },
+        mod_active: &|id| {
+            live.script_host.mod_status(id) == Some(fablex_script::ModVmStatus::Active)
+        },
+    });
+    if let Some(request) = request {
+        let bus = live.script_host.event_bus();
+        let _ = bus.emit(crate::bench::RUN_TOPIC, &request.payload());
     }
 }
 

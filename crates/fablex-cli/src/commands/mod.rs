@@ -7,6 +7,8 @@
 pub mod addrlib;
 #[cfg(feature = "full-dev")]
 pub mod api;
+#[cfg(feature = "full-dev")]
+pub mod bench;
 pub mod bisect;
 pub mod check;
 #[cfg(feature = "full-dev")]

@@ -61,6 +61,9 @@ pub enum Commands {
     /// Validate, scan and regenerate the address library ID table (`fablex-ids.json`).
     #[cfg(feature = "full-dev")]
     Addrlib(AddrlibArgs),
+    /// Compare gameplay test reports (`bench-report.json`) with the last good run.
+    #[cfg(feature = "full-dev")]
+    Bench(BenchArgs),
     /// Analyze Day-1 Recon Mode reports (`recon_report.json` / `recon.log`) or offline PE32+ binaries.
     #[cfg(feature = "full-dev")]
     Recon(ReconArgs),
@@ -665,6 +668,31 @@ pub struct SyncPreviewArgs {
     /// Expected lowercase SHA-256 hex digest of `--field-specs`.
     #[arg(long, value_name = "HEX", requires = "field_specs")]
     pub field_specs_sha256: Option<String>,
+}
+
+/// Arguments for `fablex bench`.
+#[derive(Debug, Clone, Args)]
+pub struct BenchArgs {
+    /// Bench subcommand.
+    #[command(subcommand)]
+    pub command: BenchCommand,
+}
+
+/// `fablex bench` subcommands.
+#[derive(Debug, Clone, Subcommand)]
+pub enum BenchCommand {
+    /// Show what stopped working since the last good run on the same game. Exits with 2 when
+    /// something did.
+    Compare {
+        /// `bench-report.json` of the new run.
+        report: PathBuf,
+        /// Folder that keeps the last good run of each game.
+        #[arg(long, value_name = "DIR")]
+        history: PathBuf,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Arguments for `fablex observations`.

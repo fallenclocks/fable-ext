@@ -21,6 +21,8 @@ produced. It checks, without running anything it reads:
 - Game file types are forbidden (see CLEAN_ROOM.md). The Windows SDK alone may
   include the handwritten economy example at its exact path and pinned SHA-256.
   Debug symbols belong only in the symbols archive.
+- No archive holds the project's own in-game test mods: they change health and gold, and
+  some crash the game on purpose.
 - The Blender add-on (GPL) is its own download, `fablex_mesh_tools-<version>.zip`, with
   its manifest at the zip root and the GPL text, and no other archive bundles it.
 
@@ -81,6 +83,9 @@ FORBIDDEN_SUFFIXES = (
     ".pem",
     ".pfx",
 )
+
+# In-game test mods (tests/bench-mods, tests/selftest/mods) and their check list.
+TEST_MOD_RE = re.compile(r"(?:^|/)(?:bench_[^/]*|bench-mods|bench-catalogue\.toml|fablex_selftest_[^/]*)(?:/|$)", re.IGNORECASE)
 
 # Executables and shell scripts are excluded from the main player runtime archive so
 # Nexus Mods does not quarantine runtime updates; they ship in win64-diagnostics.zip.
@@ -605,6 +610,9 @@ def verify(folder: Path, tag: str | None) -> Report:
             continue
         kind = KINDS[ARCHIVE_RE.match(archive.name).group("kind")]  # type: ignore[union-attr]
         check_binaries(archive.name, files, report, kind=kind)
+        for path in sorted(files):
+            if TEST_MOD_RE.search(path):
+                report.fail(f"{archive.name}: {path} belongs to an in-game test mod and must never ship")
         if kind == "runtime":
             check_runtime(archive.name, files, report)
             runtime_entries = {p.casefold() for p in files}

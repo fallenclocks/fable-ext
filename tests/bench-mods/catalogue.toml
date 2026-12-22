@@ -1,0 +1,61 @@
+# Checks the `gameplay` self-test runs, in order. Format: crates/fablex-stage/src/bench.rs.
+#
+# level         what a pass proves: read, round_trip, effect, lasting or together
+# mod           test mod that runs the check, or "runtime"
+# needs         gameplay functions the check calls; without them it is NOT_MAPPED, not a pass
+# needs_items   items the build must know
+# changes_save  writes to the game, so it only runs on a throwaway save
+# automatic     false when a person has to look (MANUAL)
+# canary        check ID it stands for in the report `fablex addrlib verify-release` reads
+# caught_by     broken mock games that must fail the check; every automatic check needs one
+schema = 1
+
+[[check]]
+id = "ids.resolve_all"
+system = "ids"
+title = "Every ID in the table resolves on this build"
+level = "read"
+mod = "runtime"
+canary = "ids.resolve_all"
+caught_by = ["id_unresolved"]
+
+[[check]]
+id = "files.override_served"
+system = "files"
+title = "The game opened the replaced copy of a file"
+level = "read"
+mod = "runtime"
+canary = "vfs.override_served"
+caught_by = ["file_not_opened"]
+
+[[check]]
+id = "health.read"
+system = "health"
+title = "Health is above zero and not above max health"
+level = "read"
+mod = "bench_vitals"
+needs = ["player.get_health"]
+canary = "hero.health.read"
+caught_by = ["health_not_a_number", "health_zero", "health_above_max"]
+
+[[check]]
+id = "health.round_trip"
+system = "health"
+title = "Halved health reads back, and the old value returns"
+level = "round_trip"
+mod = "bench_vitals"
+needs = ["player.get_health", "player.set_health"]
+changes_save = true
+caught_by = ["writes_ignored", "off_by_one", "write_lost_next_frame"]
+
+[[check]]
+id = "gold.round_trip"
+system = "gold"
+title = "One gold added is exactly one more, and it can be taken back"
+level = "round_trip"
+mod = "bench_items"
+needs = ["inventory.get_count", "inventory.add_item", "inventory.remove_item"]
+needs_items = ["fable:gold"]
+changes_save = true
+canary = "gold.adjust_round_trip"
+caught_by = ["writes_ignored", "off_by_one", "applied_twice", "write_lost_next_frame"]

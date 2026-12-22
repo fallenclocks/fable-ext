@@ -1,0 +1,58 @@
+---
+title: Gameplay Tests
+description: Test mods that check what FableExt knows about the game, before release and again after every game patch.
+---
+
+The [in-game self-test](/architecture/in-game-self-test/) shows that FableExt works inside a game. The gameplay tests show that what FableExt knows *about* the game is right: that health reads as health, that adding one gold adds one gold, that a replaced file reaches the game. Run them when new functions are found, and again after every game patch.
+
+They are for maintainers and testers. Players never get them: `scripts/release/verify_release.py` fails a release that holds one.
+
+## Run them
+
+Double-click `Run-GameplayTests-Fable.cmd` in the self-test bundle (`Run-GameplayTests.cmd` is Cyberpunk 2077, `Run-GameplayTests-FH6.cmd` is Forza Horizon 6). When the game is at its menu, load a save. The checks start by themselves and the game closes when they are done.
+
+| Option | What it does |
+| :--- | :--- |
+| `-ThrowawaySave` | Also runs the checks that change the save, such as adding gold. The script first copies the whole save folder into the run folder (`save-backup`). It refuses to start if the profile has no `SaveDir` or the copy is incomplete. Load a save you don't mind losing. |
+| `-IdTable <file>` | Tests this ID table instead of the bundle's, for example the candidate from a patch-day pull request. |
+
+If the ID table does not list the installed build, a local stand-in table is used and the gameplay checks report `NOT_MAPPED`. That is the expected result in Cyberpunk 2077 and Forza Horizon 6.
+
+## Results
+
+| Result | Meaning | Counts as a pass |
+| :--- | :--- | :--- |
+| `PASS` | Passed every time it ran (three times by default). | Yes |
+| `FAIL` | Failed every time, stopped the game, or never answered. | No, the run fails |
+| `UNSTABLE` | Passed only sometimes. | No, the run fails |
+| `NOT_MAPPED` | FableExt does not know a function, ID or item the check needs. The detail names it. | No |
+| `MANUAL` | A person has to look. | No |
+| `SKIP` | Did not run, for example because no throwaway save was given. | No |
+
+A game is never in exactly the same state twice, so checks compare against what they read first, trigger things directly instead of waiting for them, and put every value back before they judge.
+
+Each check also has a level, which says what a pass proves: `read` (the value makes sense), `round_trip` (a write reads back), `effect` (the game acts on it), `lasting` (it survives a reload) or `together` (two mods work side by side).
+
+The run folder gets two reports. They hold check names, results, counts and FableExt's own IDs, and no game data.
+
+- `bench-report.json` has every check. The script compares it with the last good run in the same game, kept in `%LOCALAPPDATA%\FableExt\bench`, and reports what stopped working (`bench.compare`). A run replaces the last good one only if nothing failed and nothing was left unchecked, so a regression stays visible until it is fixed. See [`fablex bench`](/reference/cli/#fablex-bench).
+- `canary-report.json` has the four checks that [release evidence](/reference/address-library/#review-every-supported-build) needs. Its `origin` is `live` only inside the Steam copy of Fable, with a Fable ID table that lists that exact EXE. Everywhere else it is `stand_in`, and `fablex addrlib verify-release` refuses it.
+
+## Add a check
+
+1. Add the check to a test mod in `tests/bench-mods/`, or make a new mod whose ID starts with `bench_`. Copy `scripts/bench.lua` from another test mod unchanged.
+
+   ```lua nocheck
+   bench.check("health.read", function()
+     local health = fablex.player.get_health()
+     bench.expect(health > 0, "health is not above zero")
+   end)
+   ```
+
+2. List it in `tests/bench-mods/catalogue.toml`. `needs` names the gameplay functions it calls. Set `changes_save = true` if it writes anything, even if it puts it back.
+3. Name at least one broken mock game that must fail it in `caught_by`. A check that cannot fail proves nothing. The broken games are in `crates/fablex-stage/tests/bench_mods.rs`.
+4. Run `cargo test -p fablex-stage --test bench_mods`.
+
+Use only the public Lua API. Put no game values in failure messages, because reports are shared.
+
+In CI the tests also run inside a small Windows program with a made-up hero. All checks must pass there, and the release check must still refuse the report because the program is not the real game.

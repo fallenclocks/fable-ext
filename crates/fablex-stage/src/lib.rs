@@ -3,6 +3,7 @@
 
 pub mod addressing;
 pub mod asset_breaker;
+pub mod bench;
 pub mod boot;
 pub mod boot_state;
 pub mod cache_prune;
