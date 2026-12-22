@@ -321,7 +321,7 @@ Save and load need the save file's path. `path_arg` on the ID says which argumen
 
 Optional `success_return` on `game.save_game` (`"non_zero"`, `"zero"`, or `"bool_true"`) tells FableExt how to tell whether the game's save succeeded from its return value. When absent, every return counts as success. When present and the save returns failure, FableExt closes the save boundary (`sledgehammer_io::save` on the Sledgehammer runtime) with `succeeded = false`, logs a warning, skips `on_save`, and leaves any previous co-save untouched.
 
-An optional fourth reserved ID, `game.update`, lets `[boot] tick_source = "game_update"` drive frame ticks from the game's simulation update instead of DXGI `Present` (falling back to `Present` whenever `game.update` is not defined in the ID table).
+A fourth reserved ID, `game.update`, names the game function that updates the world once per frame. When the ID table has it, mods tick from there instead of from DXGI `Present`, so `on_tick` runs on the thread that changes the game's state. Without it, or while the game does not call it for a second, `Present` ticks mods. Players can turn it off with [`[boot] tick_source = "present"`](/reference/runtime-config/#keys).
 
 A lifecycle function must take only integer or pointer arguments (at most eight) and return nothing or an integer: the hook forwards exactly that. The IDs are found on release day with [`fablex addrlib find`](/reference/cli/#fablex-addrlib), as described in the [Release-Day Runbook](/architecture/release-day-runbook/).
 

@@ -578,7 +578,7 @@ pub(crate) fn note_dropped(lines: u64) {
 
 /// Enqueues a JSON line to the currently active background logger (if any), without needing
 /// the caller to know `mods_dir`.
-fn enqueue_active_raw(line: String) {
+pub(crate) fn enqueue_active_raw(line: String) {
     let slot = active_slot().lock().unwrap_or_else(|e| e.into_inner());
     let Some(session) = slot.as_ref() else {
         return;

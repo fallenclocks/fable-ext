@@ -82,6 +82,8 @@ pub enum ActuatorRefusalReason {
     InvalidArgument,
     /// Called inside a pure value pipeline phase or contract handler.
     PurePhase,
+    /// Called from a function hook that the game runs on another thread than the frame thread.
+    WrongThread,
     /// Calling mod is currently suspended by the supervisor.
     Suspended,
     /// Violates mod ownership or save-isolation rules.
@@ -95,6 +97,7 @@ impl ActuatorRefusalReason {
         match self {
             Self::InvalidArgument => "invalid_argument",
             Self::PurePhase => "pure_phase",
+            Self::WrongThread => "wrong_thread",
             Self::Suspended => "suspended",
             Self::Isolation => "isolation",
         }

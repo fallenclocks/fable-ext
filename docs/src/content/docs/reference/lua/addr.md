@@ -53,7 +53,7 @@ fablex.log.info("game build " .. info.steam_build_id)
 fablex.addr.hook(id, callback) -> handle: integer
 ```
 
-Hooks the function behind `id` using the `prototype` declared on that ID in `fablex-ids.json` (up to 8 arguments of `ptr`, `int`, `f32`, `f64`, or `bool`, and a matching return type or `void`). IDs without a prototype are refused so registers are never silently corrupted; use a native plugin for wider signatures. Multiple Lua mods may hook the same ID and chain in load order (with one overlap warning). Calls arriving off FableExt's frame thread pass straight through to `original`.
+Hooks the function behind `id` using the `prototype` declared on that ID in `fablex-ids.json` (up to 8 arguments of `ptr`, `int`, `f32`, `f64`, or `bool`, and a matching return type or `void`). IDs without a prototype are refused so registers are never silently corrupted; use a native plugin for wider signatures. Multiple Lua mods may hook the same ID and chain in load order (with one overlap warning). Callbacks run on the thread that called the function, which is often not the frame thread. In such a callback, use its arguments and `fablex.addr`, and pass everything else to `fablex.after(0, fn)`. One thread runs Lua at a time: a call that would have to wait too long goes on without the callback (`FX-W414`). The console's `hooks` command shows how often that happened.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |

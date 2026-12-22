@@ -186,7 +186,9 @@ fn status_for(err: &InteropError) -> FablexStatus {
             FablexStatus::ErrNotFound
         }
         InteropError::VersionMismatch { .. } => FablexStatus::ErrAbiMismatch,
-        InteropError::Reentry { .. } | InteropError::TooDeep(_) => FablexStatus::ErrConflict,
+        InteropError::Reentry { .. } | InteropError::TooDeep(_) | InteropError::WrongThread(_) => {
+            FablexStatus::ErrConflict
+        }
         InteropError::AlreadyProvided(_) => FablexStatus::ErrConflict,
         InteropError::NotLoading => FablexStatus::ErrPermissionDenied,
         InteropError::Handler { .. } => FablexStatus::ErrInternal,

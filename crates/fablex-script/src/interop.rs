@@ -236,6 +236,9 @@ pub enum InteropError {
     /// Nested interop and event calls went deeper than [`MAX_EVENT_DISPATCH_DEPTH`].
     #[error("interop call to '{0}' refused: nested calls exceeded the maximum depth ({MAX_EVENT_DISPATCH_DEPTH})")]
     TooDeep(String),
+    /// A hook callback on another thread made the call. Providers run on the frame thread.
+    #[error("interface '{0}' can only be called on the frame thread, and the game called this hook from another one; use fablex.after(0, fn)")]
+    WrongThread(String),
     /// The provider's handler raised an error. It counts against the provider.
     #[error("interface '{name}' method '{method}' failed: {message}")]
     Handler {

@@ -690,7 +690,11 @@ function FablexAddr.build_info() end
 ---a matching return type or `void`). IDs without a prototype are refused so registers
 ---are never silently corrupted; use a native plugin for wider signatures. Multiple
 ---Lua mods may hook the same ID and chain in load order (with one overlap warning).
----Calls arriving off FableExt's frame thread pass straight through to `original`.
+---Callbacks run on the thread that called the function, which is often not the frame
+---thread. In such a callback, use its arguments and `fablex.addr`, and pass everything
+---else to `fablex.after(0, fn)`. One thread runs Lua at a time: a call that would have to
+---wait too long goes on without the callback (`FX-W414`). The console's `hooks` command
+---shows how often that happened.
 --- Stability: Preview until verified in game (see stability policy).
 ---@param id string
 ---@param callback fun(args: any[], original: fun(...: any): any): any
@@ -1474,7 +1478,7 @@ fablex.contracts = FablexContracts
 ---@class FablexActuatorOutcome
 ---@field status "accepted"|"unavailable"|"refused"
 ---@field persistence "ephemeral"|"vanilla_state"|"mod_state"
----@field reason? "invalid_argument"|"pure_phase"|"suspended"|"isolation"
+---@field reason? "invalid_argument"|"pure_phase"|"wrong_thread"|"suspended"|"isolation"
 ---@field detail? string
 ---@field result? FablexJsonValue
 

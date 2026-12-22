@@ -1079,7 +1079,7 @@
   },
   {
     "code": "FX-I060",
-    "title": "FableExt hooked a game save, load or world-loaded function",
+    "title": "FableExt hooked a game save, load, world-loaded or update function",
     "meaning": "Normal. Mod save data and world-ready events now come straight from the game.",
     "player_steps": [],
     "author_fix": "",
@@ -1294,6 +1294,24 @@
       "If your game stutters, try disabling the mod named in the message."
     ],
     "author_fix": "Run `perf` in the console: it shows your average, last and peak time per frame and which call was slowest. Time inside your own hooks is not included.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-I414",
+    "title": "The game calls a hooked function from several threads",
+    "meaning": "Normal. A Lua mod changes a game function that the game calls from more than one of its threads.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-W414",
+    "title": "A Lua mod missed some game calls",
+    "meaning": "The named mod changes a game function, but other Lua code was running when the game called it. Those calls went on without the mod's change.",
+    "player_steps": [
+      "Nothing to do unless the mod misbehaves; then report the log to its author."
+    ],
+    "author_fix": "Run `hooks` in the console to see how many calls were skipped. Keep callbacks short, move heavy work into tasks, and don't hook functions that the game calls thousands of times per frame.",
     "audience": "author"
   },
   {

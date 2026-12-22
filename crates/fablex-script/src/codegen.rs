@@ -653,7 +653,11 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---a matching return type or `void`). IDs without a prototype are refused so registers\n\
          ---are never silently corrupted; use a native plugin for wider signatures. Multiple\n\
          ---Lua mods may hook the same ID and chain in load order (with one overlap warning).\n\
-         ---Calls arriving off FableExt's frame thread pass straight through to `original`.\n\
+         ---Callbacks run on the thread that called the function, which is often not the frame\n\
+         ---thread. In such a callback, use its arguments and `fablex.addr`, and pass everything\n\
+         ---else to `fablex.after(0, fn)`. One thread runs Lua at a time: a call that would have to\n\
+         ---wait too long goes on without the callback (`FX-W414`). The console's `hooks` command\n\
+         ---shows how often that happened.\n\
          ---@param id string\n\
          ---@param callback fun(args: any[], original: fun(...: any): any): any\n\
          ---@return integer handle\n\

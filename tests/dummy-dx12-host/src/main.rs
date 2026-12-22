@@ -961,8 +961,7 @@ mod win_host {
                 if !call_log.contains(called) {
                     return Err(format!("expected '{called}' in the log:\n{call_log}"));
                 }
-                // #271: Calling a Lua-hooked function from a worker thread passes straight
-                // through to the original (100) without deadlocking against the frame thread.
+                // #389: a Lua hook also changes the result of a call from another thread.
                 let worker_health = std::thread::spawn(|| {
                     let health: extern "C" fn(u64, u64, u64, u64) -> u64 =
                         std::hint::black_box(addr_targets::get_health);
@@ -970,9 +969,9 @@ mod win_host {
                 })
                 .join()
                 .map_err(|_| "worker thread calling hooked function panicked".to_owned())?;
-                if worker_health != 100 {
+                if worker_health != 1000 {
                     return Err(format!(
-                        "expected worker-thread Lua hook call to pass through (100), got {worker_health}"
+                        "expected the Lua hook to change a worker thread's call to 1000, got {worker_health}"
                     ));
                 }
                 if !(log_raw.contains("FX-E304") && log_raw.contains("ci_addr_missing")) {

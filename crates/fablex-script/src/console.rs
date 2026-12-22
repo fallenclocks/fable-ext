@@ -602,6 +602,7 @@ impl Console {
             ("actor", true),
             ("clear", false),
             ("help", false),
+            ("hooks", false),
             ("ids", true),
             ("inspect", true),
             ("lua", true),
@@ -721,6 +722,7 @@ impl Console {
             "help" => self.cmd_help(),
             "mods" => self.cmd_mods(),
             "perf" => self.cmd_perf(),
+            "hooks" => self.cmd_hooks(),
             "ids" => self.cmd_ids(rest),
             "types" => self.cmd_types(rest),
             "type" => self.cmd_type(rest),
@@ -768,6 +770,9 @@ impl Console {
         self.out("type <name>           show a type's bases, vtable, fields, IDs, instances");
         self.out("inspect <0xaddr|id>   show a live object (read-only)");
         self.out("perf                  show each Lua mod's time per frame, slowest first");
+        self.out(
+            "hooks                 show which game threads call the functions that Lua mods hook",
+        );
         self.out("actor list            list loaded actors (handle, template)");
         self.out("actor explain <who>   say which mod and rule set an actor's body and more (who: player or a handle)");
         self.out("trace <seam> [count]  trace a value pipeline seam and print recent evaluations");
@@ -1002,6 +1007,27 @@ impl Console {
             self.print_lua_perf(stats);
         }
         self.print_native_perf();
+    }
+
+    fn cmd_hooks(&mut self) {
+        let rows = self.host.hook_call_stats();
+        if rows.is_empty() {
+            self.out("no hooked function has been called yet");
+            return;
+        }
+        self.out("mod                      function                             calls  other threads  threads  skipped");
+        for r in rows {
+            let threads = if r.threads >= crate::hook_calls::MAX_COUNTED_THREADS {
+                format!("{}+", r.threads)
+            } else {
+                r.threads.to_string()
+            };
+            self.out(&format!(
+                "{:<24} {:<32} {:>9} {:>14} {:>8} {:>8}",
+                r.mod_id, r.id, r.calls, r.other_thread_calls, threads, r.skipped
+            ));
+        }
+        self.out("other threads = calls from outside the frame thread; skipped = calls that ran without the mod's hook, because other Lua code was running");
     }
 
     fn print_native_perf(&mut self) {

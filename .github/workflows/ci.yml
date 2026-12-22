@@ -135,10 +135,12 @@ jobs:
       - name: Enforce formatting (rustfmt)
         run: cargo fmt --all -- --check
 
+      # One command per step: PowerShell, the Windows default, reports only the last one's result.
       - name: Run workspace unit & integration tests
-        run: |
-          cargo nextest run --locked --workspace --no-fail-fast
-          cargo test --locked --workspace --doc
+        run: cargo nextest run --locked --workspace --no-fail-fast
+
+      - name: Run documentation tests
+        run: cargo test --locked --workspace --doc
 
       - name: Run release-mode Lua delivery, VFS/PatchEngine/solver and frame cost perf gates
         if: runner.os == 'Linux'
@@ -297,19 +299,21 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build fablex and the mock game (fablex-mock)
-        run: |
-          cargo build --locked -p fablex-cli
-          cargo build --locked -p fablex-stage --features mockgame --bin fablex-mock
+      - name: Build fablex
+        run: cargo build --locked -p fablex-cli
+
+      - name: Build the mock game (fablex-mock)
+        run: cargo build --locked -p fablex-stage --features mockgame --bin fablex-mock
 
       - name: Check tracked address evidence for every supported build
         if: runner.os == 'Linux'
         run: target/debug/fablex addrlib verify-release --table data/addrlib/fablex-ids.json --canaries data/addrlib/canary --evidence data/addrlib/evidence
 
-      - name: Mock game tests and Clippy (mockgame feature)
-        run: |
-          cargo test --locked -p fablex-stage --features mockgame --lib mockgame
-          cargo clippy --locked -p fablex-stage --features mockgame --all-targets -- -D warnings
+      - name: Mock game tests
+        run: cargo test --locked -p fablex-stage --features mockgame --lib mockgame
+
+      - name: Clippy with the mockgame feature
+        run: cargo clippy --locked -p fablex-stage --features mockgame --all-targets -- -D warnings
 
       - name: Docs gallery page matches examples/gallery.toml
         if: runner.os == 'Linux'

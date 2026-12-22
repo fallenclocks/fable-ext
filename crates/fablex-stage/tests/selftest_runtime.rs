@@ -78,7 +78,8 @@ fn run() {
             "addr.table_loaded", "canary.runtime",
             "frame.ticking", "mods.lua_active",
             "lua.boot", "lua.on_init", "lua.events", "lua.config", "lua.cosave_memory",
-            "lua.interop", "lua.cosave_actor", "lua.tick", "lua.addr", "lua.addr_call", "lua.error_contained", "canary.lua",
+            "lua.interop", "lua.cosave_actor", "lua.tick", "lua.addr", "lua.addr_call",
+            "lua.hook_threads", "lua.error_contained", "canary.lua",
             "world.ready", "lua.world_ready", "cosave.disk_roundtrip", "domains.contract",
             "hotreload.lua", "console.window", "console.lua", "console.capture",
             "explorer.index"
@@ -165,6 +166,7 @@ fn run() {
         "addr.table_loaded",
         "lua.addr",
         "lua.addr_call",
+        "lua.hook_threads",
         "domains.contract",
     ] {
         assert_eq!(

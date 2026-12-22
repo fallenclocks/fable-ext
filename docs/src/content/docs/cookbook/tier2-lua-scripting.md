@@ -81,7 +81,7 @@ Players can tune these numbers under `[supervisor]` in [`fablex.toml`](/referenc
 
 ## Keep frames smooth
 
-Lua runs on the **frame thread** (do not rely on which OS thread that is: ticks come from `Present` by default, or from the game's own update function with `[boot] tick_source = "game_update"` once that ID is in the ID table). Every millisecond your mod spends in a frame is a millisecond the game cannot spend on that frame, so FableExt keeps per-frame Lua cheap:
+Lua runs on the **frame thread** (do not rely on which OS thread that is: ticks come from the game's own update function when the ID table has `game.update`, else from `Present`). Every millisecond your mod spends in a frame is a millisecond the game cannot spend on that frame, so FableExt keeps per-frame Lua cheap:
 
 | Limit | Default | What happens when it is hit |
 | :--- | :--- | :--- |

@@ -9,7 +9,8 @@
 //! Every plugin entry point (`fablex_plugin_entry`, `on_register`, `on_world_pre_init`,
 //! `on_world_ready`, `on_tick`, `on_unload`), event callback, pipeline handler, lease callback,
 //! and save/load notification runs on FableExt's **frame thread**. Do not rely on which OS thread
-//! that is (today `Present`, switchable to `game.update` via `[boot] tick_source`).
+//! that is (the game's update thread when the ID table has `game.update`, else the one that
+//! calls `Present`).
 //!
 //! Native function detours installed with [`HostApi::hook_install`] run on **whichever game
 //! thread invokes the hooked function**. Off the frame thread, only [`HostApi::log`] and

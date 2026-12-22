@@ -15,6 +15,7 @@ pub mod crash_protocol;
 pub mod crashwatch_session;
 pub mod explorer_window;
 pub mod flight_recorder;
+pub mod hook_threads_selftest;
 pub mod hot_reload;
 pub mod inprocess_crash;
 pub mod isolation;
@@ -632,7 +633,11 @@ mod tests {
 
                 let served = t.start();
                 assert_eq!(served(GameTables::PRICES), Some(50));
-                assert_eq!(fs::read(t.game.join(GameTables::PRICES)).unwrap(), original);
+                // On Windows this test's own reads are redirected too, like the game's.
+                let on_disk = forzatech_bridge::game_folder::without_redirects(|| {
+                    fs::read(t.game.join(GameTables::PRICES)).unwrap()
+                });
+                assert_eq!(on_disk, original);
 
                 // A game update changes the table: the next start uses the new one, and the
                 // start after that removes the file nobody uses any more.

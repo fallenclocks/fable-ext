@@ -25,10 +25,12 @@ pub mod explorer_text;
 pub mod frame;
 mod gameplay;
 mod history;
+pub mod hook_calls;
 pub mod host;
 pub mod interop;
 mod interop_lua;
 mod leases_lua;
+mod lua_gate;
 mod lua_pattern;
 mod lua_windows;
 pub mod mod_config;
@@ -74,6 +76,7 @@ pub use history::{
     MAX_CONSOLE_LOG_LINES, MAX_DIAGNOSTIC_BYTES, MAX_DIAGNOSTIC_FIELD_BYTES, MAX_LOG_MESSAGE_BYTES,
     MAX_RETAINED_DIAGNOSTICS,
 };
+pub use hook_calls::HookCallStats;
 pub use host::{default_entry_script, ScriptHost, ScriptHostOptions};
 pub use interop::{InterfaceInfo, InteropError, InteropInvoker, InteropRegistry, ProviderKind};
 pub use lua_windows::{MAX_WIDGETS_PER_WINDOW, MAX_WINDOWS_PER_MOD};

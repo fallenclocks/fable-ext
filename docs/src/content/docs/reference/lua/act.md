@@ -197,7 +197,7 @@ fablex.log.info("register_interact_prompt: " .. out.status)
 | :--- | :--- | :--- |
 | `status` | `"accepted"\|"unavailable"\|"refused"` |  |
 | `persistence` | `"ephemeral"\|"vanilla_state"\|"mod_state"` |  |
-| `reason` | `"invalid_argument"\|"pure_phase"\|"suspended"\|"isolation"` | may be nil |
+| `reason` | `"invalid_argument"\|"pure_phase"\|"wrong_thread"\|"suspended"\|"isolation"` | may be nil |
 | `detail` | `string` | may be nil |
 | `result` | `FablexJsonValue` | may be nil |
 

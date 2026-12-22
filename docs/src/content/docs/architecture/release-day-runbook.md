@@ -128,7 +128,18 @@ FableExt hooks three game functions itself and turns them into events every mod 
 
 A lifecycle function must take only integer or pointer arguments and return nothing or an integer: the hook forwards eight integer arguments and an integer return. A function with `float` arguments needs a different candidate.
 
-Optional, if time allows: `game.update`, the game's per-frame update function. With it in the table, `[boot] tick_source = "game_update"` ticks mods from the game's own update instead of `Present`; without it nothing changes. IDs that Lua mods will hook (`fablex.addr.hook`) also need a `prototype` (argument and return types), or the hook is refused; see [Address Library & Hooks](/reference/address-library/).
+### T+1.5 h: pick the update function
+
+`game.update` is the function that updates the game world once per frame. With it in the table, mods tick on the thread that changes the game's state. Without it they tick on the drawing thread, while the game may be changing the same objects.
+
+1. Find a function that the game calls exactly once per frame while you play. Good starting points are the strings and type names around "Update", "Tick" and "Simulate" in `candidates.md`, and the callers of functions you already know.
+2. Add it as `game.update` with `addrlib find --emit-id`, as above, and run `regen`, `validate` and `readiness` again. `readiness` warns when it is missing.
+3. Start the game with the table. The log must say `Tick source: game.update`. If it also says that the game has not called `game.update` for a second **while you play**, the ID names the wrong function: remove it.
+4. Run the console's `perf` command while you play. Each mod's runs must go up by about your frame rate per second. If they go up faster, the function runs more than once per frame: remove it and look further up its callers.
+
+If no function passes, publish the table without `game.update`. Mods then tick from `Present`, and the ID can follow in a later table.
+
+IDs that Lua mods will hook (`fablex.addr.hook`) also need a `prototype` (argument and return types), or the hook is refused; see [Address Library & Hooks](/reference/address-library/).
 
 ### T+2 h: publish the ID table
 

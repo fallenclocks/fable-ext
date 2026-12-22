@@ -68,7 +68,7 @@ The Sledgehammer gate runs the self-test and the overlay check in Cyberpunk 2077
 | `boot.stage0`, `boot.build_identity`, `boot.broken_mod_isolated` | PASS | Expected PASS | Expected PASS | Expected PASS |
 | `boot.safety_armed` | PASS | Expected PASS (Story Mode; the gate does not know Rockstar's online anti-cheat, so the run stays offline) | Arms, because the gate does not recognise Playground's anti-cheat. The firewall rule is the real gate | Expected PASS |
 | `addr.*`, `lua.addr`, `native.resolve_unknown`, `native.resolve_id` | PASS | Expected PASS (stand-in table made from the EXE) | Expected PASS (stand-in table) | Stand-in until the Fable ID table exists |
-| `lua.addr_call` | PASS, or SKIP if the EXE has no function that only returns 1 | Same | Same | Same |
+| `lua.addr_call`, `lua.hook_threads` | PASS, or SKIP if the EXE has no function that only returns 1 | Same | Same | Same |
 | `native.hook_roundtrip`, `native.hook_outside_exe_refused` | PASS | Expected PASS. Risk: RDR2's code protection may notice a hook on its entry point | Expected PASS. Risk: FH6's anti-tamper may notice it | Expected PASS |
 | `frame.*` | PASS | Expected PASS on DirectX 12 only (the profile refuses Vulkan) | Expected PASS | Expected PASS |
 | `mods.*`, `hotreload.lua`, `lua.*` (but `lua.addr`), `native.handshake`, `native.build_info`, `native.tick`, canaries | PASS (canaries FAIL) | Expected PASS | Expected PASS | Expected PASS |
