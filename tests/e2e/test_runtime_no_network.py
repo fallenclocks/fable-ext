@@ -2,7 +2,7 @@
 
 Update alerts come from the mod managers' own Nexus update checks (the MO2 plugin and the
 Vortex extension fill in each mod's Nexus ID from manifest ``nexus_mod_id``). The game-side
-DLLs (fablex_proxy, fablex_core) must not pull in an HTTP or socket stack.
+DLLs (the proxies and fablex_core) must not pull in an HTTP or socket stack.
 """
 
 from __future__ import annotations
@@ -44,8 +44,8 @@ def _normal_closure(metadata: dict[str, Any], root_name: str) -> set[str]:
 
 
 def test_runtime_dlls_have_no_network_dependencies(cargo_metadata: dict[str, Any]) -> None:
-    for crate in ("fablex-stage", "fablex-proxy"):
+    for crate in ("fablex-stage", "fablex-proxy", "fablex-proxy-sledgehammer"):
         names = _normal_closure(cargo_metadata, crate)
-        assert "fablex-scene" in names or crate == "fablex-proxy", names
+        assert "fablex-scene" in names or crate.startswith("fablex-proxy"), names
         bad = sorted(names & NETWORK_CRATES)
         assert not bad, f"{crate} depends on network crates: {bad}"

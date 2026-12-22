@@ -156,9 +156,9 @@ def _guid(tag: str) -> bytes:
 
 def runtime_files() -> dict[str, bytes]:
     files = {
-        "version.dll": fake_pe(salt=b"v", pdb_guid=_guid("version"), pdb_name="fablex_proxy.pdb"),
+        "version.dll": fake_pe(salt=b"v", pdb_guid=_guid("version"), pdb_name="fablex_proxy_sledgehammer.pdb"),
         "INSTALL.txt": b"install",
-        "fallback-winhttp/winhttp.dll": fake_pe(salt=b"w", pdb_guid=_guid("winhttp"), pdb_name="fablex_proxy.pdb"),
+        "fallback-winhttp/winhttp.dll": fake_pe(salt=b"w", pdb_guid=_guid("winhttp"), pdb_name="fablex_proxy_sledgehammer.pdb"),
         "FableExtMods/_bin/fablex_core.dll": fake_pe(salt=b"c", pdb_guid=_guid("core"), pdb_name="fablex_core.pdb"),
         "FableExtMods/_bin/fablex-ids.bundled.json": b'{"format": 1, "game": "fable", "table_version": 2, "ids": {}, "builds": {}}',
         "FableExtMods/_config/fablex.example.toml": b"[ui]\noverlay_enabled = false\n[fablex]\nrecon = false\n",
@@ -218,8 +218,8 @@ def sdk_files() -> dict[str, bytes]:
 
 def symbols_files() -> dict[str, bytes]:
     return {
-        "version/fablex_proxy.pdb": fake_pdb7(_guid("version")),
-        "fallback-winhttp/fablex_proxy.pdb": fake_pdb7(_guid("winhttp")),
+        "version/fablex_proxy_sledgehammer.pdb": fake_pdb7(_guid("version")),
+        "fallback-winhttp/fablex_proxy_sledgehammer.pdb": fake_pdb7(_guid("winhttp")),
         "fablex_core.pdb": fake_pdb7(_guid("core")),
         "fablex_crashwatch.pdb": fake_pdb7(_guid("cw")),
         "player-cli/fablex.pdb": fake_pdb7(_guid("player-cli")),

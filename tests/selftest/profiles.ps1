@@ -212,6 +212,20 @@ if ($onWin) {
 }
 Check 'firewall: fix text names the EXE' ((Get-FirewallFixText $fh @($exe)) -like "*-Program `"$exe`"*")
 
+# The crash report's mod name: mod_id on FableExt's own runtime, owner on Sledgehammer.
+$zipDir = New-Fake @()
+foreach ($c in @(
+        @{ Name = 'mod_id (own runtime)'; Json = '{"mod_id":"mod_a"}'; Want = 'mod_a' },
+        @{ Name = 'owner (Sledgehammer)'; Json = '{"owner":"mod_b"}'; Want = 'mod_b' },
+        @{ Name = 'neither'; Json = '{"error_code":"FX-E405"}'; Want = $null })) {
+    $src = Join-Path $zipDir ([guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $src | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $src 'attribution.json'), $c.Json)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($src, "$src.zip")
+    Check "crash attribution: $($c.Name)" ((Get-CrashAttribution "$src.zip") -eq $c.Want)
+}
+
 # Store discovery needs Windows; elsewhere it must quietly find nothing.
 if ($env:OS -eq 'Windows_NT') {
     $fbNoStore = Import-GameProfile 'fable'

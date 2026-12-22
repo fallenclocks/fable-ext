@@ -7,7 +7,7 @@ Running inside **Mod Organizer 2's USVFS** alongside Windows 11 **DirectStorage*
 
 ## 1. Zero-Deadlock Deferred Proxy Bootstrap
 
-`fablex-proxy` (`version.dll` or `winhttp.dll`) never calls `LoadLibraryW` inside `DllMain(DLL_PROCESS_ATTACH)`. Instead:
+The proxy, `fablex-proxy-sledgehammer` (`version.dll` or `winhttp.dll`), never calls `LoadLibraryW` inside `DllMain(DLL_PROCESS_ATTACH)`. Instead:
 
 1. `DllMain` calls `DisableThreadLibraryCalls` and checks the host EXE name. Helper processes that can load the proxy from the game folder (crash reporters, anti-cheat bootstrappers, `rundll32.exe`, and `fablex-crashwatch.exe` itself) get a pure pass-through proxy: exports are forwarded, nothing is hooked and the runtime is never loaded. Every other host is a candidate; Stage 0 then checks `boot.allowed_exes` in `_config/fablex.toml` (`FX-W001`) before anything is hooked.
 2. For candidate hosts, `DllMain` installs lightweight PE64 IAT hooks on the host executable (`GetSystemTimeAsFileTime`, `GetStartupInfoW/A`, `GetCommandLineW/A`, `GetFileVersionInfoSizeW/A`).
@@ -15,7 +15,9 @@ Running inside **Mod Organizer 2's USVFS** alongside Windows 11 **DirectStorage*
 4. If no IAT slot could be patched (packed EXE, imports resolved at runtime), `DllMain` starts a fallback thread that boots the runtime as soon as the loader lock is released. When hooks were installed, the same thread still starts as a safety net: it waits 5 seconds and boots only if no hooked import was reached outside the loader lock by then. CI covers this path with `FABLEX_PROXY_FORCE_FALLBACK=1`.
 5. The proxy sets `FABLEX_PROXY_BOOT` (`iat`, `export-stub` or `fallback-thread`) before loading the core, so recon logs show which path fired.
 
-`fablex-proxy-sledgehammer`, the same proxy built on Sledgehammer's shared proxy crate, keeps this layout and these switches. It does not ship until it has passed in-game testing, and it is independent of `[core] runtime`: both proxies load the same core DLL, and the core picks the runtime.
+The proxy is built on Sledgehammer's shared proxy crate. FableExt's own older proxy, `fablex-proxy`, has the same layout and switches; it is built for CI and the self-test bundle but does not ship. Which proxy is installed is independent of `[core] runtime`: both load the same core DLL, and the core picks the runtime.
+
+For developers, the Sledgehammer proxy can also load extra DLLs listed in `sledgehammer-companions.txt` next to the game EXE, or in the `SLEDGEHAMMER_COMPANION_CORES` environment variable, for example Sledgehammer's recorder. Without either, it loads only `fablex_core.dll`. These DLLs are outside FableExt's safety gate and mod checks, so mods must never ship that file.
 
 ## 2. Hook Layering Above MO2 USVFS & DirectStorage
 

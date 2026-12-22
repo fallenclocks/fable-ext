@@ -9,7 +9,7 @@ All runtime settings live in `FableExtMods/_config/fablex.toml`. Use the file: S
 
 The proxy (`version.dll`) loads `fablex_core.dll` while the game is still starting, but only after Windows has released the loader lock: `DllMain` itself never loads anything (see [Proxy boot](/architecture/vfs-and-directstorage/)). Only safe work happens this early.
 
-1. **Stage 0** (inside the proxy's bootstrap): checks the executable against the allowlist, runs the safety gate (kill switch, Store/GDK build, known anti-cheat modules: `FX-E501` to `FX-E503`; the online check `FX-E504` is reserved until FableExt can detect online sessions) and stops before any hook if it refuses, reads config, identifies the game build, resolves mods, disables only the mods that fail checks, materializes the VFS and installs hooks. Logs `FX-I001`.
+1. **Stage 0** (inside the proxy's bootstrap): checks the executable against the allowlist, runs the safety gate (kill switch, Store/GDK build, known anti-cheat modules: `FX-E501` to `FX-E503`; online launch options: `FX-E504`; online sessions started inside the game are not detected yet) and stops before any hook if it refuses, reads config, identifies the game build, resolves mods, disables only the mods that fail checks, materializes the VFS and installs hooks. Logs `FX-I001`.
 2. **Stage 1** (on the first frame tick, on the frame thread): re-runs the safety gate (an anti-cheat module may have loaded since Stage 0; a stricter verdict means no mods load this session), opens the co-save store, loads native plugins, then Lua mods, then runs `on_init` and `on_world_pre_init`. Logs `FX-I003`.
 3. **Every frame**: the active tick source (`Present` by default, or `game.update` when `[boot] tick_source = "game_update"` and that ID is bound) ticks the runtime on the frame thread with the real frame time (clamped to 0.25 s). Never rely on which OS thread the frame thread is; scripts never tick from a timer.
 4. **World ready**: fires once when the game reports the world is loaded (`FX-I004`).
@@ -34,16 +34,14 @@ If no Present arrives within `boot.stage1_fallback_seconds`, Stage 1 runs anyway
 recon = false
 
 [core]
-# Which plumbing (hooks, crash handling, file and swapchain hooks, boot) FableExt runs
-# on: "fablex", its own and the default for now, or "sledgehammer", the shared runtime.
-# Every part is wired: with "sledgehammer", boot (with the safety gate and the Stage 1
-# fallback), file and swapchain hooks, function hooks, the native-plugin crash guard,
-# crash reports and the save boundary all run on Sledgehammer. The FX-I001 line names
-# the runtime and lists the parts. Sledgehammer becomes the default only after it
-# passes the in-game self-test on the test games; until then, leave this out. An
-# unknown value logs FX-W004 and FableExt runs on its own plumbing. Mods see no
-# difference.
-# runtime = "fablex"
+# Which plumbing FableExt runs on: "sledgehammer" (default), the shared runtime, or
+# "fablex", FableExt's own, kept as a fallback. It covers boot (with the safety gate and
+# the Stage 1 fallback), file and swapchain hooks, function hooks, the native-plugin
+# crash guard, crash reports and the save boundary. The FX-I001 line names the runtime
+# and lists the parts. Leave this out unless you are checking whether a problem comes
+# from Sledgehammer. An unknown value logs FX-W004 and FableExt runs on the default.
+# Mods see no difference.
+# runtime = "sledgehammer"
 
 [boot]
 # Only boot inside these executables (case-insensitive). Omit to allow any

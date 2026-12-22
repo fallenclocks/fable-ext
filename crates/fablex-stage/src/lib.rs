@@ -903,6 +903,7 @@ mod tests {
             .expect("test thread panicked");
     }
 
+    /// `[core] runtime = "fablex"`: FableExt's own boot path, kept as the fallback.
     #[test]
     fn stage1_and_ticks_are_driven_by_present() {
         run_isolated("stage_present", || {
@@ -911,7 +912,7 @@ mod tests {
             fs::create_dir_all(mods_dir.join("_config")).unwrap();
             fs::write(
                 mods_dir.join("_config/fablex.toml"),
-                "[boot]\nstage1_fallback_seconds = 0\n[dev]\nworld_ready_after_frames = 3\n",
+                "[core]\nruntime = \"fablex\"\n[boot]\nstage1_fallback_seconds = 0\n[dev]\nworld_ready_after_frames = 3\n",
             )
             .unwrap();
             lua_mod(
@@ -1430,7 +1431,7 @@ mod tests {
             fs::create_dir_all(mods_dir.join("_config")).unwrap();
             fs::write(
                 mods_dir.join("_config/fablex.toml"),
-                "[boot]\nstage1_fallback_seconds = 1\n",
+                "[core]\nruntime = \"fablex\"\n[boot]\nstage1_fallback_seconds = 1\n",
             )
             .unwrap();
             lua_mod(&mods_dir, "quiet", "LOADED = true\n");
@@ -1470,6 +1471,11 @@ mod tests {
             let mods_dir = tmp.path().join("FableExtMods");
             lua_mod(&mods_dir, "quiet", "REV = 1\n");
             fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[core]\nruntime = \"fablex\"\n",
+            )
+            .unwrap();
             fs::write(mods_dir.join("_config/DISABLE_FABLEX"), "").unwrap();
             let _ = shutdown_runtime();
             let err = boot_stage0(Some(&mods_dir)).unwrap_err();
