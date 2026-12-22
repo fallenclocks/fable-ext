@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use fablex_abi::FablexStatus;
 use fablex_addrlib::resolver::{Resolution, Resolved, ResolvedSource};
@@ -284,8 +285,18 @@ impl Install {
         Session::start(&self.mods())
     }
 
-    fn log(&self) -> String {
-        fs::read_to_string(self.mods().join("_runtime/logs/fablex.jsonl")).unwrap()
+    /// Waits for a text in the log, which the runtime writes on a thread of its own.
+    fn assert_logged(&self, text: &str) {
+        let path = self.mods().join("_runtime/logs/fablex.jsonl");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let log = fs::read_to_string(&path).unwrap();
+            if log.contains(text) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "no {text:?} in the log:\n{log}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// The game's folder holds the index and one file per slot, and nothing else.
@@ -357,11 +368,7 @@ fn two_saves_read_pause_the_writes(style: LoadStyle) {
     game().style = style;
     let session = install.start();
     session.load(1);
-    assert!(
-        install.log().contains("read more than one save file"),
-        "{}",
-        install.log()
-    );
+    install.assert_logged("read more than one save file");
     session.set_gold(99);
     session.save(1);
     assert_eq!(cosaves(), before);
