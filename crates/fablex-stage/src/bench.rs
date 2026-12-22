@@ -952,7 +952,8 @@ fn asset_paths(mod_dir: &Path) -> Vec<fablex_bridge_api::VPath> {
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
             let name = entry.file_name();
             let rel = format!("{prefix}{}", name.to_string_lossy());
-            if entry.path().is_dir() {
+            // The entry's own type: `Path::is_dir` opens the file on Windows.
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 walk(&entry.path(), &format!("{rel}/"), out);
             } else if let Ok(path) = fablex_bridge_api::VPath::new(&rel) {
                 out.push(path);
