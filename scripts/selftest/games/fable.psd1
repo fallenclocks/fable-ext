@@ -27,6 +27,12 @@
     # Empty means -Save is not supported for this game.
     SaveArg       = ''
     SaveHint      = 'TODO: where Fable keeps its saves'
+    # TODO(day one): the save folder ({Documents}, {LocalAppData} and %VARS% expand). The
+    # gameplay tests copy it before a check may change a save, and refuse without it.
+    SaveDir       = 'TODO'
+    # TODO(day one): a small loose file the game opens after its first frame, relative to
+    # the install folder. The gameplay tests replace it with its own copy.
+    BenchFile     = 'TODO'
 
     # Files other mod tools put next to the game EXE (proxy DLLs, ReShade, generic
     # loaders). version.dll and FableExtMods are checked separately.
@@ -104,6 +110,7 @@
 
     # Anything still to confirm. Empty this when the values above are confirmed.
     Todo = @(
+        'SaveDir and BenchFile: the save folder and a loose file, for the gameplay tests',
         'ExeRel: the game EXE path inside the Steam install folder',
         'Args: launcher or intro skip arguments, if any',
         'SaveArg: a load-a-save launch argument, if any',

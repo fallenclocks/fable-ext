@@ -80,6 +80,12 @@ fn live_canary(
     }
     let provenance: Provenance = serde_json::from_slice(report)
         .map_err(|e| format!("Expected explicit live canary origin: {e}"))?;
+    if provenance.origin == "stand_in" {
+        return Err(
+            "Release requires a live canary. This one ran in a stand-in program, not in Fable."
+                .into(),
+        );
+    }
     if provenance.origin != "live" {
         return Err(
             "Release requires a live canary. Mock runs are for offline verification only.".into(),

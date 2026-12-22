@@ -399,9 +399,7 @@ fn rule_order_is_priority_then_specificity_then_load_order() {
     assert_eq!(d.value.as_deref(), Some("early:a"));
     assert_eq!(d.rule_id.as_deref(), Some("early:by_template"));
     assert!(
-        d.losers
-            .iter()
-            .any(|l| l.rule_id.as_deref() == Some("late:by_tag")),
+        d.losers.iter().any(|l| l.rule_id() == Some("late:by_tag")),
         "{d:?}"
     );
     // Higher priority beats a more specific rule.
@@ -508,4 +506,58 @@ fn bench_1000_actors_500_rules() {
         "1000 actors x 500 rules: {took:?} ({:.1} us per actor), {chosen} chose a body",
         took.as_secs_f64() * 1e6 / 1000.0
     );
+}
+
+/// Selection cost when few and when many rules match each actor (`#338`):
+/// `cargo test --release -p fablex-character --test data_suite -- --ignored --nocapture selection`
+#[test]
+#[ignore = "benchmark"]
+fn bench_sparse_and_dense_selection() {
+    // Every rule wants one of `groups` templates, so 1000 / groups rules match each actor.
+    for (name, groups) in [("sparse", 250), ("dense", 4)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let order: Vec<String> = (0..10).map(|m| format!("rules{m}")).collect();
+        for (m, ns) in order.iter().enumerate() {
+            let rules: Vec<Value> = (0..100)
+                .map(|r| {
+                    json!({ "id": format!("r{r}"), "priority": r % 3,
+                        "when": { "template": format!("t{}", (m * 100 + r) % groups) },
+                        "pick": [{ "value": format!("{ns}:a") }] })
+                })
+                .collect();
+            write_mod(
+                tmp.path(),
+                ns,
+                None,
+                Some(body_mod(ns, Value::Array(rules))),
+            );
+        }
+        let order_refs: Vec<&str> = order.iter().map(String::as_str).collect();
+        let (data, _) = load(tmp.path(), &order_refs);
+        let contexts: Vec<_> = (1..=1000u64)
+            .map(|id| {
+                data.actor_context(actor(id, &format!("t{}", id % groups as u64)), Vec::new())
+            })
+            .collect();
+        let mut times = Vec::new();
+        let mut lost = 0;
+        for _ in 0..9 {
+            let start = Instant::now();
+            // The runtime keeps one copy of each decision and returns another.
+            let kept: Vec<_> = contexts
+                .iter()
+                .map(|ctx| {
+                    let d = data.resolve_body(ctx, &[], None, 7);
+                    (d.clone(), d)
+                })
+                .collect();
+            times.push(start.elapsed());
+            lost = kept.iter().map(|(d, _)| d.losers.len()).sum();
+        }
+        times.sort();
+        println!(
+            "{name}: 1000 actors x 1000 rules, {lost} losing matches, median {:?} (fastest {:?})",
+            times[4], times[0]
+        );
+    }
 }

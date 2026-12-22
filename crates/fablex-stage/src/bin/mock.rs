@@ -29,8 +29,8 @@ struct Args {
     /// Keep running and hot-reload Lua and config files when you save them.
     #[arg(long)]
     watch: bool,
-    /// Fail unless some log line contains this text (repeatable).
-    #[arg(long, value_name = "TEXT")]
+    /// Fail unless some log line contains this text (repeatable). Not with --watch.
+    #[arg(long, value_name = "TEXT", conflicts_with = "watch")]
     expect: Vec<String>,
     /// Folder with players' `<mod_id>.toml` config overrides (default: `_config` next to the mods).
     #[arg(long, value_name = "DIR")]
@@ -68,6 +68,9 @@ struct Args {
     /// Enforce real frame budgets/throttling and fail if any mod overruns or exceeds slow-mod budget.
     #[arg(long)]
     enforce_budget: bool,
+    /// Run without gameplay functions, like a game build FableExt has not mapped yet.
+    #[arg(long, conflicts_with_all = ["repro", "record_repro", "canary_out"])]
+    no_gameplay: bool,
 }
 
 fn main() -> ExitCode {
@@ -95,6 +98,7 @@ fn main() -> ExitCode {
         exe_sha256: args.exe_sha256,
         profile: args.profile,
         enforce_budget: args.enforce_budget,
+        no_gameplay: args.no_gameplay,
         ..MockOptions::default()
     });
     if args.json {

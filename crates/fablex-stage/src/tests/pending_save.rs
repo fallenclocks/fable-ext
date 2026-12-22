@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 mod recovery;
 mod rejected;
+mod save_work;
 mod unread;
 
 #[derive(Default)]

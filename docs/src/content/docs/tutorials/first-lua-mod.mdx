@@ -46,6 +46,7 @@ fablex run .
 
 ```text
 fablex mock game: 1 mod(s), mock bridge with every domain and gameplay enabled
+  note   gameplay calls change made-up values here; a game build may not have them yet (--no-gameplay shows that)
   load   first-lua-mod 0.1.0
   [frame    0] first-lua-mod  info   Hello from first-lua-mod!
   [frame    1] first-lua-mod  info   The world is ready.
@@ -93,6 +94,8 @@ including `on_world_ready`:
 <Aside type="tip" title="Typos don't break anything">
   If you save a file with a syntax error, the watch window prints the file and line, and
   the previous version of your mod keeps running. Fix it, save again, and it reloads.
+  A script that loads and then stops on an error is different: the old version is already
+  gone, so nothing from your mod runs until you save a fix. The `reload` line says which.
   The same hot reload works in the game with `[dev] hot_reload = true` in
   `FableExtMods/_config/fablex.toml`.
 </Aside>
@@ -129,7 +132,8 @@ out of the real `FableExtMods/`.)
   The player, inventory and stats calls need engine functions that are mapped only after
   the game is out. On the real game `fablex.player.is_available()` returns false, so Hero
   Boost logs a warning and changes nothing. Everything else (config, events, timers,
-  logging) works there now. Use `fablex run` to see the full effect.
+  logging) works there now. Use `fablex run` to see the full effect, and
+  `fablex run . --no-gameplay` to see the warning.
 </Aside>
 
 ## 6. Check and package it

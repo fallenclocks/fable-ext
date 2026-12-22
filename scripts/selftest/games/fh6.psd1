@@ -22,6 +22,12 @@
     Args          = @()
     SaveArg       = ''
     SaveHint      = 'TODO: where FH6 keeps its saves'
+    # TODO(first run): the save folder ({Documents}, {LocalAppData} and %VARS% expand). The
+    # gameplay tests copy it before a check may change a save, and refuse without it.
+    SaveDir       = 'TODO'
+    # TODO(first run): a small loose file the game opens after its first frame, relative to
+    # the install folder. The gameplay tests replace it with its own copy.
+    BenchFile     = 'TODO'
 
     # Refuse to run unless an enabled Windows Firewall rule blocks all outbound traffic
     # from the game EXE (and from each path in FirewallBlockAlso, relative to the install
@@ -105,6 +111,7 @@
     }
 
     Todo = @(
+        'SaveDir and BenchFile: the save folder and a loose file, for the gameplay tests',
         'ExeRel: the game EXE path inside the Steam install folder',
         'Args: intro skip arguments, if any',
         'FirewallBlockAlso: other FH6 programs that go online',

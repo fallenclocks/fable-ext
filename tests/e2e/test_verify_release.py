@@ -386,6 +386,16 @@ def test_synthetic_example_is_forbidden_in_the_runtime(tmp_path: Path) -> None:
     assert any(f"{ECONOMY_FIXTURE} has a forbidden file type" in f for f in out), out
 
 
+@pytest.mark.parametrize(
+    "path",
+    ["FableExtMods/bench_vitals/manifest.json", "FableExtMods/_selftest/bench-catalogue.toml",
+     "FableExtMods/fablex_selftest_lua/scripts/main.lua"],
+)
+def test_test_mods_never_ship(tmp_path: Path, path: str) -> None:
+    rel = make_release(tmp_path / "rel", runtime=runtime_files() | {path: b"{}"})
+    assert any(f"{path} belongs to an in-game test mod" in f for f in failures(rel))
+
+
 def test_wrong_tag_and_missing_archive(tmp_path: Path) -> None:
     rel = make_release(tmp_path / "rel")
     (rel / f"fable-ext-{TAG}-mo2-plugin.zip").unlink()

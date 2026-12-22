@@ -91,6 +91,9 @@ function Write-IngameReport {
     $results = @()
     foreach ($r in $Rows) {
         $v = Get-Verdict $r
+        # The report format has no words for these. Not a pass, so never counted as one.
+        if ($v -eq 'UNSTABLE') { $v = 'FAIL' }
+        if (@('NOT_MAPPED', 'MANUAL') -contains $v) { $v = 'SKIP' }
         switch ($v) { 'PASS' { $counts.pass++ } 'FAIL' { $counts.fail++ } 'SKIP' { $counts.skip++ } 'OK' { $counts.canary_ok++ } 'BROKEN' { $counts.harness_broken++ } }
         $results += , @([string]$r.Scenario, [string]$r.Id, [string]$v)
     }

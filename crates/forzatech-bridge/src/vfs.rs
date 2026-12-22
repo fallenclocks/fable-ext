@@ -90,6 +90,9 @@ pub struct RedirectTarget {
     disk_path_wide: Box<[u16]>,
     /// Backing disk path.
     disk_path: PathBuf,
+    /// Backing files of every layer mounted at this key, as UTF-16. Opening one of these is
+    /// FableExt or a mod reading a mod's own file, not the game asking for the original.
+    own_files: Box<[Box<[u16]>]>,
     /// Shared per-key hit counter (survives remounts of the same key).
     hits: Arc<AtomicU64>,
     /// Load-order index of the owning mod (or [`fablex_bridge_api::breadcrumbs::MOD_CORE`]).
@@ -109,6 +112,18 @@ impl RedirectTarget {
     #[must_use]
     pub fn disk_path(&self) -> &Path {
         &self.disk_path
+    }
+
+    /// Whether `path` (no long-path prefix) is one of the mounted files themselves.
+    fn is_own_file(&self, path: &[u16]) -> bool {
+        self.own_files.iter().any(|own| {
+            let own = strip_long_path_prefix(own);
+            own.len() == path.len()
+                && own
+                    .iter()
+                    .zip(path)
+                    .all(|(&a, &b)| fold_unit(a) == fold_unit(b))
+        })
     }
 }
 
@@ -214,6 +229,13 @@ impl RedirectIndex {
                     key_wide,
                     disk_path_wide: path_to_wide_nul(&top.disk_path),
                     disk_path: top.disk_path.clone(),
+                    own_files: stack
+                        .iter()
+                        .map(|entry| {
+                            let wide = path_to_wide_nul(&entry.disk_path);
+                            wide[..wide.len() - 1].into()
+                        })
+                        .collect(),
                     hits,
                     mod_ix,
                     site_id,
@@ -223,6 +245,10 @@ impl RedirectIndex {
     }
 
     /// Finds the longest mounted key that equals `path` or one of its `\`-separated suffixes.
+    ///
+    /// Returns `None` when `path` is a mounted file itself: `<mod>/assets/Data/x` also ends
+    /// in the key `data\x`, and such an open must neither count as the game's nor be sent to
+    /// another mod's file.
     fn resolve(&self, raw: &[u16]) -> Option<&RedirectTarget> {
         if self.by_hash.is_empty() {
             return None;
@@ -250,7 +276,7 @@ impl RedirectIndex {
                 }
             }
         }
-        best
+        best.filter(|target| !target.is_own_file(path))
     }
 }
 
@@ -730,6 +756,28 @@ mod tests {
             vfs.resolve_open_path(r"C:\x\other\a.bin"),
             Some(PathBuf::from("/m/short"))
         );
+    }
+
+    #[test]
+    fn opening_a_mounted_file_itself_is_not_a_game_open() {
+        let low = r"C:\Game\FableExtMods\a\assets\Data\x.txt";
+        let high = r"C:\Game\FableExtMods\b\assets\Data\x.txt";
+        let vfs = table_with(&[("Data/x.txt", low), ("Data/x.txt", high)]);
+        let vp = VPath::new("Data/x.txt").unwrap();
+        for own in [
+            low,
+            high,
+            r"\\?\C:\Game\FableExtMods\a\assets\Data\x.txt",
+            "c:/game/fableextmods/b/assets/data/x.txt",
+        ] {
+            assert_eq!(vfs.resolve_open_path(own), None, "{own}");
+        }
+        assert_eq!(vfs.hit_count(&vp), 0);
+        assert_eq!(
+            vfs.resolve_open_path(r"C:\Game\Data\x.txt"),
+            Some(PathBuf::from(high))
+        );
+        assert_eq!(vfs.hit_count(&vp), 1);
     }
 
     #[test]

@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use fablex_bridge_api::{ActorFacts, EquippedItem};
 use fablex_scene::{Diagnostic, ErrorCode, Severity};
@@ -892,7 +893,7 @@ impl CharacterData {
 
     /// Body rules matching the actor, winner first.
     #[must_use]
-    pub fn matching_body_rules(&self, ctx: &ActorContext, seed: u64) -> Vec<&Rule> {
+    pub fn matching_body_rules(&self, ctx: &ActorContext, seed: u64) -> Vec<&Arc<Rule>> {
         let eval = EvalCtx {
             facts: &ctx.facts,
             tags: &ctx.tags,

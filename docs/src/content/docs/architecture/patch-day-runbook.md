@@ -53,9 +53,10 @@ Nothing reaches players without the maintainer's merge. No game file ever enters
 
    Run it on the table as it was before patch day (`git checkout main -- data/addrlib/fablex-ids.json` first), so the numbers match the report. `ID=#N` picks candidate N from the report (1 is the best). `ID=0xRVA` names a function on the new build directly (function IDs only). Commit and push to the same branch.
 5. Run the in-game self-test with the new table (copy it to `FableExtMods\_bin\fablex-ids.json` in the self-test install, then `Run-SelfTest-Fable.cmd`) and post the report on the pull request. The **In-game test** check requires it for `data/addrlib/**`.
-6. Record [live canaries and reviewed evidence for every supported build](/reference/address-library/#review-every-supported-build). Recheck older builds against the new table digest too.
-7. Merge. Within a few minutes the `ids-v<N>` release appears with the table, `supported-builds.json` and `SHA256SUMS.txt`.
-8. Upload `fablex-ids-<build>.zip` to the Nexus page as a new version of the optional ID table file (until [`fablex update`](https://github.com/fallenclocks/fable-ext/issues/118) fetches it for players). It overrides the table bundled in the FableExt runtime zip, and the next FableExt release bundles it.
+6. Run the [gameplay tests](/architecture/gameplay-tests/) with the same table: `Run-GameplayTests-Fable.cmd -ThrowawaySave -IdTable <the new fablex-ids.json>`. `bench.compare` names everything that worked before the patch and no longer does. The `canary-report.json` in the run folder is the live canary for the next step.
+7. Record [live canaries and reviewed evidence for every supported build](/reference/address-library/#review-every-supported-build). Recheck older builds against the new table digest too.
+8. Merge. Within a few minutes the `ids-v<N>` release appears with the table, `supported-builds.json` and `SHA256SUMS.txt`.
+9. Upload `fablex-ids-<build>.zip` to the Nexus page as a new version of the optional ID table file (until [`fablex update`](https://github.com/fallenclocks/fable-ext/issues/118) fetches it for players). It overrides the table bundled in the FableExt runtime zip, and the next FableExt release bundles it.
 
 If an optional ID cannot be fixed today, merging without it is fine: the build entry simply has no offset for it, the runtime tries its signatures, and only mods that need that ID are blocked, with a message naming it.
 

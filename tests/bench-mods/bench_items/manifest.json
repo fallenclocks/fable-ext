@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_items",
+  "name": "FableExt Bench: items",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: gold and items. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "tiers": {
+    "scripts": [
+      "scripts/bench.lua",
+      "scripts/main.lua"
+    ]
+  }
+}

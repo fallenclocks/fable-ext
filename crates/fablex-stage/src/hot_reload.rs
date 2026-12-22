@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fablex_scene::LoadOrderFile;
-use fablex_script::ScriptHost;
+use fablex_script::{ModVmStatus, ScriptHost};
 use notify::{Config, Event, PollWatcher, RecursiveMode, Watcher};
 use tracing::{info, warn};
 
@@ -68,6 +68,37 @@ pub enum ReloadOutcomeKind {
     DataNotice,
 }
 
+/// Which version of a mod's scripts runs after a hot-reload action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunningVersion {
+    /// What is on disk now.
+    Current,
+    /// The one from before: the new files never replaced it.
+    Previous,
+    /// None. The new version replaced the old one, then failed and was stopped.
+    None,
+}
+
+impl RunningVersion {
+    /// Stable name for logs.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+            Self::Previous => "previous",
+            Self::None => "none",
+        }
+    }
+
+    /// Reads it from the host after a failed reload.
+    fn after_failure(host: &ScriptHost, mod_id: &str) -> Self {
+        match host.mod_status(mod_id) {
+            Some(ModVmStatus::Active | ModVmStatus::Suspended) => Self::Previous,
+            Some(ModVmStatus::Quarantined) | None => Self::None,
+        }
+    }
+}
+
 /// Detailed result of one hot-reload action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReloadEvent {
@@ -77,6 +108,8 @@ pub struct ReloadEvent {
     pub kind: ReloadOutcomeKind,
     /// Whether the action succeeded.
     pub ok: bool,
+    /// Which version of the mod's scripts runs now.
+    pub running: RunningVersion,
     /// Human-readable status summary.
     pub detail: String,
 }
@@ -420,6 +453,7 @@ impl HotReloader {
                         info!(mod_id = %mod_id, "Hot-reloaded Lua VM atomically");
                         results.push(ReloadEvent {
                             detail: format!("Hot-reloaded Lua scripts for '{mod_id}'"),
+                            running: RunningVersion::Current,
                             mod_id: mod_id.clone(),
                             kind: ReloadOutcomeKind::Script,
                             ok: true,
@@ -433,10 +467,18 @@ impl HotReloader {
                             diag.what,
                             diag.why
                         );
+                        let running = RunningVersion::after_failure(script_host, &mod_id);
                         results.push(ReloadEvent {
-                            detail: format!(
-                                "Hot-reload failed for '{mod_id}'; previous version kept running"
-                            ),
+                            detail: if running == RunningVersion::Previous {
+                                format!(
+                                    "Hot-reload failed for '{mod_id}'; the previous version is still running"
+                                )
+                            } else {
+                                format!(
+                                    "Hot-reload failed for '{mod_id}'; the new version was stopped by an error, so none of this mod's scripts run until you fix and save it"
+                                )
+                            },
+                            running,
                             mod_id: mod_id.clone(),
                             kind: ReloadOutcomeKind::Script,
                             ok: false,
@@ -456,6 +498,7 @@ impl HotReloader {
                             detail: format!(
                                 "Hot-reloaded config for '{mod_id}' in place ({changed} key(s) changed)"
                             ),
+                            running: RunningVersion::Current,
                             mod_id: mod_id.clone(),
                             kind: ReloadOutcomeKind::Config,
                             ok: true,
@@ -474,6 +517,7 @@ impl HotReloader {
                                 "Config hot-reload failed for '{mod_id}': {}",
                                 diag.why
                             ),
+                            running: RunningVersion::after_failure(script_host, &mod_id),
                             mod_id: mod_id.clone(),
                             kind: ReloadOutcomeKind::Config,
                             ok: false,
@@ -484,6 +528,7 @@ impl HotReloader {
                 info!(mod_id = %mod_id, "Hot-reloaded config.ui.toml in place");
                 results.push(ReloadEvent {
                     detail: format!("Refreshed settings UI schema for '{mod_id}'"),
+                    running: RunningVersion::Current,
                     mod_id: mod_id.clone(),
                     kind: ReloadOutcomeKind::ConfigUi,
                     ok: true,
@@ -506,6 +551,7 @@ impl HotReloader {
                     detail: format!(
                         "Static patch/character files changed for '{mod_id}'; restart to re-mount Stage 0 data"
                     ),
+                    running: RunningVersion::Current,
                     mod_id,
                     kind: ReloadOutcomeKind::DataNotice,
                     ok: true,
@@ -553,6 +599,87 @@ mod tests {
             reloader.drain_settled_dirty_mods(HOT_RELOAD_DEBOUNCE),
             vec!["settled_edit".to_owned()]
         );
+    }
+
+    /// The three outcomes of a script reload, and one heartbeat after a fix (`#334`).
+    #[test]
+    fn a_failed_reload_says_which_version_runs_and_a_fix_restores_one_heartbeat() {
+        let dir = tempfile::tempdir().unwrap();
+        let mods_dir = dir.path();
+        let mod_dir = mods_dir.join("beat");
+        std::fs::create_dir_all(mod_dir.join("scripts")).unwrap();
+        std::fs::write(
+            mod_dir.join("manifest.json"),
+            r#"{"schema_version":1,"mod_id":"beat","name":"Beat","version":"1.0.0","tiers":{"scripts":["scripts/main.lua"]}}"#,
+        )
+        .unwrap();
+        let main = mod_dir.join("scripts/main.lua");
+        let beat =
+            |rev: u32| format!("fablex.every(1, function() fablex.log.info(\"beat {rev}\") end)\n");
+        std::fs::write(&main, beat(1)).unwrap();
+
+        let host = ScriptHost::new(fablex_script::ScriptHostOptions {
+            engine_bridge: Arc::new(fablex_bridge_api::MockEngineBridge::new()),
+            multiplexer: Arc::new(fablex_scene::CallbackMultiplexer::new()),
+            cosave: Arc::new(Mutex::new(fablex_sdk::CoSaveStore::new())),
+            config_override_dir: None,
+        });
+        let manifest =
+            fablex_scene::ModManifest::from_file(&mod_dir.join("manifest.json"), None).unwrap();
+        host.load_resolved_mods(
+            &[fablex_scene::ResolvedMod {
+                mod_id: "beat".to_owned(),
+                manifest,
+                priority: 0,
+                mod_dir: Some(mod_dir.clone()),
+                real_path: None,
+                source_mod_name: None,
+            }],
+            None,
+        );
+        let mut reloader = HotReloader::start(mods_dir, Vec::new()).unwrap();
+        let mut reload = |source: &str| {
+            std::fs::write(&main, source).unwrap();
+            reloader.mark_dirty("beat");
+            let mut events = reloader.process_reloads_now_detailed(&host, None);
+            assert_eq!(events.len(), 1);
+            events.remove(0)
+        };
+        // Two and a half seconds of game time: two beats of a one-second timer.
+        let beats = || {
+            let (_, from) = host.logs_since(u64::MAX);
+            for _ in 0..25 {
+                let _ = host.run_frame(0.1);
+            }
+            let (lines, _) = host.logs_since(from);
+            lines.into_iter().map(|l| l.message).collect::<Vec<_>>()
+        };
+        assert_eq!(beats(), ["beat 1", "beat 1"]);
+
+        let ev = reload("fablex.every(1, function( end\n");
+        assert!(!ev.ok);
+        assert_eq!(ev.running, RunningVersion::Previous);
+        assert!(ev.detail.contains("still running"), "{}", ev.detail);
+        assert!(beats().iter().all(|b| b == "beat 1"));
+
+        let ev = reload(&format!("{}error(\"boom\")\n", beat(2)));
+        assert!(!ev.ok);
+        assert_eq!(ev.running, RunningVersion::None);
+        assert!(!ev.detail.contains("still running"), "{}", ev.detail);
+        assert!(beats().is_empty(), "no old or half-started heartbeat");
+
+        // A typo while nothing runs must not claim an earlier version is alive.
+        let ev = reload("local x = = 1\n");
+        assert_eq!(ev.running, RunningVersion::None);
+        assert!(!host
+            .diagnostics()
+            .last()
+            .is_some_and(|d| d.why.contains("still running")));
+
+        let ev = reload(&beat(3));
+        assert!(ev.ok, "{}", ev.detail);
+        assert_eq!(ev.running, RunningVersion::Current);
+        assert_eq!(beats(), ["beat 3", "beat 3"]);
     }
 
     #[test]
