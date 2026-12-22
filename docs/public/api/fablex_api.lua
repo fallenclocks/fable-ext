@@ -141,13 +141,11 @@ function FablexCoSave.get(key) end
 
 ---Stores a JSON-like value in the co-save. It is written next to the game save when
 ---the game saves, and only this mod can read it.
----Raises an error if this mod is disabled for the current save.
 ---@param key string
 ---@param value FablexJsonValue
 function FablexCoSave.set(key, value) end
 
 ---Removes a co-save key. Returns true if it existed.
----Raises an error if this mod is disabled for the current save.
 ---@param key string
 ---@return boolean
 function FablexCoSave.delete(key) end
@@ -166,25 +164,19 @@ function FablexCoSave.pairing() end
 ---@field id string the actor's persistent ID, as a decimal string
 local FablexActorCoSave = {}
 
---- Stability: Preview until verified in game (see stability policy).
 ---@param key string
 ---@return FablexJsonValue
 function FablexActorCoSave:get(key) end
 
 ---Setting nil deletes the key. Raises an error past the per-actor or per-mod size limit.
----Raises an error if this mod is disabled for the current save.
---- Stability: Preview until verified in game (see stability policy).
 ---@param key string
 ---@param value FablexJsonValue
 function FablexActorCoSave:set(key, value) end
 
----Raises an error if this mod is disabled for the current save.
---- Stability: Preview until verified in game (see stability policy).
 ---@param key string
 ---@return boolean removed
 function FablexActorCoSave:delete(key) end
 
---- Stability: Preview until verified in game (see stability policy).
 ---@return string[]
 function FablexActorCoSave:keys() end
 
@@ -250,19 +242,16 @@ function FablexEvents.emit(topic, payload) end
 local FablexActors = {}
 
 ---Read-only facts about a loaded actor, or nil when it is not loaded.
---- Stability: Preview until verified in game (see stability policy).
 ---@param actor FablexActorRef
 ---@return FablexActorFacts?
 function FablexActors.get(actor) end
 
 ---The player's facts (usable wherever an actor is expected), or nil before the player exists.
---- Stability: Preview until verified in game (see stability policy).
 ---@return FablexActorFacts?
 function FablexActors.player() end
 
 ---Iterates loaded actors, optionally filtered. Each step gives the actor's facts, which
 ---can be passed wherever an actor is expected.
---- Stability: Preview until verified in game (see stability policy).
 ---@param filter? FablexActorFilter
 ---@return fun(): FablexActorFacts?
 function FablexActors.loaded(filter) end
@@ -276,25 +265,21 @@ function FablexActors.loaded(filter) end
 local FablexTags = {}
 
 ---Every tag the actor carries, built-in `core:` tags included.
---- Stability: Preview until verified in game (see stability policy).
 ---@param actor FablexActorRef
 ---@return string[]
 function FablexTags.of(actor) end
 
---- Stability: Preview until verified in game (see stability policy).
 ---@param actor FablexActorRef
 ---@param tag string `<mod_id>:<name>`
 ---@return boolean
 function FablexTags.has(actor, tag) end
 
 ---Tags attached to an item ID.
---- Stability: Preview until verified in game (see stability policy).
 ---@param item_id string
 ---@return string[]
 function FablexTags.item(item_id) end
 
 ---Every tag any loaded mod defines.
---- Stability: Preview until verified in game (see stability policy).
 ---@return FablexTagInfo[]
 function FablexTags.defined() end
 
@@ -319,12 +304,10 @@ function FablexTags.defined() end
 local FablexBodies = {}
 
 ---Every registered body package.
---- Stability: Preview until verified in game (see stability policy).
 ---@return FablexBodyPackageInfo[]
 function FablexBodies.list() end
 
 ---Which body the actor has and why, or nil when it is not loaded.
---- Stability: Preview until verified in game (see stability policy).
 ---@param actor FablexActorRef
 ---@return FablexBodyDecision?
 function FablexBodies.get(actor) end
@@ -333,8 +316,6 @@ function FablexBodies.get(actor) end
 ---Returns "applied", "pending" (applied when the actor's model is ready) or
 ---"not_applied_yet" (this game build has no `bodies.assign` capability yet), or
 ---nil and an `FX-E602`, `FX-I613` or `FX-E611` message.
----Also returns nil and a reason if this mod is disabled for the current save.
---- Stability: Preview until verified in game (see stability policy).
 ---@param actor FablexActorRef
 ---@param package string
 ---@param opts? {exclusive?: boolean}
@@ -343,8 +324,6 @@ function FablexBodies.get(actor) end
 function FablexBodies.assign(actor, package, opts) end
 
 ---Removes this mod's assignment. Returns true if there was one.
----Returns false without removing the assignment if this mod is disabled for the current save.
---- Stability: Preview until verified in game (see stability policy).
 ---@param actor FablexActorRef
 ---@return boolean
 function FablexBodies.clear(actor) end
@@ -370,8 +349,6 @@ local FablexMorphs = {}
 ---Returns "applied", "pending" (the actor is not loaded; applied when its model is
 ---ready) or "not_applied_yet" (no `morphs.apply` capability yet; kept and saved), or
 ---nil and an error (`FX-E602`: undeclared channel; `FX-I613`: the player excluded the actor).
----If this mod is disabled for the current save, saved writes return nil and a reason.
---- Stability: Preview until verified in game (see stability policy).
 ---@param actor FablexActorRef
 ---@param channel string `<mod_id>:<name>` declared in some mod's character/morphs.json
 ---@param value number
@@ -381,7 +358,6 @@ local FablexMorphs = {}
 function FablexMorphs.set(actor, channel, value, opts) end
 
 ---This mod's own target on the channel (what it last set), or nil.
---- Stability: Preview until verified in game (see stability policy).
 ---@param actor FablexActorRef
 ---@param channel string
 ---@return number?
@@ -389,7 +365,6 @@ function FablexMorphs.set(actor, channel, value, opts) end
 function FablexMorphs.get(actor, channel) end
 
 ---The channel's composed value now: every mod, the body and the default, clamped.
---- Stability: Preview until verified in game (see stability policy).
 ---@param actor FablexActorRef
 ---@param channel string
 ---@return number?
@@ -398,8 +373,6 @@ function FablexMorphs.value(actor, channel) end
 
 ---Removes this mod's value on one channel, or on every channel when `channel` is nil,
 ---saved values included. Returns true if there was any.
----Returns nil and a reason if this mod is disabled for the current save.
---- Stability: Preview until verified in game (see stability policy).
 ---@param actor FablexActorRef
 ---@param channel? string
 ---@return boolean?
@@ -407,12 +380,10 @@ function FablexMorphs.value(actor, channel) end
 function FablexMorphs.clear(actor, channel) end
 
 ---Every channel declared by an installed mod.
---- Stability: Preview until verified in game (see stability policy).
 ---@return FablexMorphChannelInfo[]
 function FablexMorphs.channels() end
 
 ---Per channel: the value, the default, the body's share and each mod's contribution.
---- Stability: Preview until verified in game (see stability policy).
 ---@param actor FablexActorRef
 ---@return table<string, table>
 function FablexMorphs.explain(actor) end
@@ -674,54 +645,33 @@ function FablexWorldDomain.on_demon_door(callback, priority) end
 local FablexAddr = {}
 
 ---Resolves a stable ID (e.g. `player.apply_damage`) to an absolute address.
---- Stability: Preview until verified in game (see stability policy).
 ---@param id string
 ---@return integer? address
 ---@return string? error
 function FablexAddr.resolve_id(id) end
 
 ---The running game build and how many of the ID table's IDs resolved on it.
---- Stability: Preview until verified in game (see stability policy).
 ---@return FablexBuildInfo
 function FablexAddr.build_info() end
 
----Hooks the function behind `id` using the `prototype` declared on that ID in
----`fablex-ids.json` (up to 8 arguments of `ptr`, `int`, `f32`, `f64`, or `bool`, and
----a matching return type or `void`). IDs without a prototype are refused so registers
----are never silently corrupted; use a native plugin for wider signatures. Multiple
----Lua mods may hook the same ID and chain in load order (with one overlap warning).
----Calls arriving off FableExt's frame thread pass straight through to `original`.
---- Stability: Preview until verified in game (see stability policy).
+---Hooks the function behind `id`. The callback receives the first four
+---integer/pointer arguments and `original(...)`, which runs the game's code
+---(pass replacement arguments, or none to reuse the incoming ones). Return the
+---value the call should return, or nil to return the original's result.
+---Floating-point arguments are not supported in script hooks.
 ---@param id string
----@param callback fun(args: any[], original: fun(...: any): any): any
+---@param callback fun(args: integer[], original: fun(a1?: integer, a2?: integer, a3?: integer, a4?: integer): integer): integer?
 ---@return integer handle
 function FablexAddr.hook(id, callback) end
 
 ---Removes a hook made with `fablex.addr.hook`. Returns true if it was installed.
---- Stability: Preview until verified in game (see stability policy).
 ---@param handle integer
 ---@return boolean removed
 function FablexAddr.unhook(handle) end
 
----Calls the game function behind `id` with arguments that match its `prototype`
----(at most 8). Returns true and the result (nil for a `void` function), or false and
----an error when the call was not made. Arguments are checked and never rounded; a `ptr`
----takes an address or nil. Hooks on the function run too. An `int` result is the full
----64-bit register, so a 32-bit -1 arrives as 4294967295.
----
----The game runs whatever it is given: a stale address or a call at the wrong moment
----crashes it. Call from a frame or event callback, and read addresses again each time.
---- Stability: Preview until verified in game (see stability policy).
----@param id string
----@param ... any
----@return boolean ok
----@return any result_or_error
-function FablexAddr.call(id, ...) end
-
 ---Resolves a `field_offset` ID (e.g. `character.health`) to its byte offset on this
 ---game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches:
 ---never hard-code them.
---- Stability: Preview until verified in game (see stability policy).
 ---@param id string
 ---@return integer? offset
 ---@return string? value_type
@@ -730,7 +680,6 @@ function FablexAddr.field(id) end
 
 ---Reads field `id` of the object at `object` (an address from a hook argument,
 ---`deref` or another pointer field). Unreadable memory returns nil and an error.
---- Stability: Preview until verified in game (see stability policy).
 ---@param object integer
 ---@param id string
 ---@return (integer|number|boolean)? value
@@ -738,7 +687,6 @@ function FablexAddr.field(id) end
 function FablexAddr.read_field(object, id) end
 
 ---Writes field `id` of the object at `object`. Only writable data is changed, never code.
---- Stability: Preview until verified in game (see stability policy).
 ---@param object integer
 ---@param id string
 ---@param value integer|number|boolean
@@ -748,7 +696,6 @@ function FablexAddr.write_field(object, id, value) end
 
 ---Reads the pointer stored at a `data` ID, such as a global singleton
 ---(`world.player_singleton`).
---- Stability: Preview until verified in game (see stability policy).
 ---@param id string
 ---@return integer? pointer
 ---@return string? error
@@ -841,20 +788,17 @@ local FablexLeases = {}
 ---Takes a lease. Returns the lease, or `nil, refusal` when another mod holds it (the
 ---refusal names it) or the kind's effect is not live on this game build. Bad requests
 ---raise an error. Leases end on release, quarantine, unload, save load and despawn.
---- Stability: Preview until verified in game (see stability policy).
 ---@param spec FablexLeaseSpec
 ---@return FablexLease? lease
 ---@return FablexLeaseRefusal? refusal
 function FablexLeases.acquire(spec) end
 
 ---Releases one of your leases (the lease or its token).
---- Stability: Preview until verified in game (see stability policy).
 ---@param lease FablexLease|integer
 ---@return boolean released false if it had already ended
 function FablexLeases.release(lease) end
 
 ---Who holds a lease, or nil when it is free.
---- Stability: Preview until verified in game (see stability policy).
 ---@param kind string
 ---@param actor? FablexActorRef
 ---@param key? string
@@ -862,58 +806,18 @@ function FablexLeases.release(lease) end
 function FablexLeases.check(kind, actor, key) end
 
 ---Registers lease kind `<this mod id>:<name>` so other mods can acquire it too.
---- Stability: Preview until verified in game (see stability policy).
 ---@param name string lowercase letters, digits, `_` and `.`
 ---@return string full_name
 function FablexLeases.register_kind(name) end
 
 ---False for `ai_pause` / `equipment_hide` when their effect is not live on this game build.
---- Stability: Preview until verified in game (see stability policy).
 ---@param kind string
 ---@return boolean
 function FablexLeases.available(kind) end
 
 ---Every lease this mod holds.
---- Stability: Preview until verified in game (see stability policy).
 ---@return FablexLeaseInfo[]
 function FablexLeases.mine() end
-
----@class FablexKeybindInfo
----@field id string Keybind identifier from `manifest.json` `keybinds`
----@field label string Human-readable display label
----@field chord? string Currently active key chord (user override or default)
----@field default_chord? string Default chord declared in `manifest.json`
----@field allow_gamepad_chord boolean Whether gamepad chords are permitted
-
----@class FablexInput
-local FablexInput = {}
-
----Subscribes `fn` to a keybind declared in this mod's `manifest.json` `keybinds` array.
----Fires on the frame thread whenever the player presses the bound chord while the
----overlay is not capturing keyboard input, respecting overrides in `keybinds.<id>`.
---- Stability: Preview until verified in game (see stability policy).
----@param id string Keybind ID declared in `manifest.json`
----@param fn fun(id: string)
----@return integer handle pass to `fablex.input.off_keybind`
-function FablexInput.on_keybind(id, fn) end
-
----Unregisters a handler returned by `fablex.input.on_keybind`.
---- Stability: Preview until verified in game (see stability policy).
----@param handle integer
----@return boolean removed
-function FablexInput.off_keybind(handle) end
-
----Returns the active chord label (for example `"Ctrl+F6"`) for one of this mod's keybinds,
----or `nil` if the keybind is unbound or undeclared.
---- Stability: Preview until verified in game (see stability policy).
----@param id string
----@return string?
-function FablexInput.keybind_label(id) end
-
----Lists every keybind declared in this mod's `manifest.json`, with its active chord.
---- Stability: Preview until verified in game (see stability policy).
----@return FablexKeybindInfo[]
-function FablexInput.list_keybinds() end
 
 ---@class FablexDomains
 ---@field character FablexCharacterDomain?
@@ -934,20 +838,11 @@ local FablexDomains = {}
 ---@field domains FablexDomains
 ---@field addr FablexAddr
 ---@field interop FablexInterop
----@field contracts FablexContracts
----@field act FablexAct
 ---@field actors FablexActors
 ---@field tags FablexTags
 ---@field bodies FablexBodies
 ---@field morphs FablexMorphs
 ---@field leases FablexLeases
----@field input FablexInput
----@field ui FablexUi
----@field content FablexContent
----@field player FablexPlayer
----@field inventory FablexInventory
----@field stats FablexStats
----@field world FablexWorld
 fablex = {}
 fablex.log = FablexLog
 fablex.mod = FablexModInfo
@@ -963,7 +858,6 @@ fablex.tags = FablexTags
 fablex.bodies = FablexBodies
 fablex.morphs = FablexMorphs
 fablex.leases = FablexLeases
-fablex.input = FablexInput
 
 ---True when the running engine bridge offers capability `name`
 ---(for example "core.interop", "cosave.actor", "actors.identity").
@@ -981,24 +875,21 @@ function fablex.pipeline(seam) end
 ---Counts toward this mod's per-frame budget when it runs.
 ---@param seconds number 0 to 31536000
 ---@param callback fun()
----@param scope? "session"|"world" Session (default) lasts until VM replacement or unload. World work also ends on load or a new world.
 ---@return integer id pass to `fablex.cancel`
-function fablex.after(seconds, callback, scope) end
+function fablex.after(seconds, callback) end
 
 ---Runs `callback` every `seconds` of game time (0 = every frame), at most once per frame.
 ---@param seconds number 0 to 31536000
 ---@param callback fun()
----@param scope? "session"|"world" Session (default) lasts until VM replacement or unload. World work also ends on load or a new world.
 ---@return integer id pass to `fablex.cancel`
-function fablex.every(seconds, callback, scope) end
+function fablex.every(seconds, callback) end
 
 ---Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on.
 ---Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds,
 ---so heavy work can be spread across frames instead of stalling one.
 ---@param fn fun()
----@param scope? "session"|"world" Session (default) lasts until VM replacement or unload. World work also ends on load or a new world.
 ---@return integer id pass to `fablex.cancel`
-function fablex.task(fn, scope) end
+function fablex.task(fn) end
 
 ---Cancels a timer or task.
 ---@param id integer
@@ -1061,116 +952,92 @@ on_tick = nil
 ---@class FablexPlayer
 local FablexPlayer = {}
 
----Whether the running game build has any of these functions, or the one called `name`
----(such as `"set_health"`). A build can have some and not others.
---- Stability: Preview until verified in game (see stability policy).
----@param name? string
+---Whether gameplay functions are mapped for the running game build.
 ---@return boolean
-function FablexPlayer.is_available(name) end
+function FablexPlayer.is_available() end
 
 ---The player's current health.
---- Stability: Preview until verified in game (see stability policy).
 ---@return number health
 function FablexPlayer.get_health() end
 
 ---Sets current health (0 to 1e9), clamped to max health.
---- Stability: Preview until verified in game (see stability policy).
 ---@param health number
 ---@return number applied_health
 function FablexPlayer.set_health(health) end
 
 ---The player's maximum health.
---- Stability: Preview until verified in game (see stability policy).
 ---@return number max_health
 function FablexPlayer.get_max_health() end
 
 ---Sets max health (above 0, up to 1e9). Current health is lowered to fit.
---- Stability: Preview until verified in game (see stability policy).
 ---@param max_health number
 function FablexPlayer.set_max_health(max_health) end
 
 ---The multiplier set with `set_damage_multiplier` (1 is normal).
---- Stability: Preview until verified in game (see stability policy).
 ---@return number multiplier
 function FablexPlayer.get_damage_multiplier() end
 
 ---Scales damage the player deals (0 to 1000, 1 is normal). Each mod's multiplier
 ---is kept separately and they multiply together (two mods at 2 give 4); 1 removes
 ---this mod's share. get_damage_multiplier returns the combined value.
---- Stability: Preview until verified in game (see stability policy).
 ---@param multiplier number
 function FablexPlayer.set_damage_multiplier(multiplier) end
 
 ---Whether god mode is on.
---- Stability: Preview until verified in game (see stability policy).
 ---@return boolean enabled
 function FablexPlayer.get_god_mode() end
 
 ---Makes the player ignore incoming damage. God mode stays on while any mod has
 ---it on; false only withdraws this mod's request.
---- Stability: Preview until verified in game (see stability policy).
 ---@param enabled boolean
 function FablexPlayer.set_god_mode(enabled) end
 
 ---@class FablexInventory
 local FablexInventory = {}
 
----Whether the running game build has any of these functions, or the one called `name`
----(such as `"add_item"`). A build can have some and not others.
---- Stability: Preview until verified in game (see stability policy).
----@param name? string
+---Whether gameplay functions are mapped for the running game build.
 ---@return boolean
-function FablexInventory.is_available(name) end
+function FablexInventory.is_available() end
 
 ---Adds items to the player's inventory (count 1 to 9999, default 1).
---- Stability: Preview until verified in game (see stability policy).
 ---@param item_id string
 ---@param count? integer
 ---@return integer new_total
 function FablexInventory.add_item(item_id, count) end
 
 ---Removes up to `count` items (1 to 9999, default 1).
---- Stability: Preview until verified in game (see stability policy).
 ---@param item_id string
 ---@param count? integer
 ---@return integer removed
 function FablexInventory.remove_item(item_id, count) end
 
 ---How many of an item the player carries.
---- Stability: Preview until verified in game (see stability policy).
 ---@param item_id string
 ---@return integer count
 function FablexInventory.get_count(item_id) end
 
 ---Item IDs the running build knows, sorted.
---- Stability: Preview until verified in game (see stability policy).
 ---@return string[]
 function FablexInventory.known_items() end
 
 ---@class FablexStats
 local FablexStats = {}
 
----Whether the running game build has any of these functions, or the one called `name`
----(such as `"set"`). A build can have some and not others.
---- Stability: Preview until verified in game (see stability policy).
----@param name? string
+---Whether gameplay functions are mapped for the running game build.
 ---@return boolean
-function FablexStats.is_available(name) end
+function FablexStats.is_available() end
 
 ---Reads a player stat.
---- Stability: Preview until verified in game (see stability policy).
 ---@param stat_id string
 ---@return number value
 function FablexStats.get(stat_id) end
 
 ---Sets a stat (-1e9 to 1e9).
---- Stability: Preview until verified in game (see stability policy).
 ---@param stat_id string
 ---@param value number
 function FablexStats.set(stat_id, value) end
 
 ---Stat IDs the running build knows, sorted.
---- Stability: Preview until verified in game (see stability policy).
 ---@return string[]
 function FablexStats.known_stats() end
 
@@ -1181,22 +1048,18 @@ function FablexStats.known_stats() end
 local FablexWorld = {}
 
 ---Whether the in-game clock is mapped for the running game build.
---- Stability: Preview until verified in game (see stability policy).
 ---@return boolean
 function FablexWorld.is_available() end
 
 ---Hours since midnight on day 1 (32.5 is 08:30 on day 2).
---- Stability: Preview until verified in game (see stability policy).
 ---@return number hours
 function FablexWorld.game_time_hours() end
 
 ---Current in-game day, starting at 1.
---- Stability: Preview until verified in game (see stability policy).
 ---@return integer day
 function FablexWorld.game_day() end
 
 ---Hour of the current day, 0 up to (not including) 24.
---- Stability: Preview until verified in game (see stability policy).
 ---@return number hours
 function FablexWorld.time_of_day() end
 
@@ -1209,11 +1072,15 @@ function FablexWorld.time_of_day() end
 ---Calls `fn` on the next tick after each clock jump (sleeping, waiting, fast travel).
 ---Normal passing of time is not reported. Same as fablex.events.on("world.time_skipped", fn);
 ---returns the subscription ID for fablex.events.off.
---- Stability: Preview until verified in game (see stability policy).
 ---@param fn fun(ev: FablexTimeSkip)
 ---@return integer subscription_id
 function FablexWorld.on_time_skipped(fn) end
 
+---@class FablexApi
+---@field player FablexPlayer
+---@field inventory FablexInventory
+---@field stats FablexStats
+---@field world FablexWorld
 fablex.player = FablexPlayer
 fablex.inventory = FablexInventory
 fablex.stats = FablexStats
@@ -1228,7 +1095,6 @@ local FablexUi = {}
 
 ---Whether the overlay is on, so windows will be shown. Windows created while it is off
 ---still work as objects but are never drawn.
---- Stability: Preview until verified in game (see stability policy).
 ---@return boolean
 function FablexUi.is_available() end
 
@@ -1241,35 +1107,20 @@ function FablexUi.is_available() end
 ---@field size? number[] {width, height} as fractions of the screen (default {0.3, 0.5})
 ---@field pos? number[] {x, y} of the top-left corner as fractions of the screen
 
----@class FablexTabSpec
----@field label string Tab title
----@field widgets FablexWidget[] Widgets shown while this tab is selected
-
 ---@class FablexWidget
----@field type "label"|"button"|"selectable"|"checkbox"|"slider"|"combo"|"input_text"|"separator"|"same_line"|"collapsing_header"|"tab_bar"|"child"
+---@field type "label"|"button"|"checkbox"|"slider"|"combo"|"separator"
 ---@field id? string Needed for win:get and win:set, and to keep a value across set_widgets calls
 ---@field label? string Text next to the control (labels use `text`)
 ---@field text? string Text of a label
----@field color? string|number[] Optional label color ("#RRGGBB", "#RRGGBBAA", or {r, g, b[, a]} in 0..1)
 ---@field tooltip? string Shown while the mouse is over the widget
 ---@field disabled? boolean Greyed out and not clickable
----@field value? boolean|number|string Checkbox/selectable state, slider value, combo item number (from 1), or input_text string
----@field selected? boolean Highlight state for selectable rows
----@field hint? string Placeholder text for input_text
----@field enter_returns_true? boolean Report Enter as submitted for input_text (default true)
----@field read_only? boolean Prevent editing for input_text
----@field width? number Optional width in pixels for input_text or child regions
----@field height? number Optional height in pixels for child regions (default 160)
----@field border? boolean Draw a border around child regions (default true)
----@field default_open? boolean Whether a collapsing_header starts expanded (default true)
----@field widgets? FablexWidget[] Child widgets for collapsing_header or child containers
----@field tabs? FablexTabSpec[] Tab definitions for tab_bar containers
+---@field value? boolean|number Checkbox state, slider value, or combo item number (from 1)
 ---@field min? number Slider minimum
 ---@field max? number Slider maximum
 ---@field integer? boolean Slider moves in whole numbers
 ---@field items? string[] Combo choices
----@field on_click? fun() Button or selectable callback
----@field on_change? fun(value: any, extra?: any) Checkbox, slider (when released), combo `(index, item)`, or input_text `(text, submitted)` callback
+---@field on_click? fun() Button callback
+---@field on_change? fun(value: any, item?: string) Checkbox, slider (when released) or combo callback
 
 ---A window created with fablex.ui.create_window.
 ---@class FablexWindow
@@ -1280,52 +1131,44 @@ local FablexWindow = {}
 
 ---Replaces the widget list. Widgets that keep their id and type but leave out `value`
 ---keep their current value.
---- Stability: Preview until verified in game (see stability policy).
 ---@param widgets FablexWidget[]
 function FablexWindow:set_widgets(widgets) end
 
----Current value of the widget with this id (label/input_text string, checkbox/selectable state,
----slider value, combo item number), or nil. Searches inside containers too.
---- Stability: Preview until verified in game (see stability policy).
+---Current value of the widget with this id (label text, checkbox state, slider value,
+---combo item number), or nil.
 ---@param id string
 ---@return any
 function FablexWindow:get(id) end
 
----Sets a widget's value without calling its on_change. Searches inside containers too.
---- Stability: Preview until verified in game (see stability policy).
+---Sets a widget's value without calling its on_change.
 ---@param id string
 ---@param value any
 function FablexWindow:set(id, value) end
 
---- Stability: Preview until verified in game (see stability policy).
 function FablexWindow:open() end
 
---- Stability: Preview until verified in game (see stability policy).
 function FablexWindow:close() end
 
---- Stability: Preview until verified in game (see stability policy).
 ---@return boolean open
 function FablexWindow:toggle() end
 
---- Stability: Preview until verified in game (see stability policy).
 ---@return boolean
 function FablexWindow:is_open() end
 
 ---Whether the window is registered with the overlay (false when the overlay is off).
---- Stability: Preview until verified in game (see stability policy).
 ---@return boolean
 function FablexWindow:is_shown() end
 
 ---Removes the window. The object does nothing afterwards.
---- Stability: Preview until verified in game (see stability policy).
 function FablexWindow:destroy() end
 
 ---Creates a window drawn by core from the widget list you give it with set_widgets.
---- Stability: Preview until verified in game (see stability policy).
 ---@param spec FablexWindowSpec
 ---@return FablexWindow
 function FablexUi.create_window(spec) end
 
+---@class FablexApi
+---@field ui FablexUi
 fablex.ui = FablexUi
 
 ---New items that mods declare in content/*.json. Records are read-only. Every mod
@@ -1344,30 +1187,28 @@ local FablexContent = {}
 ---@field ext table<string, any> Framework data, keyed "<framework>/<key>".
 
 ---Whether new items are created in the running game build (capability content.items).
---- Stability: Preview until verified in game (see stability policy).
 ---@return boolean
 function FablexContent.is_available() end
 
 ---The record with this full ID, or nil.
---- Stability: Preview until verified in game (see stability policy).
 ---@param id string
 ---@return FablexContentRecord|nil record
 function FablexContent.get(id) end
 
 ---Full IDs of loaded records, templates before the records that copy them.
 ---Filter keys: kind, mod, ext (records that carry that ext key).
---- Stability: Preview until verified in game (see stability policy).
 ---@param filter? {kind?: string, mod?: string, ext?: string}
 ---@return string[]
 function FablexContent.list(filter) end
 
 ---One ext value of a record, or nil.
---- Stability: Preview until verified in game (see stability policy).
 ---@param id string
 ---@param key string
 ---@return any
 function FablexContent.ext(id, key) end
 
+---@class FablexApi
+---@field content FablexContent
 fablex.content = FablexContent
 
 ---@class FablexPipelineClamp
@@ -1480,63 +1321,54 @@ fablex.contracts = FablexContracts
 local FablexAct = {}
 
 ---Invokes any named actuator through the validated, capability-gated actuator door.
---- Stability: Preview until verified in game (see stability policy).
 ---@param name string
 ---@param args? table<string, FablexJsonValue>
 ---@return FablexActuatorOutcome
 function FablexAct.call(name, args) end
 
 ---Adjusts player gold by a non-zero integer delta (`vanilla_state`).
---- Stability: Preview until verified in game (see stability policy).
 ---@param amount integer
 ---@param reason? string
 ---@return FablexActuatorOutcome
 function FablexAct.adjust_gold(amount, reason) end
 
 ---Spawns an item into inventory (`vanilla_state` for `fable:*`, `mod_state` for mod items).
---- Stability: Preview until verified in game (see stability policy).
 ---@param item_id string
 ---@param count? integer
 ---@return FablexActuatorOutcome
 function FablexAct.spawn_item(item_id, count) end
 
 ---Sets a permanent player stat (`vanilla_state`).
---- Stability: Preview until verified in game (see stability policy).
 ---@param stat_id string
 ---@param value number
 ---@return FablexActuatorOutcome
 function FablexAct.modify_stat(stat_id, value) end
 
 ---Adjusts an NPC's attitude (`vanilla_state`).
---- Stability: Preview until verified in game (see stability policy).
 ---@param npc_id string
 ---@param attitude number
 ---@return FablexActuatorOutcome
 function FablexAct.set_npc_attitude(npc_id, attitude) end
 
 ---Displays a short core runtime toast notification (`ephemeral`, always available).
---- Stability: Preview until verified in game (see stability policy).
 ---@param message string
 ---@param title? string
 ---@return FablexActuatorOutcome
 function FablexAct.show_toast(message, title) end
 
 ---Plays a stock animation/emote by ID on an actor (`ephemeral`).
---- Stability: Preview until verified in game (see stability policy).
 ---@param actor FablexActorRef
 ---@param emote_id string
 ---@return FablexActuatorOutcome
 function FablexAct.play_stock_emote(actor, emote_id) end
 
 ---Sets a world flag (`mod_state` in co-save for `<mod_id>:<flag>`, `vanilla_state` for `fable:<flag>`).
---- Stability: Preview until verified in game (see stability policy).
 ---@param flag string
 ---@param value boolean|integer|string
 ---@return FablexActuatorOutcome
 function FablexAct.set_world_flag(flag, value) end
 
 ---Registers a transient interaction prompt on a target (`ephemeral`).
---- Stability: Preview until verified in game (see stability policy).
 ---@param target_id string
 ---@param label string
 ---@return FablexActuatorOutcome
