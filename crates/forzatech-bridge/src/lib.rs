@@ -55,7 +55,7 @@ pub use vfs::{
 pub const CRATE_NAME: &str = "forzatech-bridge";
 
 /// Workspace dependencies exposed by `forzatech-bridge`.
-pub const WORKSPACE_DEPS: &[&str] = &["fablex-abi", "fablex-bridge-api", "forzatech-formats"];
+pub const WORKSPACE_DEPS: &[&str] = &["fablex-abi", "fablex-bridge-api", "fablex-formats"];
 
 /// Copies the running game's main executable image and returns it with its load
 /// base, for the address library resolver. `None` off Windows.
@@ -74,8 +74,7 @@ pub fn copy_main_module_image() -> Option<(Vec<u8>, u64)> {
 /// Returns whether the ForzaTech binary format bridge is initialized and ready.
 #[must_use]
 pub fn format_detection_ready() -> bool {
-    forzatech_formats::detect_format(b"", Some("probe.bxml"))
-        == forzatech_formats::AssetFormat::Bxml
+    fablex_formats::detect_format(b"", Some("probe.bxml")) == fablex_formats::AssetFormat::Bxml
 }
 
 #[cfg(test)]

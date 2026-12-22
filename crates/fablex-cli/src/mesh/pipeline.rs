@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use fablex_formats::GrubBundle;
 use fablex_scene::{Diagnostic, ErrorCode, Severity};
-use forzatech_formats::GrubBundle;
 use serde::Serialize;
 
 use super::compare::compare_models;

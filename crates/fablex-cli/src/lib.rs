@@ -1,7 +1,7 @@
 //! Unified FableExt developer CLI library (`new`, `check`, `inspect`, `pack`, `codegen`, `recon`).
 //!
 //! This crate sits at the cross-platform CLI layer: it forbids `unsafe` code completely,
-//! has zero Win32/DirectX 12 dependencies, and bridges `forzatech-formats` with the
+//! has zero Win32/DirectX 12 dependencies, and bridges `fablex-formats` with the
 //! engine-agnostic `fablex-scene` and `fablex-script` subsystems.
 
 #![forbid(unsafe_code)]
@@ -58,7 +58,7 @@ pub fn build_release_tag() -> Option<&'static str> {
 pub const WORKSPACE_DEPS: &[&str] = &[
     fablex_abi::CRATE_NAME,
     fablex_sdk::CRATE_NAME,
-    "forzatech-formats",
+    "fablex-formats",
     fablex_bridge_api::CRATE_NAME,
     fablex_addrlib::CRATE_NAME,
     fablex_scene::CRATE_NAME,
@@ -67,10 +67,10 @@ pub const WORKSPACE_DEPS: &[&str] = &[
     "fablex-bxml",
 ];
 
-/// Verifies `forzatech-formats` link in `fablex-cli`.
+/// Verifies `fablex-formats` link in `fablex-cli`.
 #[must_use]
 pub fn format_detection_ready() -> bool {
-    forzatech_formats::detect_format(&[], None) == forzatech_formats::AssetFormat::Unknown
+    fablex_formats::detect_format(&[], None) == fablex_formats::AssetFormat::Unknown
 }
 
 /// Dispatches a parsed [`Cli`] command and returns the process [`ExitCode`].

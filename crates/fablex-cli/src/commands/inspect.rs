@@ -7,14 +7,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fablex_bridge_api::VPath;
-use fablex_scene::{
-    discover_mods_dir, DataDocument, Diagnostic, LoadOrderInput, LoadOrderSolver, ModPatch,
-    PatchDocument, PatchEngine, ProvenanceTrace, Severity, SolveOptions, TypedValue, VfsRegistry,
-};
-use forzatech_formats::{
+use fablex_formats::{
     diff_bxml_documents, extract_zip_entry_from_file, inspect_bytes, inspect_file,
     normalize_zip_entry_path, AssetInspection, BxmlDiffEntry, BxmlDiffKind, BxmlDocument,
     BxmlSummary, SltInspection, ZipCompressionMethod, DEFAULT_MAX_ZIP_ENTRY_BYTES,
+};
+use fablex_scene::{
+    discover_mods_dir, DataDocument, Diagnostic, LoadOrderInput, LoadOrderSolver, ModPatch,
+    PatchDocument, PatchEngine, ProvenanceTrace, Severity, SolveOptions, TypedValue, VfsRegistry,
 };
 use serde::Serialize;
 
@@ -554,7 +554,7 @@ fn print_bxml_human(path: &Path, entry: Option<&str>, summary: &BxmlSummary, doc
     print_bxml_node_tree(&doc.root, 0);
 }
 
-fn print_bxml_node_tree(node: &forzatech_formats::BxmlNode, indent: usize) {
+fn print_bxml_node_tree(node: &fablex_formats::BxmlNode, indent: usize) {
     let pad = "  ".repeat(indent);
     let attrs: Vec<String> = node
         .attributes

@@ -16,7 +16,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use forzatech_formats::observe::{
+use fablex_formats::observe::{
     canonical_selector, observe, Budget, Extraction, Limits, Reason, Rules, Status,
     NATIVE_PREDICATES, READER_VERSION,
 };

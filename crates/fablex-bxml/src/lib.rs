@@ -1,6 +1,6 @@
-//! Adapter between `forzatech_formats::bxml::BxmlDocument` and `fablex_scene::DataDocument`.
+//! Adapter between `fablex_formats::bxml::BxmlDocument` and `fablex_scene::DataDocument`.
 //!
-//! This crate exists so `fablex-scene` stays independent of `forzatech-formats` while both
+//! This crate exists so `fablex-scene` stays independent of `fablex-formats` while both
 //! the CLI and the in-game runtime (`fablex-stage`) share one conversion.
 //!
 //! Shipped `.bxml` files store every attribute as text. Reading infers a lossless typed view
@@ -13,10 +13,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use fablex_formats::bxml::BxmlAttribute;
+use fablex_formats::{BxmlDocument, BxmlNode, FormatError};
 use fablex_scene::check::{AuthoredBase, BaseFile};
 use fablex_scene::{DataDocument, DataNode, TypedValue};
-use forzatech_formats::bxml::BxmlAttribute;
-use forzatech_formats::{BxmlDocument, BxmlNode, FormatError};
 
 pub mod patch_gen;
 pub mod slt_target;
@@ -98,7 +98,7 @@ fn read_regular_mod_asset(
     }
     // Use the same per-file budget as archive extraction, including if the file grows.
     use std::io::Read;
-    const LIMIT: u64 = forzatech_formats::DEFAULT_MAX_ZIP_ENTRY_BYTES as u64;
+    const LIMIT: u64 = fablex_formats::DEFAULT_MAX_ZIP_ENTRY_BYTES as u64;
     let metadata = path.symlink_metadata().map_err(|e| e.to_string())?;
     if !metadata.is_file() || metadata.len() > LIMIT {
         return Err(format!(
@@ -128,10 +128,10 @@ fn decode_bxml_asset(bytes: &[u8]) -> Result<AuthoredBase, String> {
 }
 
 fn decode_str_asset(bytes: &[u8]) -> Result<AuthoredBase, String> {
-    let base = forzatech_formats::StrTable::from_bytes(bytes).map_err(|e| e.to_string())?;
+    let base = fablex_formats::StrTable::from_bytes(bytes).map_err(|e| e.to_string())?;
     let encoding = match base.dialect {
-        forzatech_formats::StrFormatKind::FstrUtf8 => forzatech_formats::StrEncoding::Utf8,
-        forzatech_formats::StrFormatKind::FstrUtf16Le => forzatech_formats::StrEncoding::Utf16Le,
+        fablex_formats::StrFormatKind::FstrUtf8 => fablex_formats::StrEncoding::Utf8,
+        fablex_formats::StrFormatKind::FstrUtf16Le => fablex_formats::StrEncoding::Utf16Le,
         other => {
             return Err(format!(
                 "Patching a .str file supports canonical FSTR tables; got {other:?}"
@@ -148,9 +148,9 @@ fn decode_str_asset(bytes: &[u8]) -> Result<AuthoredBase, String> {
     })
 }
 
-/// Converts a [`forzatech_formats::StrTable`] into a `Strings/String[@id='...']/@text` [`DataDocument`].
+/// Converts a [`fablex_formats::StrTable`] into a `Strings/String[@id='...']/@text` [`DataDocument`].
 #[must_use]
-pub fn str_table_to_data_document(table: &forzatech_formats::StrTable) -> DataDocument {
+pub fn str_table_to_data_document(table: &fablex_formats::StrTable) -> DataDocument {
     let mut root = DataNode::new("Strings");
     for entry in &table.entries {
         let key = entry
@@ -167,11 +167,11 @@ pub fn str_table_to_data_document(table: &forzatech_formats::StrTable) -> DataDo
     DataDocument::new(root)
 }
 
-/// Converts a `Strings/String[@id='...']/@text` [`DataDocument`] back into a canonical `FSTR` [`forzatech_formats::StrTable`].
+/// Converts a `Strings/String[@id='...']/@text` [`DataDocument`] back into a canonical `FSTR` [`fablex_formats::StrTable`].
 pub fn data_to_str_table(
     doc: &DataDocument,
-    encoding: forzatech_formats::StrEncoding,
-) -> Result<forzatech_formats::StrTable, String> {
+    encoding: fablex_formats::StrEncoding,
+) -> Result<fablex_formats::StrTable, String> {
     if doc.root.tag != "Strings" {
         return Err(format!(
             "expected 'Strings' root element for .str table, found '{}'",
@@ -198,35 +198,35 @@ pub fn data_to_str_table(
                 ))
             }
         };
-        entries.push(forzatech_formats::StrEntry {
+        entries.push(fablex_formats::StrEntry {
             key_hash: fablex_scene::fnv1a64(&id),
             key: Some(id),
             value: text,
         });
     }
     let dialect = match encoding {
-        forzatech_formats::StrEncoding::Utf8 => forzatech_formats::StrFormatKind::FstrUtf8,
-        forzatech_formats::StrEncoding::Utf16Le => forzatech_formats::StrFormatKind::FstrUtf16Le,
+        fablex_formats::StrEncoding::Utf8 => fablex_formats::StrFormatKind::FstrUtf8,
+        fablex_formats::StrEncoding::Utf16Le => fablex_formats::StrFormatKind::FstrUtf16Le,
     };
-    Ok(forzatech_formats::StrTable {
+    Ok(fablex_formats::StrTable {
         dialect,
-        version: forzatech_formats::str_table::FSTR_VERSION,
+        version: fablex_formats::str_table::FSTR_VERSION,
         entries,
     })
 }
 
 /// Encodes a `Strings/String[@id='...']/@text` [`DataDocument`] directly into canonical UTF-8
-/// `FSTR` `.str` bytes without requiring callers to depend on `forzatech-formats`.
+/// `FSTR` `.str` bytes without requiring callers to depend on `fablex-formats`.
 pub fn encode_str_table_utf8(doc: &DataDocument) -> Result<Vec<u8>, String> {
-    data_to_str_table(doc, forzatech_formats::StrEncoding::Utf8).and_then(|tbl| {
-        tbl.to_bytes(forzatech_formats::StrEncoding::Utf8)
+    data_to_str_table(doc, fablex_formats::StrEncoding::Utf8).and_then(|tbl| {
+        tbl.to_bytes(fablex_formats::StrEncoding::Utf8)
             .map_err(|e| e.to_string())
     })
 }
 
 /// Decodes raw `.str` bytes into a `Strings/String[@id='...']/@text` [`DataDocument`].
 pub fn decode_str_table_bytes(bytes: &[u8]) -> Result<DataDocument, String> {
-    let tbl = forzatech_formats::StrTable::from_bytes(bytes).map_err(|e| e.to_string())?;
+    let tbl = fablex_formats::StrTable::from_bytes(bytes).map_err(|e| e.to_string())?;
     Ok(str_table_to_data_document(&tbl))
 }
 
@@ -557,7 +557,7 @@ mod tests {
         let data = DataDocument::new(DataNode::new("R"));
         assert_eq!(data.version, 1);
         let out = data_to_bxml_document(&data).unwrap();
-        assert_eq!(out.version, forzatech_formats::bxml::BXML_DEFAULT_VERSION);
+        assert_eq!(out.version, fablex_formats::bxml::BXML_DEFAULT_VERSION);
     }
 
     #[test]
@@ -600,11 +600,11 @@ mod tests {
 
     #[test]
     fn str_table_round_trips_utf8_and_utf16le_through_data_document() {
-        use forzatech_formats::{StrEncoding, StrEntry, StrFormatKind, StrTable};
+        use fablex_formats::{StrEncoding, StrEntry, StrFormatKind, StrTable};
 
         let utf8_table = StrTable {
             dialect: StrFormatKind::FstrUtf8,
-            version: forzatech_formats::str_table::FSTR_VERSION,
+            version: fablex_formats::str_table::FSTR_VERSION,
             entries: vec![
                 StrEntry {
                     key_hash: fablex_scene::fnv1a64("ui.hero_title"),
@@ -648,7 +648,7 @@ mod tests {
 
     #[test]
     fn check_mods_dir_patches_authored_str_file() {
-        use forzatech_formats::{StrEncoding, StrEntry, StrFormatKind, StrTable};
+        use fablex_formats::{StrEncoding, StrEntry, StrFormatKind, StrTable};
 
         let root =
             std::env::temp_dir().join(format!("fablex_bxml_str_patch_test_{}", std::process::id()));
@@ -674,7 +674,7 @@ mod tests {
 
         let base = StrTable {
             dialect: StrFormatKind::FstrUtf8,
-            version: forzatech_formats::str_table::FSTR_VERSION,
+            version: fablex_formats::str_table::FSTR_VERSION,
             entries: vec![StrEntry {
                 key_hash: fablex_scene::fnv1a64("title.default"),
                 key: Some("title.default".to_owned()),

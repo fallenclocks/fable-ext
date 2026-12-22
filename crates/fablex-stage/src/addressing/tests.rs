@@ -166,6 +166,23 @@ fn panicking_callback_after_original_does_not_rerun_it() {
 }
 
 #[test]
+fn blocked_hooks_name_the_setting_and_change_nothing() {
+    let host =
+        AddressingHost::from_parts(None, 0, GameBuildInfo::default(), Box::new(BlockedBackend));
+    let err = host
+        .hook_scripted(
+            "lua_mod",
+            game_sub as *const () as usize as u64,
+            0,
+            four_ints(),
+            Arc::new(|a, o| o(a)),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("block_game_hooks"), "{err}");
+    assert!(host.active_hooks().is_empty());
+}
+
+#[test]
 fn remove_all_hooks_unpatches_while_host_is_still_referenced() {
     let backend = Arc::new(RecordingBackend::default());
     let host = Arc::new(host_with(Arc::clone(&backend)));

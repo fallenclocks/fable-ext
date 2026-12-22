@@ -1,10 +1,10 @@
-//! Bridge converting [`fablex_scene::PatchPlan`] into [`forzatech_formats::SltPatchPlan`]
+//! Bridge converting [`fablex_scene::PatchPlan`] into [`fablex_formats::SltPatchPlan`]
 //! (work order `F-14`).
 
-use fablex_scene::{OnMissing, PatchPlan, PlannedOp, WhenGuard};
-use forzatech_formats::{
+use fablex_formats::{
     SltContribution, SltInputValue, SltOnMissing, SltOp, SltPatchPlan, SltPlanError, SltPlannedCell,
 };
+use fablex_scene::{OnMissing, PatchPlan, PlannedOp, WhenGuard};
 
 fn unsupported_guard(guard: &WhenGuard) -> Option<&'static str> {
     if guard.attr_equals.is_some() {
@@ -23,7 +23,7 @@ fn unsupported_guard(guard: &WhenGuard) -> Option<&'static str> {
 }
 
 /// Converts an engine-agnostic [`PatchPlan`] (`fablex.patch-plan/1`) into an
-/// [`SltPatchPlan`] ready for [`forzatech_formats::compile_slt_plan`].
+/// [`SltPatchPlan`] ready for [`fablex_formats::compile_slt_plan`].
 ///
 /// Supply a freshly planned input for the final mod selection. The planner has already
 /// pruned false mod-only guards. Structural edits and retained target or build guards

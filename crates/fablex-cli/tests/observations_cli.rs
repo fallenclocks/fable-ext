@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use fablex_cli::commands::observations::{check_exchange, to_bytes};
-use forzatech_formats::archive::{build_synthetic_zip, SyntheticZipEntry};
-use forzatech_formats::str_table::encode_lsb2_fixture;
-use forzatech_formats::{BxmlDocument, BxmlNode, Endianness};
+use fablex_formats::archive::{build_synthetic_zip, SyntheticZipEntry};
+use fablex_formats::str_table::encode_lsb2_fixture;
+use fablex_formats::{BxmlDocument, BxmlNode, Endianness};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -418,7 +418,7 @@ fn rules_that_claim_native_bindings_are_refused() {
 
 #[test]
 fn export_refuses_output_the_importer_would_reject_whole() {
-    use forzatech_formats::{StrEncoding, StrEntry, StrFormatKind, StrTable};
+    use fablex_formats::{StrEncoding, StrEntry, StrFormatKind, StrTable};
     let dir = TempDir::new().unwrap();
     let (root, exe) = install(dir.path());
     let table = StrTable {

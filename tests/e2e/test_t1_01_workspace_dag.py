@@ -15,7 +15,7 @@ from _helpers import ci_rust_suite_already_verified, load_toml, run_cargo
 EXPECTED_CRATES: frozenset[str] = frozenset(
     {
         "fablex-abi",
-        "forzatech-formats",
+        "fablex-formats",
         "fablex-sdk",
         "fablex-bridge-api",
         "fablex-scene",
@@ -33,7 +33,7 @@ EXPECTED_CRATES: frozenset[str] = frozenset(
 
 ALLOWED_DAG_EDGES: dict[str, frozenset[str]] = {
     "fablex-abi": frozenset(),
-    "forzatech-formats": frozenset(),
+    "fablex-formats": frozenset(),
     "fablex-sdk": frozenset({"fablex-abi"}),
     "fablex-bridge-api": frozenset({"fablex-abi", "fablex-sdk"}),
     "fablex-addrlib": frozenset({"fablex-bridge-api"}),
@@ -53,7 +53,7 @@ ALLOWED_DAG_EDGES: dict[str, frozenset[str]] = {
         {
             "fablex-abi",
             "fablex-sdk",
-            "forzatech-formats",
+            "fablex-formats",
             "fablex-bridge-api",
             "fablex-scene",
             "fablex-character",
@@ -62,9 +62,9 @@ ALLOWED_DAG_EDGES: dict[str, frozenset[str]] = {
             "fablex-addrlib",
         }
     ),
-    "fablex-bxml": frozenset({"fablex-scene", "forzatech-formats"}),
+    "fablex-bxml": frozenset({"fablex-scene", "fablex-formats"}),
     "forzatech-bridge": frozenset(
-        {"fablex-abi", "fablex-bridge-api", "forzatech-formats", "fablex-addrlib"}
+        {"fablex-abi", "fablex-bridge-api", "fablex-formats", "fablex-addrlib"}
     ),
     "fablex-proxy": frozenset(),
     # Optional settings menu: only the runtime depends on it, never a core crate.
@@ -174,7 +174,7 @@ def test_strict_crate_dependency_dag(cargo_metadata_no_deps: dict[str, Any]) -> 
         )
         adj[crate] = internal_deps & EXPECTED_CRATES
 
-    for crate in ("fablex-abi", "forzatech-formats", "fablex-proxy"):
+    for crate in ("fablex-abi", "fablex-formats", "fablex-proxy"):
         assert not adj[crate], f"Leaf crate {crate!r} must have zero internal deps, got {adj[crate]}"
 
     # Kahn's topological sort confirms zero cycles across the 10-crate graph

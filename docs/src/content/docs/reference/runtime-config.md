@@ -87,6 +87,11 @@ kill_switch = false       # true = FX-E501, fable-ext stays off (also: an empty
                           # _config/DISABLE_FABLEX file, or FABLEX_DISABLE=1).
                           # true still counts when another line in this file is broken
 allow_store_build = false # Store/Game Pass builds are refused (FX-E502). Not supported: setting this to true is for maintainers' tests only
+# true = nothing may patch functions of the game itself. For a game or patch that closes
+# when its code changes. Mods that need a hook say so and don't fully work; file
+# replacements, data edits and everything else do. The hooks FableExt needs in Windows
+# and DirectX stay.
+block_game_hooks = false
 
 [lua]
 # Shared Lua time per frame, across all Lua mods. Once a frame's Lua work passes it, the

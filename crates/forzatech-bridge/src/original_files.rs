@@ -7,8 +7,8 @@ use std::fs;
 use std::io::{Error, Read};
 use std::path::Path;
 
-use forzatech_formats::archive::{extract_zip_entry_from_file, list_zip_members, ZipMember};
-use forzatech_formats::{FormatError, DEFAULT_MAX_ZIP_ENTRY_BYTES};
+use fablex_formats::archive::{extract_zip_entry_from_file, list_zip_members, ZipMember};
+use fablex_formats::{FormatError, DEFAULT_MAX_ZIP_ENTRY_BYTES};
 
 /// Reads a loose file.
 ///

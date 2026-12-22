@@ -2,7 +2,7 @@
 //! `<save_slot>.fablex` co-save sidecar helpers for FableExt mods.
 //!
 //! This crate depends only on `fablex-abi` and cross-platform Rust dependencies, with
-//! zero Win32, DirectX 12, or `forzatech-formats` imports.
+//! zero Win32, DirectX 12, or `fablex-formats` imports.
 //!
 //! # Threading contract
 //!

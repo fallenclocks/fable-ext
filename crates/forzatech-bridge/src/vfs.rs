@@ -623,9 +623,9 @@ pub fn normalize_os_path_for_lookup(raw: &str) -> String {
     stripped.replace('/', "\\").to_ascii_lowercase()
 }
 
-/// Validates or round-trips a ForzaTech `.bxml` binary payload via `forzatech-formats`.
+/// Validates or round-trips a ForzaTech `.bxml` binary payload via `fablex-formats`.
 pub fn validate_bxml_payload(bytes: &[u8]) -> BridgeResult<usize> {
-    let doc = forzatech_formats::bxml::BxmlDocument::from_bytes(bytes).map_err(|err| {
+    let doc = fablex_formats::bxml::BxmlDocument::from_bytes(bytes).map_err(|err| {
         BridgeError::InvalidArgument {
             param: "bxml",
             reason: err.to_string(),
@@ -656,8 +656,8 @@ pub fn validate_asset_magic_with_policy(
     bytes: &[u8],
     strict_format_check: bool,
 ) -> Result<AssetValidation, String> {
-    use forzatech_formats::bxml::{BXML_MAGIC, BXML_MAX_VERSION};
-    use forzatech_formats::{detect_format, AssetFormat};
+    use fablex_formats::bxml::{BXML_MAGIC, BXML_MAX_VERSION};
+    use fablex_formats::{detect_format, AssetFormat};
 
     let Some(ext) = vpath.rsplit('.').next().filter(|_| vpath.contains('.')) else {
         return Ok(AssetValidation::Valid);

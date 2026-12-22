@@ -22,7 +22,7 @@ Rust dependencies come from crates.io under permissive licenses (MIT, Apache-2.0
 
 ## Format documentation
 
-- **[ForzaTools](https://github.com/Nenkai/ForzaTools)** by Nenkai (MIT) documents the ForzaTech `.bxml` and archive layouts. `crates/forzatech-formats` is an independent Rust implementation written from that documentation and from observation. It contains no ForzaTools code.
+- **[ForzaTools](https://github.com/Nenkai/ForzaTools)** by Nenkai (MIT) documents the ForzaTech `.bxml` and archive layouts. `crates/fablex-formats` is an independent Rust implementation written from that documentation and from observation. It contains no ForzaTools code.
 
 ## What is not here
 

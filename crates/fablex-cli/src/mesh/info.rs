@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use forzatech_formats::{Endianness, GrubBundle, ModelBinTag};
+use fablex_formats::{Endianness, GrubBundle, ModelBinTag};
 use serde::Serialize;
 
 use super::decode::{decode, DecodeOutcome};

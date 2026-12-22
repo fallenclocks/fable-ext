@@ -15,9 +15,11 @@ pub mod crash_protocol;
 pub mod crashwatch_session;
 pub mod explorer_window;
 pub mod flight_recorder;
+pub mod frame_cost;
 pub mod hook_threads_selftest;
 pub mod hot_reload;
 pub mod inprocess_crash;
+pub mod integrity_canary;
 pub mod isolation;
 pub mod lifecycle;
 pub mod memory;
@@ -589,7 +591,7 @@ mod tests {
                 let vfs = guard.as_ref().unwrap().bridge.vfs();
                 let path = self.game.join(file);
                 vfs.resolve_open_path(&path.to_string_lossy()).map(|p| {
-                    let served = forzatech_formats::BxmlDocument::from_bytes(&fs::read(p).unwrap());
+                    let served = fablex_formats::BxmlDocument::from_bytes(&fs::read(p).unwrap());
                     let table = fablex_bxml::bxml_to_data_document(&served.unwrap()).unwrap();
                     match table.root.attributes["cost"] {
                         fablex_scene::TypedValue::I32(cost) => cost,

@@ -53,7 +53,7 @@ fn core_crates_have_zero_os_dx12_or_forbidden_deps() {
     let root = repo_root();
     let core_crates = [
         "fablex-abi",
-        "forzatech-formats",
+        "fablex-formats",
         "fablex-sdk",
         "fablex-bridge-api",
         "fablex-addrlib",
@@ -90,7 +90,7 @@ fn core_crates_have_zero_os_dx12_or_forbidden_deps() {
 }
 
 #[test]
-fn engine_agnostic_crates_do_not_depend_on_forzatech_formats() {
+fn engine_agnostic_crates_do_not_depend_on_fablex_formats() {
     let root = repo_root();
     for crate_name in [
         "fablex-abi",
@@ -106,8 +106,8 @@ fn engine_agnostic_crates_do_not_depend_on_forzatech_formats() {
         let parsed = parse_toml(&cargo_path);
         let deps = collect_normal_and_build_deps(&parsed);
         assert!(
-            !deps.contains("forzatech-formats"),
-            "crate '{crate_name}' must remain decoupled from forzatech-formats"
+            !deps.contains("fablex-formats"),
+            "crate '{crate_name}' must remain decoupled from fablex-formats"
         );
     }
 }
@@ -117,7 +117,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
     let root = repo_root();
     let allowed: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::from([
         ("fablex-abi", BTreeSet::new()),
-        ("forzatech-formats", BTreeSet::new()),
+        ("fablex-formats", BTreeSet::new()),
         ("fablex-sdk", BTreeSet::from(["fablex-abi"])),
         (
             "fablex-bridge-api",
@@ -153,7 +153,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
             BTreeSet::from([
                 "fablex-abi",
                 "fablex-sdk",
-                "forzatech-formats",
+                "fablex-formats",
                 "fablex-bridge-api",
                 "fablex-addrlib",
                 "fablex-scene",
@@ -164,7 +164,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
         ),
         (
             "fablex-bxml",
-            BTreeSet::from(["fablex-scene", "forzatech-formats"]),
+            BTreeSet::from(["fablex-scene", "fablex-formats"]),
         ),
         (
             "forzatech-bridge",
@@ -172,7 +172,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
                 "fablex-abi",
                 "fablex-bridge-api",
                 "fablex-addrlib",
-                "forzatech-formats",
+                "fablex-formats",
             ]),
         ),
         ("fablex-proxy", BTreeSet::new()),
@@ -252,7 +252,7 @@ fn cli_runtime_constants_and_forzatech_link_ready() {
     let expected: BTreeSet<&str> = BTreeSet::from([
         "fablex-abi",
         "fablex-sdk",
-        "forzatech-formats",
+        "fablex-formats",
         "fablex-bridge-api",
         "fablex-addrlib",
         "fablex-scene",

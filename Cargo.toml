@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
     "crates/fablex-abi",
-    "crates/forzatech-formats",
+    "crates/fablex-formats",
     "crates/fablex-sdk",
     "crates/fablex-bridge-api",
     "crates/fablex-addrlib",
@@ -31,7 +31,7 @@ repository = "https://github.com/fallenclocks/fable-ext"
 [workspace.dependencies]
 # Internal acyclic DAG crates
 fablex-abi = { version = "0.1.0", path = "crates/fablex-abi" }
-forzatech-formats = { path = "crates/forzatech-formats" }
+fablex-formats = { path = "crates/fablex-formats" }
 fablex-sdk = { path = "crates/fablex-sdk" }
 fablex-bridge-api = { path = "crates/fablex-bridge-api" }
 fablex-addrlib = { path = "crates/fablex-addrlib" }

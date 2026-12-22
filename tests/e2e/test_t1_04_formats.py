@@ -1,4 +1,4 @@
-"""Tier 1 — Area 04: ForzaTech Binary & SQLite Formats (``forzatech-formats``)."""
+"""Tier 1 — Area 04: ForzaTech Binary & SQLite Formats (``fablex-formats``)."""
 
 from __future__ import annotations
 
@@ -105,10 +105,10 @@ def test_inspect_forzatech_lzx_method21_zip(fablex_bin: Path, tmp_path: Path) ->
 
 @pytest.mark.tier1
 @pytest.mark.serial_e2e
-def test_forzatech_formats_crate_suite_passes(repo_root: Path) -> None:
-    _res, passed = run_cargo_test_crate(repo_root, "forzatech-formats")
+def test_fablex_formats_crate_suite_passes(repo_root: Path) -> None:
+    _res, passed = run_cargo_test_crate(repo_root, "fablex-formats")
     assert passed >= 6, (
-        f"Expected >= 6 passing tests in forzatech-formats across binary/SQLite formats, got {passed}"
+        f"Expected >= 6 passing tests in fablex-formats across binary/SQLite formats, got {passed}"
     )
 
 

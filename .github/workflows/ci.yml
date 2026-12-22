@@ -167,7 +167,7 @@ jobs:
           set -euo pipefail
           core_crates=(
             fablex-abi
-            forzatech-formats
+            fablex-formats
             fablex-sdk
             fablex-bridge-api
             fablex-addrlib
@@ -184,8 +184,8 @@ jobs:
             fi
           done
           for isolated in fablex-scene fablex-script; do
-            if cargo tree -p "$isolated" | grep -q '\bforzatech-formats\b'; then
-              echo "forzatech-formats leaked into $isolated"
+            if cargo tree -p "$isolated" | grep -q '\bfablex-formats\b'; then
+              echo "fablex-formats leaked into $isolated"
               exit 1
             fi
           done

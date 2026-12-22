@@ -156,8 +156,8 @@ fn dev_needs_an_installed_game() {
 
 #[test]
 fn dev_and_pack_stream_large_new_assets_and_reject_corrupt_new_assets() {
-    use forzatech_formats::archive::{build_synthetic_minizip, SyntheticMiniZipEntry};
-    use forzatech_formats::swatchbin::{encode_swatchbin_grub_pc, DxgiFormat, SwatchBinSpec};
+    use fablex_formats::archive::{build_synthetic_minizip, SyntheticMiniZipEntry};
+    use fablex_formats::swatchbin::{encode_swatchbin_grub_pc, DxgiFormat, SwatchBinSpec};
 
     let tmp = tempfile::tempdir().unwrap();
     let game = tmp.path().join("game");

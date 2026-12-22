@@ -389,7 +389,7 @@ fn file_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use forzatech_formats::archive::{build_synthetic_zip, SyntheticZipEntry};
+    use fablex_formats::archive::{build_synthetic_zip, SyntheticZipEntry};
 
     use super::*;
 

@@ -162,7 +162,10 @@ jobs:
             @{ nonce = "ci"; scenario = "ci-warp"; budgets = @{ live_frames = 6000; world_ready_frames = 6000; world_case_frames = 3000; hot_reload_frames = 4000; tick_sample_frames = 120 } } |
               ConvertTo-Json -Depth 4 | Set-Content "$mods/_selftest/plan.json" -Encoding utf8
 
-            & "$root/dummy-dx12-host.exe" --mode selftest --mods-dir $mods
+            # One run hashes the host's own code, so the integrity check has something to find.
+            $hostArgs = @("--mode", "selftest", "--mods-dir", $mods)
+            if ($runtime -eq "sledgehammer") { $hostArgs += "--hash-code" }
+            & "$root/dummy-dx12-host.exe" @hostArgs
             $code = $LASTEXITCODE
             $results = Get-Content "$mods/_runtime/selftest/results.jsonl" | ForEach-Object { $_ | ConvertFrom-Json }
             $final = @{}
@@ -172,7 +175,8 @@ jobs:
 
             # Cases that cannot pass on a WARP host with no game world, and why.
             # world.hook: the WARP host has no game.world_loaded ID, so world-ready comes from the frame-count stand-in.
-            $allowedSkip = @("domains.contract", "world.hook")
+            # integrity.vtable_hook: skips when the host EXE has no C++ class with virtual functions.
+            $allowedSkip = @("domains.contract", "world.hook", "integrity.vtable_hook")
             $bad = @()
             foreach ($r in $final.Values) {
               $canary = ($r.PSObject.Properties["canary"] -and $r.canary)
@@ -182,6 +186,13 @@ jobs:
               $bad += "$($r.id): $($r.status) $($r.detail)"
             }
             if ($bad.Count -gt 0) { throw ("self-test failures ($runtime):`n" + ($bad -join "`n")) }
+
+            $expected = if ($runtime -eq "sledgehammer") { "reads seen from dummy-dx12-host.exe" } else { "no reads seen" }
+            foreach ($id in @("integrity.inline_hook", "integrity.vtable_hook")) {
+              if ($final[$id].status -eq "PASS" -and -not $final[$id].detail.StartsWith($expected)) {
+                throw "$id ($runtime): expected '$expected', got '$($final[$id].detail)'"
+              }
+            }
 
             if ($runtime -eq "sledgehammer") {
               $log = Get-Content "$mods/_runtime/logs/fablex.jsonl" -Raw

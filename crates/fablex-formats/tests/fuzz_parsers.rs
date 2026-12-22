@@ -1,9 +1,9 @@
-//! Deterministic, zero-dependency parser fuzz & mutation tests for `forzatech-formats`.
+//! Deterministic, zero-dependency parser fuzz & mutation tests for `fablex-formats`.
 //!
 //! Ensures every binary format parser handles arbitrary, truncated, header-seeded, and
 //! extreme-length adversarial payloads without panicking or attempting unbounded allocations.
 
-use forzatech_formats::{
+use fablex_formats::{
     detect_format, inspect_bytes, inspect_slt_bytes, parse_dds, parse_materialbin, parse_minizip,
     parse_modelbin, parse_shaderbin, parse_str_table_summary, parse_swatchbin, parse_zip_archive,
     BxmlAttribute, BxmlDocument, BxmlNode,

@@ -552,7 +552,7 @@ def discover_repo_fixtures(repo_root: Path) -> dict[str, list[Path]]:
     }
     found: dict[str, list[Path]] = {ext: [] for ext in exts}
     search_roots = [
-        repo_root / "crates" / "forzatech-formats",
+        repo_root / "crates" / "fablex-formats",
         repo_root / "crates" / "fablex-scene",
         repo_root / "crates" / "fablex-cli",
         repo_root / "tests",

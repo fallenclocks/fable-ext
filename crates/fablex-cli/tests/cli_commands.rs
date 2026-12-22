@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Command;
 
-use forzatech_formats::{BxmlDocument, BxmlNode};
+use fablex_formats::{BxmlDocument, BxmlNode};
 use tempfile::TempDir;
 use zip::ZipArchive;
 

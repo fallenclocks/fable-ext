@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use forzatech_formats::{
+use fablex_formats::{
     compile_dds_to_swatchbin, extract_zip_entry_from_file, lint_dds_summary, lint_texture_summary,
     parse_dds, parse_guid_str, parse_swatchbin, unpack_swatchbin_to_dds, DdsSummary,
     SwatchBinSummary, SwatchOutputContainer, TextureLintFinding, TextureLintSeverity, DDS_MAGIC,
@@ -390,7 +390,7 @@ fn cmd_unpack(
         .map_err(|e| {
             if matches!(
                 e,
-                forzatech_formats::FormatError::Truncated {
+                fablex_formats::FormatError::Truncated {
                     context: "swatchbin.unpack.streaming_stub",
                     ..
                 }

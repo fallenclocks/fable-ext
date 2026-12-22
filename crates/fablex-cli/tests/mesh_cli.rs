@@ -13,8 +13,8 @@ use fablex_cli::mesh::model::{
     Aabb, Bone, Influence, MaterialBinding, MeshModel, MeshPart, Semantic, Skeleton, VertexLayout,
 };
 use fablex_cli::schemas::{SchemaKind, SchemaSuite};
-use forzatech_formats::archive::{build_synthetic_zip, SyntheticZipEntry};
-use forzatech_formats::{Endianness, GrubBundle, GrubBundleBuilder};
+use fablex_formats::archive::{build_synthetic_zip, SyntheticZipEntry};
+use fablex_formats::{Endianness, GrubBundle, GrubBundleBuilder};
 use serde_json::Value;
 use tempfile::TempDir;
 
