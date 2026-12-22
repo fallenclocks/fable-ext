@@ -1,7 +1,9 @@
 //! Tests the gameplay tests (`tests/bench-mods/`): the shipped test mods pass in a healthy
 //! mock game, and every broken mock game listed for a check (`caught_by`) fails it.
 
-use std::collections::BTreeMap;
+mod mock_world;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -22,9 +24,12 @@ use fablex_core::bench::{
 };
 use fablex_scene::{ModManifest, ResolvedMod};
 use fablex_script::{ModVmStatus, ScriptHost, ScriptHostOptions};
+use mock_world::{broken, World};
 
 /// The function `bench_hooks` calls and hooks. It takes four integers and returns 1.
 const RETURNS_ONE: &str = "selftest.returns_one";
+/// Its address.
+const ONE_ADDRESS: u64 = 0x1000;
 const GOLD: &str = "fable:gold";
 
 fn bench_dir() -> PathBuf {
@@ -68,6 +73,8 @@ enum Fault {
     ClockNotANumber,
     ModDataNotRolledBack,
     ModDataLostOnLoad,
+    /// One of the broken versions of the made-up world.
+    World(&'static str),
     /// Not a fault: nobody saves or loads.
     NobodySaves,
 }
@@ -102,7 +109,11 @@ impl Fault {
             "clock_not_a_number" => Self::ClockNotANumber,
             "mod_data_not_rolled_back" => Self::ModDataNotRolledBack,
             "mod_data_lost_on_load" => Self::ModDataLostOnLoad,
-            other => panic!("the catalogue names an unknown broken version '{other}'"),
+            other => Self::World(
+                broken::names()
+                    .find(|n| *n == other)
+                    .unwrap_or_else(|| panic!("the catalogue names no broken version '{other}'")),
+            ),
         }
     }
 }
@@ -348,15 +359,45 @@ struct Hook {
     run: ScriptedHookFn,
 }
 
-/// Address library with the one function [`RETURNS_ONE`] and one [`Fault`].
+/// Added to the hook handles of the made-up world, to tell them from the others.
+const WORLD_HANDLES: u64 = 1 << 32;
+
+/// Address library with the function [`RETURNS_ONE`], the functions of the made-up [`World`],
+/// and one [`Fault`].
 struct FaultyFunctions {
     fault: Fault,
     mapped: bool,
     hooks: Mutex<Vec<Hook>>,
     installed: Mutex<u64>,
+    world: World,
 }
 
 impl FaultyFunctions {
+    fn new(fault: Fault, mapped: bool) -> Self {
+        let world = match fault {
+            Fault::World(name) => World::broken(name),
+            Fault::HookOrderReversed => World::broken(broken::HOOKS_REVERSED),
+            Fault::OnlyFirstHookCalled => World::broken(broken::ONE_HOOK_ONLY),
+            _ => World::new(),
+        };
+        Self {
+            fault,
+            mapped,
+            hooks: Mutex::default(),
+            installed: Mutex::default(),
+            world,
+        }
+    }
+
+    fn has_hooks(&self) -> bool {
+        !self.hooks.lock().unwrap().is_empty() || self.world.has_hooks()
+    }
+
+    /// The world, if this ID is one of its own.
+    fn world_with(&self, id: &str) -> Option<&World> {
+        (self.mapped && self.world.resolve_id(id).is_ok()).then_some(&self.world)
+    }
+
     fn run(&self, hooks: &[ScriptedHookFn], args: &[HookArgValue]) -> HookArgValue {
         let Some((first, rest)) = hooks.split_first() else {
             return HookArgValue::Int(if self.fault == Fault::CallResultWrong {
@@ -376,13 +417,18 @@ impl FaultyFunctions {
 
 impl Addressing for FaultyFunctions {
     fn resolve_id(&self, id: &str) -> Result<u64, String> {
-        if self.mapped && id == RETURNS_ONE {
-            Ok(0x1000)
+        if let Some(world) = self.world_with(id) {
+            world.resolve_id(id)
+        } else if self.mapped && id == RETURNS_ONE {
+            Ok(ONE_ADDRESS)
         } else {
             Err(format!("'{id}' is not in the table"))
         }
     }
-    fn prototype(&self, _id: &str) -> Option<FunctionPrototype> {
+    fn prototype(&self, id: &str) -> Option<FunctionPrototype> {
+        if let Some(world) = self.world_with(id) {
+            return world.prototype(id);
+        }
         let ty = if self.fault == Fault::PrototypeWrong {
             ParamType::F64
         } else {
@@ -395,10 +441,13 @@ impl Addressing for FaultyFunctions {
     }
     fn call_function(
         &self,
-        _caller: &str,
+        caller: &str,
         id: &str,
         args: &[HookArgValue],
     ) -> Result<HookArgValue, String> {
+        if let Some(world) = self.world_with(id) {
+            return world.call_function(caller, id, args);
+        }
         check_call_args(id, &self.prototype(id).unwrap(), args)?;
         let _nested = NestedCall::enter(id)?;
         let mut hooks: Vec<ScriptedHookFn> = Vec::new();
@@ -419,11 +468,18 @@ impl Addressing for FaultyFunctions {
     fn hook_scripted(
         &self,
         mod_id: &str,
-        _target: u64,
+        target: u64,
         load_order: usize,
-        _proto: FunctionPrototype,
+        proto: FunctionPrototype,
         run: ScriptedHookFn,
     ) -> Result<ScriptHookInstall, HookError> {
+        if target != ONE_ADDRESS {
+            let mut install = self
+                .world
+                .hook_scripted(mod_id, target, load_order, proto, run)?;
+            install.handle += WORLD_HANDLES;
+            return Ok(install);
+        }
         let mut installed = self.installed.lock().unwrap();
         *installed += 1;
         let handle = *installed;
@@ -441,6 +497,9 @@ impl Addressing for FaultyFunctions {
         })
     }
     fn unhook(&self, mod_id: &str, handle: u64) -> Result<(), HookError> {
+        if let Some(handle) = handle.checked_sub(WORLD_HANDLES) {
+            return self.world.unhook(mod_id, handle);
+        }
         if self.fault != Fault::UnhookIgnored {
             self.hooks
                 .lock()
@@ -450,6 +509,7 @@ impl Addressing for FaultyFunctions {
         Ok(())
     }
     fn unhook_all(&self, mod_id: &str) {
+        self.world.unhook_all(mod_id);
         self.hooks.lock().unwrap().retain(|h| h.mod_id != mod_id);
     }
 }
@@ -523,6 +583,10 @@ struct Run {
     runner: BenchRunner,
     before: Snapshot,
     after: Snapshot,
+    /// The made-up world before and after.
+    world: [String; 2],
+    /// Functions of the made-up world each check used.
+    used: BTreeMap<String, BTreeSet<&'static str>>,
 }
 
 impl Run {
@@ -616,12 +680,8 @@ fn run_in(fault: Fault, mapped: bool, world: bool, options: Options) -> Run {
         cosave: Arc::new(Mutex::new(fablex_sdk::CoSaveStore::new())),
         config_override_dir: None,
     });
-    let functions = Arc::new(FaultyFunctions {
-        fault,
-        mapped,
-        hooks: Mutex::default(),
-        installed: Mutex::default(),
-    });
+    let functions = Arc::new(FaultyFunctions::new(fault, mapped));
+    let world_before = functions.world.describe();
     host.set_addressing(Some(Arc::clone(&functions) as Arc<dyn Addressing>));
     host.load_resolved_mods(&test_mods(), None);
     let inbox = Arc::new(Mutex::new(Vec::new()));
@@ -644,11 +704,15 @@ fn run_in(fault: Fault, mapped: bool, world: bool, options: Options) -> Run {
     let before = game.gameplay.values();
     let mut runner = BenchRunner::new(catalogue(), options, facts);
     let mut player = Player::default();
-    for frame in 1..20_000 {
+    let mut used: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
+    for frame in 1..60_000 {
         game.gameplay.next_frame();
+        functions.world.next_frame();
         player.act(frame, &game.gameplay, &host);
         host.run_frame(1.0 / 60.0);
         for answer in std::mem::take(&mut *inbox.lock().unwrap()) {
+            let ids = functions.world.take_used();
+            used.entry(answer.id.clone()).or_default().extend(ids);
             runner.on_answer(&answer, frame);
         }
         let request = runner.step(
@@ -676,13 +740,15 @@ fn run_in(fault: Fault, mapped: bool, world: bool, options: Options) -> Run {
         }
         if runner.is_done() {
             assert!(
-                fault == Fault::UnhookIgnored || functions.hooks.lock().unwrap().is_empty(),
+                fault == Fault::UnhookIgnored || !functions.has_hooks(),
                 "a hook was left installed with {fault:?}"
             );
             return Run {
                 runner,
                 before,
                 after: game.gameplay.values(),
+                world: [world_before, functions.world.describe()],
+                used,
             };
         }
     }
@@ -699,11 +765,16 @@ fn throwaway() -> Options {
 #[test]
 fn healthy_game_passes_and_is_left_as_it_was() {
     let run = run(Fault::None, true, throwaway());
+    let mut failed = Vec::new();
     for check in catalogue().checks.iter().filter(|c| c.automatic) {
         let (outcome, detail) = run.runner.result(&check.id).unwrap();
-        assert_eq!(outcome, Outcome::Pass, "{}: {detail}", check.id);
+        if outcome != Outcome::Pass {
+            failed.push(format!("{}: {outcome:?}, {detail}", check.id));
+        }
     }
+    assert!(failed.is_empty(), "{failed:#?}");
     assert_eq!(run.before, run.after);
+    assert_eq!(run.world[0], run.world[1]);
 }
 
 #[test]
@@ -714,18 +785,22 @@ fn every_check_fails_on_the_broken_games_it_lists() {
             wanted.entry(fault).or_default().push(check.id.clone());
         }
     }
+    let mut missed = Vec::new();
     for (name, checks) in wanted {
-        let run = run(Fault::named(&name), true, throwaway());
+        let options = Options {
+            only: checks.clone(),
+            ..throwaway()
+        };
+        let run = run(Fault::named(&name), true, options);
         for id in checks {
             let (outcome, detail) = run.runner.result(&id).unwrap();
-            assert_eq!(outcome, Outcome::Fail, "{id} missed '{name}': {detail}");
             // A script error would fail it whatever the fault, and so prove nothing.
-            assert!(
-                !detail.starts_with("error:"),
-                "{id} with '{name}': {detail}"
-            );
+            if outcome != Outcome::Fail || detail.starts_with("error:") {
+                missed.push(format!("{id} with '{name}': {outcome:?}, {detail}"));
+            }
         }
     }
+    assert!(missed.is_empty(), "{missed:#?}");
 }
 
 #[test]
@@ -787,6 +862,7 @@ fn checks_that_change_the_save_need_a_throwaway_save() {
         assert_eq!(run.outcomes()[&check.id], Outcome::Skip, "{}", check.id);
     }
     assert_eq!(run.before, run.after);
+    assert_eq!(run.world[0], run.world[1]);
 }
 
 #[test]
@@ -805,6 +881,8 @@ fn every_check_belongs_to_a_test_mod_and_every_mod_to_a_check() {
         assert!(mods.iter().any(|m| m.mod_id == **helper), "no {helper}");
     }
     let helper = fs::read_to_string(bench_dir().join("bench_vitals/scripts/bench.lua")).unwrap();
+    let world_helper =
+        fs::read_to_string(bench_dir().join("bench_strength/scripts/world.lua")).unwrap();
     // The orchestrator fills `bench_files`; the runtime checks it.
     let judges = mods
         .iter()
@@ -822,5 +900,48 @@ fn every_check_belongs_to_a_test_mod_and_every_mod_to_a_check() {
             "{}: scripts/bench.lua differs from the other copies",
             m.mod_id
         );
+        let copy = m.mod_dir.as_ref().unwrap().join("scripts/world.lua");
+        if copy.is_file() {
+            assert_eq!(
+                fs::read_to_string(copy).unwrap(),
+                world_helper,
+                "{}: scripts/world.lua differs from the other copies",
+                m.mod_id
+            );
+        }
     }
+}
+
+/// `needs_ids` is the list of functions to look for in a new game, so it must be complete
+/// and name nothing that is not needed.
+#[test]
+fn checks_list_exactly_the_world_functions_they_use() {
+    let run = run(Fault::None, true, throwaway());
+    let list = catalogue();
+    let mut wrong = BTreeMap::new();
+    for check in list.checks.iter().filter(|c| c.automatic) {
+        let used = run.used.get(&check.id).cloned().unwrap_or_default();
+        let listed: BTreeSet<&str> = check
+            .needs_ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| id.starts_with("bench."))
+            .collect();
+        if used != listed {
+            wrong.insert(&check.id, used);
+        }
+    }
+    let used = serde_json::to_string(&wrong).unwrap();
+    assert!(wrong.is_empty(), "these checks use other functions: {used}");
+}
+
+#[test]
+fn every_broken_world_is_caught_by_a_check() {
+    let caught: BTreeSet<String> = catalogue()
+        .checks
+        .into_iter()
+        .flat_map(|c| c.caught_by)
+        .collect();
+    let missed: Vec<_> = broken::names().filter(|n| !caught.contains(*n)).collect();
+    assert!(missed.is_empty(), "no check names {missed:?}");
 }

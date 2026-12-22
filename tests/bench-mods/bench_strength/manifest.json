@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_strength",
+  "name": "FableExt Bench: strength",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: hits, parries, finishers and god mode. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": [
+    "bench.combat.alive",
+    "bench.combat.attack",
+    "bench.combat.charged_attack",
+    "bench.combat.defend",
+    "bench.combat.finisher",
+    "bench.combat.health",
+    "bench.combat.on_damage",
+    "bench.combat.on_death",
+    "bench.combat.set_god_mode",
+    "bench.combat.spawn",
+    "bench.save.load",
+    "bench.save.save"
+  ],
+  "tiers": {
+    "scripts": [
+      "scripts/bench.lua",
+      "scripts/world.lua",
+      "scripts/main.lua"
+    ]
+  }
+}

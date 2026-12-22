@@ -14,11 +14,12 @@
 //! `0` means nobody or nothing, and an action returns `0` when the world refuses it. Nothing
 //! is random, so the same calls always give the same world.
 
+pub mod broken;
 mod combat;
 mod hero;
 mod town;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -78,6 +79,10 @@ pub struct World {
     /// Hooks by function index, outermost first.
     hooks: Mutex<BTreeMap<usize, Vec<Hook>>>,
     installed: AtomicU64,
+    /// Name of the [`broken`] version this is.
+    broken: Option<&'static str>,
+    /// Functions a mod called or hooked.
+    used: Mutex<BTreeSet<&'static str>>,
 }
 
 const CORE: &[Function] = &[
@@ -119,6 +124,7 @@ fn functions() -> impl Iterator<Item = &'static Function> {
 }
 
 /// The IDs of all functions of the world.
+#[allow(dead_code)] // each test program uses its own part of the world
 pub fn ids() -> Vec<&'static str> {
     functions().map(|f| f.id).collect()
 }
@@ -149,7 +155,35 @@ impl World {
             generation: AtomicI64::new(1),
             hooks: Mutex::default(),
             installed: AtomicU64::new(0),
+            broken: None,
+            used: Mutex::default(),
         }
+    }
+
+    /// The [`broken`] version of this name.
+    pub fn broken(name: &'static str) -> Self {
+        assert!(
+            broken::names().any(|n| n == name),
+            "no broken world '{name}'"
+        );
+        Self {
+            broken: Some(name),
+            ..Self::new()
+        }
+    }
+
+    /// Everything a save would hold, to compare.
+    pub fn describe(&self) -> String {
+        format!("{:?}", self.state())
+    }
+
+    /// Takes the IDs mods have called or hooked since the last call.
+    pub fn take_used(&self) -> BTreeSet<&'static str> {
+        std::mem::take(&mut self.used.lock().unwrap())
+    }
+
+    pub fn has_hooks(&self) -> bool {
+        self.hooks.lock().unwrap().values().any(|h| !h.is_empty())
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -160,13 +194,27 @@ impl World {
     pub fn call(&self, id: &str, args: &[i64]) -> i64 {
         let (index, function) = find(id).unwrap_or_else(|| panic!("no function '{id}'"));
         assert_eq!(args.len(), function.args, "'{id}' got the wrong arguments");
-        let args: Vec<HookArgValue> = args.iter().map(|n| HookArgValue::Int(*n)).collect();
-        whole(self.run(index, function, &args))
+        self.run(index, function, args)
     }
 
-    fn run(&self, index: usize, function: &Function, args: &[HookArgValue]) -> HookArgValue {
+    fn run(&self, index: usize, function: &'static Function, args: &[i64]) -> i64 {
+        match self.broken.and_then(|name| broken::find(name, function.id)) {
+            Some(instead) => {
+                let normal = broken::Normal {
+                    world: self,
+                    index,
+                    function,
+                    args,
+                };
+                instead(self, args, &normal)
+            }
+            None => self.run_unbroken(index, function, args),
+        }
+    }
+
+    fn run_unbroken(&self, index: usize, function: &Function, args: &[i64]) -> i64 {
         // Copied, because a hook may add or remove hooks.
-        let hooks: Vec<ScriptedHookFn> = self
+        let mut hooks: Vec<ScriptedHookFn> = self
             .hooks
             .lock()
             .unwrap()
@@ -175,7 +223,13 @@ impl World {
             .flatten()
             .map(|h| Arc::clone(&h.run))
             .collect();
-        self.chain(&hooks, function, args)
+        match self.broken {
+            Some(broken::HOOKS_REVERSED) => hooks.reverse(),
+            Some(broken::ONE_HOOK_ONLY) => hooks.truncate(1),
+            _ => {}
+        }
+        let args: Vec<HookArgValue> = args.iter().map(|n| HookArgValue::Int(*n)).collect();
+        whole(self.chain(&hooks, function, &args))
     }
 
     fn chain(
@@ -284,7 +338,9 @@ impl Addressing for World {
         let (index, function) = find(id).ok_or_else(|| format!("'{id}' is not in the table"))?;
         check_call_args(id, &self.prototype(id).unwrap(), args)?;
         let _nested = NestedCall::enter(id)?;
-        Ok(self.run(index, function, args))
+        self.used.lock().unwrap().insert(function.id);
+        let args: Vec<i64> = args.iter().map(|a| whole(*a)).collect();
+        Ok(HookArgValue::Int(self.run(index, function, &args)))
     }
     fn hook_native(&self, _: &str, _: u64, _: usize) -> Result<(u64, usize), HookError> {
         unreachable!("test mods are Lua")
@@ -299,6 +355,10 @@ impl Addressing for World {
     ) -> Result<ScriptHookInstall, HookError> {
         let handle = self.installed.fetch_add(1, Ordering::Relaxed) + 1;
         let index = usize::try_from((target - BASE) / 16).unwrap();
+        self.used
+            .lock()
+            .unwrap()
+            .extend(functions().nth(index).map(|f| f.id));
         let mut hooks = self.hooks.lock().unwrap();
         let list = hooks.entry(index).or_default();
         let mut existing_owners: Vec<String> = list.iter().map(|h| h.mod_id.clone()).collect();
@@ -317,6 +377,10 @@ impl Addressing for World {
         })
     }
     fn unhook(&self, mod_id: &str, handle: u64) -> Result<(), HookError> {
+        if self.broken == Some(broken::UNHOOK_REMOVES_ALL) {
+            self.hooks.lock().unwrap().clear();
+            return Ok(());
+        }
         for list in self.hooks.lock().unwrap().values_mut() {
             let before = list.len();
             list.retain(|h| h.handle != handle || h.mod_id != mod_id);

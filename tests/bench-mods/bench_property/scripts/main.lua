@@ -1,0 +1,51 @@
+local HERO, call, must = world.HERO, world.call, world.must
+-- Homes with a tenant.
+local HOME, SECOND_HOME = 12, 13
+
+world.check("property.gold_for_a_home", function()
+  local gold = call("hero.gold")
+  local owners = world.watch("property.on_owner")
+  must("property.buy", HOME)
+  local left = call("hero.gold")
+  bench.expect(call("property.owner", HOME) == HERO, "the hero does not own the bought home")
+  bench.expect(left < gold, "the home was free")
+  bench.expect(#owners == 1 and owners[1][3] == HERO, "a purchase did not give exactly one event")
+  bench.expect(call("property.buy", HOME) == 0, "a home can be bought twice")
+  bench.expect(call("hero.gold") == left, "the refused purchase still cost gold")
+end)
+
+world.check("property.rent_once_a_day", function()
+  must("property.buy", HOME)
+  must("property.set_rent", HOME, 15)
+  local gold = call("hero.gold")
+  local rents = world.watch("property.on_rent")
+  must("clock.advance", 3 * 24)
+  bench.expect(#rents == 3, "three days did not bring rent three times")
+  bench.expect(call("hero.gold") == gold + 3 * 15, "the gold does not match three days of rent")
+end)
+
+world.check("property.tenancy_ends", function()
+  must("property.buy", HOME)
+  must("property.buy", SECOND_HOME)
+  must("property.evict", HOME)
+  local gold = call("hero.gold")
+  must("property.pay_to_leave", SECOND_HOME, 30)
+  bench.expect(call("hero.gold") == gold - 30, "paying a tenant to leave cost another amount")
+  local rents = world.watch("property.on_rent")
+  for _, home in ipairs({ HOME, SECOND_HOME }) do
+    bench.expect(call("property.tenant", home) == 0, "the tenant is still there")
+  end
+  must("clock.advance", 24)
+  bench.expect(#rents == 0, "an empty home paid rent")
+end)
+
+world.check("property.own_home_pays_no_rent", function()
+  must("property.buy", HOME)
+  bench.expect(call("property.live_in", HOME) == 0, "the hero moved in with a tenant")
+  must("property.evict", HOME)
+  must("property.live_in", HOME)
+  bench.expect(call("property.hero_home") == HOME, "the hero did not move in")
+  local rents = world.watch("property.on_rent")
+  must("clock.advance", 24)
+  bench.expect(#rents == 0, "the hero's own home paid rent")
+end)

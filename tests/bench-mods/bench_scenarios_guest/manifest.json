@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_scenarios_guest",
+  "name": "FableExt Bench: scenarios guest",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: the second mod in some scenarios. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": [
+    "bench.combat.on_damage",
+    "bench.shops.price"
+  ],
+  "load_after": [
+    "bench_scenarios"
+  ],
+  "tiers": {
+    "scripts": [
+      "scripts/main.lua"
+    ]
+  }
+}

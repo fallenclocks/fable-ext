@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_looks",
+  "name": "FableExt Bench: looks",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: body, hair, tattoos and clothes. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": [
+    "bench.area.town",
+    "bench.area.travel",
+    "bench.looks.get",
+    "bench.looks.set",
+    "bench.looks.visible_body",
+    "bench.save.load",
+    "bench.save.save",
+    "bench.story.grow_up"
+  ],
+  "tiers": {
+    "scripts": [
+      "scripts/bench.lua",
+      "scripts/world.lua",
+      "scripts/main.lua"
+    ]
+  }
+}

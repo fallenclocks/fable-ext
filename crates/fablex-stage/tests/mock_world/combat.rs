@@ -36,7 +36,7 @@ impl Kind {
             _ => None,
         }
     }
-    const fn is_enemy(self) -> bool {
+    pub const fn is_enemy(self) -> bool {
         matches!(
             self,
             Self::Skeleton | Self::Armoured | Self::Wraith | Self::MiniBoss
@@ -61,9 +61,9 @@ pub(super) struct Actor {
     pub max_health: i64,
     limbs: i64,
     /// The Wraith in this body.
-    possessed_by: i64,
-    lifted_for: i64,
-    chicken_for: i64,
+    pub possessed_by: i64,
+    pub lifted_for: i64,
+    pub chicken_for: i64,
     /// Body, morph, hair, tattoo, clothing and full-body outfit.
     pub looks: [i64; 6],
     pub person: Option<town::Person>,
@@ -130,7 +130,7 @@ impl Spell {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Slot {
     spell: Spell,
-    cooldown: i64,
+    pub cooldown: i64,
 }
 
 pub(super) const FIRST_SLOTS: [Slot; 4] = [
@@ -405,7 +405,7 @@ fn slot(state: &State, number: i64) -> Option<&Slot> {
     state.hero.slots.get(usize::try_from(number - 1).ok()?)
 }
 
-fn slot_mut(state: &mut State, number: i64) -> Option<&mut Slot> {
+pub(super) fn slot_mut(state: &mut State, number: i64) -> Option<&mut Slot> {
     state.hero.slots.get_mut(usize::try_from(number - 1).ok()?)
 }
 

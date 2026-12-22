@@ -292,3 +292,1447 @@ title = "FableExt with all test mods loaded fits in its frame budget"
 level = "read"
 mod = "runtime"
 caught_by = ["tick_too_slow"]
+
+# Systems FableExt has no function for yet. Their IDs start with "bench." and exist only in the
+# made-up world in crates/fablex-stage/tests/mock_world/, so in a real game these checks are
+# NOT_MAPPED. `needs_ids` is the list of functions to look for in the game, under any name.
+
+[[check]]
+id = "strength.one_event_per_hit"
+system = "strength"
+title = "One hit gives one damage event"
+level = "effect"
+mod = "bench_strength"
+needs_ids = [
+  "bench.combat.attack",
+  "bench.combat.health",
+  "bench.combat.on_damage",
+  "bench.combat.spawn",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["damage_event_twice"]
+
+[[check]]
+id = "strength.charged_hits_each_once"
+system = "strength"
+title = "A charged attack on three enemies gives one damage event each"
+level = "effect"
+mod = "bench_strength"
+needs_ids = [
+  "bench.combat.charged_attack",
+  "bench.combat.on_damage",
+  "bench.combat.spawn",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["damage_event_twice", "charged_hits_one"]
+
+[[check]]
+id = "strength.parry_and_dodge"
+system = "strength"
+title = "A parried or dodged hit gives no damage and no event"
+level = "effect"
+mod = "bench_strength"
+needs_ids = [
+  "bench.combat.attack",
+  "bench.combat.defend",
+  "bench.combat.health",
+  "bench.combat.on_damage",
+  "bench.combat.spawn",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["defend_ignored"]
+
+[[check]]
+id = "strength.finisher_is_one_death"
+system = "strength"
+title = "A finisher gives one death, not two"
+level = "effect"
+mod = "bench_strength"
+needs_ids = [
+  "bench.combat.alive",
+  "bench.combat.finisher",
+  "bench.combat.on_death",
+  "bench.combat.spawn",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["death_reported_twice"]
+
+[[check]]
+id = "strength.god_mode_stops_hits"
+system = "strength"
+title = "A hit takes no health in god mode, and does again after it"
+level = "effect"
+mod = "bench_strength"
+needs_ids = [
+  "bench.combat.attack",
+  "bench.combat.health",
+  "bench.combat.set_god_mode",
+  "bench.combat.spawn",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["god_mode_ignored"]
+
+[[check]]
+id = "skill.arrow_names_the_part"
+system = "skill"
+title = "An arrow hit names the body part it hit"
+level = "effect"
+mod = "bench_skill"
+needs_ids = [
+  "bench.combat.on_damage",
+  "bench.combat.shoot",
+  "bench.combat.spawn",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["arrow_part_lost", "damage_event_twice"]
+
+[[check]]
+id = "skill.armour_stops_arrows"
+system = "skill"
+title = "Armour that stops arrows still does with more damage"
+level = "effect"
+mod = "bench_skill"
+needs_ids = [
+  "bench.combat.attack",
+  "bench.combat.health",
+  "bench.combat.set_damage_percent",
+  "bench.combat.shoot",
+  "bench.combat.spawn",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["armour_pierced"]
+
+[[check]]
+id = "skill.weak_spot_counts_once"
+system = "skill"
+title = "The weak-spot bonus counts once at any damage setting"
+level = "effect"
+mod = "bench_skill"
+needs_ids = [
+  "bench.combat.set_damage_percent",
+  "bench.combat.shoot",
+  "bench.combat.spawn",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["weak_spot_grows"]
+
+[[check]]
+id = "will.slots_report"
+system = "will"
+title = "Each spell slot reports its cast, cooldown start and cooldown end once"
+level = "effect"
+mod = "bench_will"
+needs_ids = [
+  "bench.combat.spawn",
+  "bench.magic.cast",
+  "bench.magic.cooldown",
+  "bench.magic.on_cast",
+  "bench.magic.on_cooldown",
+  "bench.magic.spell",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["cast_event_twice", "cooldown_event_twice", "cooldown_end_silent"]
+
+[[check]]
+id = "will.charged_differs"
+system = "will"
+title = "A charged cast does more damage and cools down longer"
+level = "effect"
+mod = "bench_will"
+needs_ids = [
+  "bench.combat.health",
+  "bench.combat.spawn",
+  "bench.magic.cast",
+  "bench.magic.cooldown",
+  "bench.magic.equip",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["charged_same_as_quick"]
+
+[[check]]
+id = "will.second_lift_lets_go"
+system = "will"
+title = "A second press of Lift lets go and is not a new cast"
+level = "effect"
+mod = "bench_will"
+needs_ids = [
+  "bench.combat.spawn",
+  "bench.magic.cast",
+  "bench.magic.equip",
+  "bench.magic.lifted",
+  "bench.magic.on_cast",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["second_lift_ignored", "second_lift_is_a_cast"]
+
+[[check]]
+id = "will.swap_keeps_cooldown"
+system = "will"
+title = "Swapping a spell does not end the cooldown"
+level = "effect"
+mod = "bench_will"
+needs_ids = [
+  "bench.combat.spawn",
+  "bench.magic.cast",
+  "bench.magic.cooldown",
+  "bench.magic.equip",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["swap_clears_cooldown"]
+
+[[check]]
+id = "will.heal_stops_at_max"
+system = "will"
+title = "The healing spell never passes max health"
+level = "effect"
+mod = "bench_will"
+needs_ids = [
+  "bench.combat.health",
+  "bench.combat.max_health",
+  "bench.combat.set_health",
+  "bench.magic.cast",
+  "bench.magic.equip",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["heal_passes_max"]
+
+[[check]]
+id = "enemies.same_without_limbs"
+system = "enemies"
+title = "An enemy that loses limbs keeps its ID"
+level = "effect"
+mod = "bench_enemies"
+needs_ids = [
+  "bench.combat.alive",
+  "bench.combat.attack",
+  "bench.combat.limbs",
+  "bench.combat.on_damage",
+  "bench.combat.sever_limb",
+  "bench.combat.spawn",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["limb_loss_replaces_enemy"]
+
+[[check]]
+id = "enemies.one_owner_per_body"
+system = "enemies"
+title = "A possessed body has one owner, and none once the Wraith is dead"
+level = "effect"
+mod = "bench_enemies"
+needs_ids = [
+  "bench.combat.finisher",
+  "bench.combat.possess",
+  "bench.combat.possessed_by",
+  "bench.combat.spawn",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["possession_shared", "dead_wraith_keeps_body"]
+
+[[check]]
+id = "enemies.boss_phases"
+system = "enemies"
+title = "The mini-boss goes through its phases once each, in order"
+level = "effect"
+mod = "bench_enemies"
+needs_ids = [
+  "bench.combat.alive",
+  "bench.combat.attack",
+  "bench.combat.phase",
+  "bench.combat.spawn",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["boss_skips_a_phase"]
+
+[[check]]
+id = "enemies.chicken_and_back"
+system = "enemies"
+title = "An enemy turned into a chicken comes back unharmed"
+level = "effect"
+mod = "bench_enemies"
+needs_ids = [
+  "bench.combat.alive",
+  "bench.combat.health",
+  "bench.combat.spawn",
+  "bench.magic.cast",
+  "bench.magic.chicken",
+  "bench.magic.equip",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["chicken_forever"]
+
+[[check]]
+id = "enemies.chicken_that_dies"
+system = "enemies"
+title = "A chicken that dies stays dead when the spell wears off"
+level = "effect"
+mod = "bench_enemies"
+needs_ids = [
+  "bench.combat.alive",
+  "bench.combat.finisher",
+  "bench.combat.on_death",
+  "bench.combat.spawn",
+  "bench.magic.cast",
+  "bench.magic.chicken",
+  "bench.magic.equip",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["dead_enemy_stays_chicken", "death_reported_twice"]
+
+[[check]]
+id = "progress.experience_once"
+system = "progress"
+title = "A kill gives experience once, on the easiest and hardest difficulty"
+level = "effect"
+mod = "bench_progress"
+needs_ids = [
+  "bench.combat.finisher",
+  "bench.combat.spawn",
+  "bench.progress.experience",
+  "bench.progress.on_experience",
+  "bench.progress.set_difficulty",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["experience_twice"]
+
+[[check]]
+id = "progress.skill_costs_a_point"
+system = "progress"
+title = "A learned skill is active and costs one point"
+level = "round_trip"
+mod = "bench_progress"
+needs_ids = [
+  "bench.combat.finisher",
+  "bench.combat.spawn",
+  "bench.progress.has_skill",
+  "bench.progress.learn",
+  "bench.progress.points",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["skill_is_free"]
+
+[[check]]
+id = "progress.weapon_survives_reload"
+system = "progress"
+title = "A weapon upgrade survives a reload"
+level = "lasting"
+mod = "bench_progress"
+needs_ids = [
+  "bench.hero.gold",
+  "bench.progress.upgrade_weapon",
+  "bench.progress.weapon_level",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["weapon_upgrade_lost_on_load"]
+
+[[check]]
+id = "people.same_ids"
+system = "people"
+title = "People keep their ID after a journey, a reload and a day"
+level = "lasting"
+mod = "bench_people"
+needs_ids = [
+  "bench.area.town",
+  "bench.area.travel",
+  "bench.clock.advance",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["person_ids_change"]
+
+[[check]]
+id = "people.old_handles_stop_working"
+system = "people"
+title = "A handle from before a journey is refused"
+level = "lasting"
+mod = "bench_people"
+needs_ids = [
+  "bench.area.town",
+  "bench.area.travel",
+  "bench.people.at",
+  "bench.people.find",
+  "bench.people.id",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["old_handles_still_work"]
+
+[[check]]
+id = "people.home_and_work_stay"
+system = "people"
+title = "People keep their home and job, and the workplace knows them"
+level = "lasting"
+mod = "bench_people"
+needs_ids = [
+  "bench.business.wage",
+  "bench.clock.advance",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.home",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.people.work",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["home_changes_overnight"]
+
+[[check]]
+id = "people.dead_stay_dead"
+system = "people"
+title = "A dead person never comes back, and the next resident is someone new"
+level = "lasting"
+mod = "bench_people"
+needs_ids = [
+  "bench.clock.advance",
+  "bench.combat.alive",
+  "bench.combat.finisher",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.home",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["dead_people_return"]
+
+[[check]]
+id = "people.routine_pauses"
+system = "people"
+title = "A paused person stays where a mod put them until the routine goes on"
+level = "effect"
+mod = "bench_people"
+needs_ids = [
+  "bench.clock.advance",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.people.move",
+  "bench.people.pause",
+  "bench.people.place",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["pause_ignored"]
+
+[[check]]
+id = "reputation.deed_stays_in_town"
+system = "reputation"
+title = "A deed changes the opinion of one town, with one event"
+level = "effect"
+mod = "bench_reputation"
+needs_ids = [
+  "bench.area.town",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.reputation.deed",
+  "bench.reputation.on_deed",
+  "bench.reputation.score",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["deed_event_twice", "deed_spreads"]
+
+[[check]]
+id = "reputation.person_is_not_the_town"
+system = "reputation"
+title = "One person's opinion is separate from others and from the labels"
+level = "effect"
+mod = "bench_reputation"
+needs_ids = [
+  "bench.area.town",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.people.opinion",
+  "bench.reputation.deed",
+  "bench.reputation.label_count",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["opinion_shared"]
+
+[[check]]
+id = "reputation.six_labels"
+system = "reputation"
+title = "A seventh label replaces the oldest"
+level = "effect"
+mod = "bench_reputation"
+needs_ids = [
+  "bench.area.town",
+  "bench.reputation.add_label",
+  "bench.reputation.label",
+  "bench.reputation.label_count",
+  "bench.reputation.on_label",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["seventh_label_kept", "label_event_names_no_old_label"]
+
+[[check]]
+id = "reputation.crier_replaces_one"
+system = "reputation"
+title = "The Town Crier replaces a label and does not add one"
+level = "effect"
+mod = "bench_reputation"
+needs_ids = [
+  "bench.area.town",
+  "bench.hero.gold",
+  "bench.reputation.add_label",
+  "bench.reputation.label",
+  "bench.reputation.label_count",
+  "bench.reputation.town_crier",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["seventh_label_kept"]
+
+[[check]]
+id = "crime.guards_come_once"
+system = "crime"
+title = "A crime calls the guards once and adds a bounty and a label"
+level = "effect"
+mod = "bench_crime"
+needs_ids = [
+  "bench.area.town",
+  "bench.crime.bounty",
+  "bench.crime.commit",
+  "bench.crime.on_guards",
+  "bench.reputation.label",
+  "bench.reputation.label_count",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["guards_called_twice", "no_criminal_label"]
+
+[[check]]
+id = "crime.fine_is_paid_once"
+system = "crime"
+title = "Paying clears the bounty, costs it once and changes no opinion"
+level = "effect"
+mod = "bench_crime"
+needs_ids = [
+  "bench.area.town",
+  "bench.crime.bounty",
+  "bench.crime.commit",
+  "bench.crime.pay",
+  "bench.hero.gold",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.people.opinion",
+  "bench.reputation.label_count",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["fine_taken_twice", "bounty_not_cleared", "opinions_forgiven"]
+
+[[check]]
+id = "crime.reload_undoes_it"
+system = "crime"
+title = "A reload from before a crime undoes all of it"
+level = "lasting"
+mod = "bench_crime"
+needs_ids = [
+  "bench.area.town",
+  "bench.crime.bounty",
+  "bench.crime.commit",
+  "bench.hero.gold",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.people.opinion",
+  "bench.reputation.label_count",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["towns_survive_load"]
+
+[[check]]
+id = "family.states_are_separate"
+system = "family"
+title = "Dating, engaged, married, divorced and widowed come one at a time"
+level = "effect"
+mod = "bench_family"
+needs_ids = [
+  "bench.combat.finisher",
+  "bench.family.divorce",
+  "bench.family.next_step",
+  "bench.family.on_relation",
+  "bench.family.relation",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["relation_event_twice", "widowed_not_reported"]
+
+[[check]]
+id = "family.child_survives_reload"
+system = "family"
+title = "A child's record survives a reload"
+level = "lasting"
+mod = "bench_family"
+needs_ids = [
+  "bench.family.add_child",
+  "bench.family.next_step",
+  "bench.family.parent",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["child_record_lost_on_load"]
+
+[[check]]
+id = "family.two_marriages"
+system = "family"
+title = "Two marriages in one town both count"
+level = "effect"
+mod = "bench_family"
+needs_ids = [
+  "bench.area.town",
+  "bench.family.next_step",
+  "bench.family.relation",
+  "bench.family.spouses",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["one_marriage_only"]
+
+[[check]]
+id = "family.spouse_moves_in"
+system = "family"
+title = "A spouse moves in, and out after a divorce"
+level = "effect"
+mod = "bench_family"
+needs_ids = [
+  "bench.family.divorce",
+  "bench.family.next_step",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.home",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.property.buy",
+  "bench.property.live_in",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["divorced_spouse_stays"]
+
+[[check]]
+id = "property.gold_for_a_home"
+system = "property"
+title = "Buying a home changes owner and gold together, once"
+level = "effect"
+mod = "bench_property"
+needs_ids = [
+  "bench.hero.gold",
+  "bench.property.buy",
+  "bench.property.on_owner",
+  "bench.property.owner",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["home_is_free", "owner_event_twice"]
+
+[[check]]
+id = "property.rent_once_a_day"
+system = "property"
+title = "Rent is paid once a day"
+level = "lasting"
+mod = "bench_property"
+needs_ids = [
+  "bench.clock.advance",
+  "bench.hero.gold",
+  "bench.property.buy",
+  "bench.property.on_rent",
+  "bench.property.set_rent",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["rent_twice", "no_rent"]
+
+[[check]]
+id = "property.tenancy_ends"
+system = "property"
+title = "Eviction and paying a tenant to leave end the tenancy"
+level = "effect"
+mod = "bench_property"
+needs_ids = [
+  "bench.clock.advance",
+  "bench.hero.gold",
+  "bench.property.buy",
+  "bench.property.evict",
+  "bench.property.on_rent",
+  "bench.property.pay_to_leave",
+  "bench.property.tenant",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["eviction_ignored"]
+
+[[check]]
+id = "property.own_home_pays_no_rent"
+system = "property"
+title = "The home the hero lives in pays no rent"
+level = "effect"
+mod = "bench_property"
+needs_ids = [
+  "bench.clock.advance",
+  "bench.property.buy",
+  "bench.property.evict",
+  "bench.property.hero_home",
+  "bench.property.live_in",
+  "bench.property.on_rent",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["own_home_pays_rent"]
+
+[[check]]
+id = "business.hire_and_fire"
+system = "business"
+title = "Hiring, firing, wage and price changes take effect once"
+level = "effect"
+mod = "bench_business"
+needs_ids = [
+  "bench.business.buy",
+  "bench.business.fire",
+  "bench.business.hire",
+  "bench.business.on_staff",
+  "bench.business.price",
+  "bench.business.set_price",
+  "bench.business.set_wage",
+  "bench.business.staff",
+  "bench.business.wage",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.people.work",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["staff_event_twice", "wage_change_ignored", "fired_stay_on_payroll"]
+
+[[check]]
+id = "business.staff_bonus_once"
+system = "business"
+title = "Each worker's bonus counts once"
+level = "effect"
+mod = "bench_business"
+needs_ids = [
+  "bench.business.buy",
+  "bench.business.chest",
+  "bench.business.hire",
+  "bench.clock.advance",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.people.work",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["staff_bonus_piles_up"]
+
+[[check]]
+id = "business.chest_is_income_less_wages"
+system = "business"
+title = "Profit is income less wages, and is paid out once"
+level = "effect"
+mod = "bench_business"
+needs_ids = [
+  "bench.business.buy",
+  "bench.business.chest",
+  "bench.business.empty_chest",
+  "bench.business.set_wage",
+  "bench.business.wage",
+  "bench.clock.advance",
+  "bench.hero.gold",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.people.work",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["wage_change_ignored", "chest_stays_full"]
+
+[[check]]
+id = "shops.own_stock"
+system = "shops"
+title = "Buying in one shop leaves other shops alone"
+level = "effect"
+mod = "bench_shops"
+needs_ids = [
+  "bench.save.load",
+  "bench.save.save",
+  "bench.shops.buy",
+  "bench.shops.stock",
+]
+changes_save = true
+caught_by = ["stock_is_shared"]
+
+[[check]]
+id = "shops.buy_and_sell"
+system = "shops"
+title = "Buying and selling move one item and the shown price"
+level = "round_trip"
+mod = "bench_shops"
+needs_ids = [
+  "bench.hero.gold",
+  "bench.hero.item_count",
+  "bench.save.load",
+  "bench.save.save",
+  "bench.shops.buy",
+  "bench.shops.price",
+  "bench.shops.sell",
+  "bench.shops.stock",
+]
+changes_save = true
+caught_by = ["sold_item_is_kept"]
+
+[[check]]
+id = "shops.markup_and_mod_price_once"
+system = "shops"
+title = "A bad name and a mod each change the price once"
+level = "together"
+mod = "bench_shops"
+needs_ids = [
+  "bench.area.town",
+  "bench.crime.commit",
+  "bench.hero.gold",
+  "bench.save.load",
+  "bench.save.save",
+  "bench.shops.buy",
+  "bench.shops.price",
+]
+changes_save = true
+caught_by = ["markup_paid_twice"]
+
+[[check]]
+id = "shops.last_item"
+system = "shops"
+title = "The last item is sold once"
+level = "effect"
+mod = "bench_shops"
+needs_ids = [
+  "bench.hero.gold",
+  "bench.hero.item_count",
+  "bench.save.load",
+  "bench.save.save",
+  "bench.shops.buy",
+  "bench.shops.stock",
+]
+changes_save = true
+caught_by = ["last_item_sold_twice"]
+
+[[check]]
+id = "jobs.pay_follows_accuracy"
+system = "jobs"
+title = "Pay grows evenly with accuracy and is paid once"
+level = "effect"
+mod = "bench_jobs"
+needs_ids = [
+  "bench.clock.advance",
+  "bench.hero.gold",
+  "bench.jobs.finish",
+  "bench.jobs.start",
+  "bench.jobs.strike",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["accuracy_ignored", "job_paid_twice"]
+
+[[check]]
+id = "jobs.leaving_pays_nothing"
+system = "jobs"
+title = "Leaving a job halfway pays nothing"
+level = "effect"
+mod = "bench_jobs"
+needs_ids = [
+  "bench.hero.gold",
+  "bench.jobs.done_today",
+  "bench.jobs.finish",
+  "bench.jobs.leave",
+  "bench.jobs.start",
+  "bench.jobs.strike",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["leaving_pays"]
+
+[[check]]
+id = "jobs.day_survives_reload"
+system = "jobs"
+title = "A job done today is still done after a reload"
+level = "lasting"
+mod = "bench_jobs"
+needs_ids = [
+  "bench.clock.advance",
+  "bench.hero.gold",
+  "bench.jobs.current",
+  "bench.jobs.done_today",
+  "bench.jobs.finish",
+  "bench.jobs.start",
+  "bench.jobs.strike",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["job_day_lost_on_load"]
+
+[[check]]
+id = "story.stages_in_order"
+system = "story"
+title = "Quest stages come once each, in order"
+level = "effect"
+mod = "bench_story"
+needs_ids = [
+  "bench.save.load",
+  "bench.save.save",
+  "bench.story.advance",
+  "bench.story.on_stage",
+  "bench.story.stage",
+]
+changes_save = true
+caught_by = ["stage_event_twice", "stage_skipped"]
+
+[[check]]
+id = "story.load_replays_nothing"
+system = "story"
+title = "A load does not play old quest stages again"
+level = "lasting"
+mod = "bench_story"
+needs_ids = [
+  "bench.save.load",
+  "bench.save.save",
+  "bench.story.advance",
+  "bench.story.on_stage",
+  "bench.story.stage",
+]
+changes_save = true
+caught_by = ["stages_replayed_on_load"]
+
+[[check]]
+id = "story.choice_is_permanent"
+system = "story"
+title = "A permanent choice stays after a reload"
+level = "lasting"
+mod = "bench_story"
+needs_ids = [
+  "bench.save.load",
+  "bench.save.save",
+  "bench.story.choice",
+  "bench.story.choose",
+  "bench.story.on_choice",
+]
+changes_save = true
+caught_by = ["choice_lost_on_load"]
+
+[[check]]
+id = "story.door_opens_once"
+system = "story"
+title = "A Demon Door opens once and stays open"
+level = "lasting"
+mod = "bench_story"
+needs_ids = [
+  "bench.save.load",
+  "bench.save.save",
+  "bench.story.door_open",
+  "bench.story.open_door",
+]
+changes_save = true
+caught_by = ["door_opens_again"]
+
+[[check]]
+id = "looks.last"
+system = "looks"
+title = "Body, morph, hair, tattoo and clothing survive a reload and a journey"
+level = "lasting"
+mod = "bench_looks"
+needs_ids = [
+  "bench.area.town",
+  "bench.area.travel",
+  "bench.looks.get",
+  "bench.looks.set",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["looks_lost_on_load", "looks_lost_on_journey"]
+
+[[check]]
+id = "looks.hairdresser_changes_hair"
+system = "looks"
+title = "A new haircut changes nothing else"
+level = "effect"
+mod = "bench_looks"
+needs_ids = [
+  "bench.looks.get",
+  "bench.looks.set",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["haircut_removes_tattoo"]
+
+[[check]]
+id = "looks.outfit_gives_the_body_back"
+system = "looks"
+title = "Taking off a full-body outfit gives the body back"
+level = "effect"
+mod = "bench_looks"
+needs_ids = [
+  "bench.looks.get",
+  "bench.looks.set",
+  "bench.looks.visible_body",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["outfit_replaces_body"]
+
+[[check]]
+id = "looks.after_growing_up"
+system = "looks"
+title = "The time jump mixes no looks up, and the adult's can be set"
+level = "lasting"
+mod = "bench_looks"
+needs_ids = [
+  "bench.looks.get",
+  "bench.looks.set",
+  "bench.save.load",
+  "bench.save.save",
+  "bench.story.grow_up",
+]
+changes_save = true
+caught_by = ["growing_up_mixes_looks"]
+
+[[check]]
+id = "companion.joins_and_leaves"
+system = "companion"
+title = "A companion joins and leaves with one event each"
+level = "effect"
+mod = "bench_companion"
+needs_ids = [
+  "bench.companion.current",
+  "bench.companion.join",
+  "bench.companion.leave",
+  "bench.companion.on_change",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["companion_event_twice"]
+
+[[check]]
+id = "companion.control_ends"
+system = "companion"
+title = "A mod's control ends with a cutscene, a reload and a death"
+level = "lasting"
+mod = "bench_companion"
+needs_ids = [
+  "bench.combat.finisher",
+  "bench.companion.current",
+  "bench.companion.join",
+  "bench.companion.lease",
+  "bench.companion.leased",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.save.load",
+  "bench.save.save",
+  "bench.story.cutscene",
+]
+changes_save = true
+caught_by = ["control_survives_cutscene", "control_survives_load", "control_survives_death"]
+
+[[check]]
+id = "scenarios.growing_up"
+system = "scenarios"
+title = "After the time jump nothing points at the old hero"
+level = "lasting"
+mod = "bench_scenarios"
+needs_ids = [
+  "bench.hero.handle",
+  "bench.looks.get",
+  "bench.looks.set",
+  "bench.people.id",
+  "bench.progress.upgrade_weapon",
+  "bench.progress.weapon_level",
+  "bench.save.load",
+  "bench.save.save",
+  "bench.story.grow_up",
+]
+changes_save = true
+caught_by = ["old_handles_still_work"]
+
+[[check]]
+id = "scenarios.chicken_with_a_new_body"
+system = "scenarios"
+title = "A replaced body comes back when the chicken spell wears off"
+level = "together"
+mod = "bench_scenarios"
+needs_ids = [
+  "bench.combat.spawn",
+  "bench.looks.set",
+  "bench.looks.visible_body",
+  "bench.magic.cast",
+  "bench.magic.chicken",
+  "bench.magic.equip",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["chicken_loses_new_body"]
+
+[[check]]
+id = "scenarios.god_mode_and_a_scripted_defeat"
+system = "scenarios"
+title = "A scripted defeat goes through god mode and leaves it on"
+level = "together"
+mod = "bench_scenarios"
+needs_ids = [
+  "bench.combat.god_mode",
+  "bench.combat.health",
+  "bench.combat.set_god_mode",
+  "bench.save.load",
+  "bench.save.save",
+  "bench.story.advance",
+  "bench.story.scripted_defeat",
+]
+changes_save = true
+caught_by = ["defeat_ends_god_mode"]
+
+[[check]]
+id = "scenarios.rent_day_twice"
+system = "scenarios"
+title = "A day played again after a reload pays rent once"
+level = "lasting"
+mod = "bench_scenarios"
+needs_ids = [
+  "bench.clock.advance",
+  "bench.hero.gold",
+  "bench.property.buy",
+  "bench.property.on_rent",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["gold_survives_load", "rent_twice"]
+
+[[check]]
+id = "scenarios.spouse_on_the_payroll"
+system = "scenarios"
+title = "Marrying, hiring, firing and divorcing one person gives four events"
+level = "together"
+mod = "bench_scenarios"
+needs_ids = [
+  "bench.business.buy",
+  "bench.business.fire",
+  "bench.business.hire",
+  "bench.business.on_staff",
+  "bench.business.staff",
+  "bench.business.wage",
+  "bench.family.divorce",
+  "bench.family.next_step",
+  "bench.family.on_relation",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.people.work",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["fired_stay_on_payroll", "staff_event_twice", "relation_event_twice"]
+
+[[check]]
+id = "scenarios.death_of_a_tenant"
+system = "scenarios"
+title = "Home, job and family records close when a tenant dies"
+level = "together"
+mod = "bench_scenarios"
+needs_ids = [
+  "bench.business.buy",
+  "bench.business.wage",
+  "bench.clock.advance",
+  "bench.combat.alive",
+  "bench.combat.finisher",
+  "bench.family.parent",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.home",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.people.work",
+  "bench.property.buy",
+  "bench.property.tenant",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["payroll_keeps_the_dead", "dead_people_return"]
+
+[[check]]
+id = "scenarios.reload_before_the_fine"
+system = "scenarios"
+title = "Gold, bounty, label and opinion go back together"
+level = "lasting"
+mod = "bench_scenarios"
+needs_ids = [
+  "bench.area.town",
+  "bench.crime.bounty",
+  "bench.crime.commit",
+  "bench.crime.pay",
+  "bench.hero.gold",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.people.opinion",
+  "bench.reputation.label",
+  "bench.reputation.label_count",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["gold_survives_load", "towns_survive_load"]
+
+[[check]]
+id = "scenarios.crier_at_the_limit"
+system = "scenarios"
+title = "A mod's data for a label follows the label that was replaced"
+level = "together"
+mod = "bench_scenarios"
+needs_ids = [
+  "bench.area.town",
+  "bench.reputation.add_label",
+  "bench.reputation.label",
+  "bench.reputation.label_count",
+  "bench.reputation.on_label",
+  "bench.reputation.town_crier",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["label_event_names_no_old_label"]
+
+[[check]]
+id = "scenarios.price_pile_up"
+system = "scenarios"
+title = "A markup and two mods' discounts apply in load order"
+level = "together"
+mod = "bench_scenarios"
+needs_ids = [
+  "bench.area.town",
+  "bench.crime.commit",
+  "bench.save.load",
+  "bench.save.save",
+  "bench.shops.price",
+]
+changes_save = true
+with_mods = ["bench_scenarios_guest"]
+caught_by = ["hook_order_reversed", "only_first_hook_called"]
+
+[[check]]
+id = "scenarios.empty_town"
+system = "scenarios"
+title = "New people in an emptied town are not treated as old ones"
+level = "lasting"
+mod = "bench_scenarios"
+needs_ids = [
+  "bench.area.town",
+  "bench.area.travel",
+  "bench.clock.advance",
+  "bench.combat.alive",
+  "bench.combat.finisher",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.people.opinion",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["dead_people_return"]
+
+[[check]]
+id = "scenarios.save_in_the_middle"
+system = "scenarios"
+title = "A save during a spell and a job loads with nothing stuck or doubled"
+level = "lasting"
+mod = "bench_scenarios"
+needs_ids = [
+  "bench.combat.spawn",
+  "bench.hero.gold",
+  "bench.jobs.finish",
+  "bench.jobs.start",
+  "bench.jobs.strike",
+  "bench.magic.cast",
+  "bench.magic.cooldown",
+  "bench.magic.equip",
+  "bench.magic.lifted",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+caught_by = ["lift_stuck_after_load", "gold_survives_load"]
+
+[[check]]
+id = "scenarios.two_cheat_mods"
+system = "scenarios"
+title = "Two cheat mods add up, and one stays when the other stops"
+level = "together"
+mod = "bench_scenarios"
+needs_ids = [
+  "bench.combat.attack",
+  "bench.combat.health",
+  "bench.combat.on_damage",
+  "bench.combat.spawn",
+  "bench.save.load",
+  "bench.save.save",
+]
+changes_save = true
+with_mods = ["bench_scenarios_guest"]
+caught_by = ["unhook_removes_all", "only_first_hook_called"]
+
+[[check]]
+id = "scenarios.new_region"
+system = "scenarios"
+title = "A new region changes no known ID, and unknown items are refused"
+level = "lasting"
+mod = "bench_scenarios"
+needs_ids = [
+  "bench.area.open_region",
+  "bench.area.town",
+  "bench.area.travel",
+  "bench.people.at",
+  "bench.people.count",
+  "bench.people.home",
+  "bench.people.id",
+  "bench.people.is_child",
+  "bench.save.load",
+  "bench.save.save",
+  "bench.shops.buy",
+  "bench.shops.price",
+]
+changes_save = true
+caught_by = ["region_reuses_ids"]
+
+# It takes a restart of the game, so a person has to do it.
+[[check]]
+id = "scenarios.mod_removed"
+system = "scenarios"
+title = "Look: a save with a mod's sword loads without the mod, and the sword comes back with it"
+level = "lasting"
+mod = "bench_scenarios"
+needs_ids = ["bench.save.save", "bench.save.load"]
+automatic = false
+
+# It takes a restart of the game, so a person has to do it.
+[[check]]
+id = "scenarios.patch_in_the_middle"
+system = "scenarios"
+title = "Look: a save from before a game update still has its mod data after it"
+level = "lasting"
+mod = "bench_scenarios"
+needs_ids = ["bench.save.save", "bench.save.load"]
+automatic = false

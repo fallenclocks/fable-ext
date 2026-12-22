@@ -6,9 +6,9 @@ use super::{combat, function, hero, Function, State, World, HERO};
 
 /// Labels a town can have for the hero at once.
 const MAX_LABELS: usize = 6;
-const CRIMINAL: i64 = 99;
+pub(super) const CRIMINAL: i64 = 99;
 const CRIER_PRICE: i64 = 50;
-const HOME_PRICE: i64 = 200;
+pub(super) const HOME_PRICE: i64 = 200;
 const BUSINESS_PRICE: i64 = 300;
 /// Days a home stands empty before someone new moves in.
 const EMPTY_DAYS: i64 = 3;
@@ -25,7 +25,7 @@ const QUIET_PLACE: i64 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i64)]
-enum Relation {
+pub(super) enum Relation {
     Stranger,
     Dating,
     Engaged,
@@ -37,21 +37,21 @@ enum Relation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Person {
     pub town: i64,
-    home: i64,
+    pub home: i64,
     work: i64,
     place: i64,
     paused: bool,
-    opinion: i64,
-    relation: Relation,
-    parent: i64,
+    pub opinion: i64,
+    pub relation: Relation,
+    pub parent: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Town {
-    score: i64,
+    pub score: i64,
     /// Oldest first.
-    labels: Vec<i64>,
-    bounty: i64,
+    pub labels: Vec<i64>,
+    pub bounty: i64,
     guards_called: i64,
 }
 
@@ -67,16 +67,16 @@ pub(super) struct Home {
 pub(super) struct Business {
     owner: i64,
     price: i64,
-    chest: i64,
+    pub chest: i64,
     /// Wage by person.
-    staff: BTreeMap<i64, i64>,
+    pub staff: BTreeMap<i64, i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Shop {
     town: i64,
     /// `(count, base price)` by item.
-    stock: BTreeMap<i64, (i64, i64)>,
+    pub stock: BTreeMap<i64, (i64, i64)>,
 }
 
 /// Town `n` has homes `n1` to `n4`, business `n1` and shop `n1`. Home `n4` is empty.
@@ -170,7 +170,7 @@ fn tenant(state: &State, home: i64) -> i64 {
 }
 
 /// Moves a person and their children.
-fn move_family(state: &mut State, who: i64, home: i64) {
+pub(super) fn move_family(state: &mut State, who: i64, home: i64) {
     let family: Vec<i64> = people(state)
         .filter(|(id, p)| *id == who || p.parent == who)
         .map(|(id, _)| id)

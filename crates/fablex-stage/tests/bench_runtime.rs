@@ -72,7 +72,7 @@ fn run() {
     };
     let report = read(REPORT_FILE);
     let checks = report["checks"].as_array().unwrap();
-    assert_eq!(checks.len(), 28, "{report}");
+    assert_eq!(checks.len(), 104, "{report}");
     for check in checks {
         // FableExt's own cost needs nothing from the game.
         let expected = if check["id"] == "load.frame_cost" {

@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_companion",
+  "name": "FableExt Bench: companion",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: the companion and control over it. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": [
+    "bench.combat.finisher",
+    "bench.companion.current",
+    "bench.companion.join",
+    "bench.companion.lease",
+    "bench.companion.leased",
+    "bench.companion.leave",
+    "bench.companion.on_change",
+    "bench.people.at",
+    "bench.people.count",
+    "bench.people.id",
+    "bench.people.is_child",
+    "bench.save.load",
+    "bench.save.save",
+    "bench.story.cutscene"
+  ],
+  "tiers": {
+    "scripts": [
+      "scripts/bench.lua",
+      "scripts/world.lua",
+      "scripts/main.lua"
+    ]
+  }
+}

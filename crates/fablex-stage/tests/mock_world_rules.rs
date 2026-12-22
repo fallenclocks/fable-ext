@@ -465,3 +465,18 @@ fn a_lua_mod_calls_and_hooks_the_world() {
     assert_eq!(answer["bought"], 1);
     assert_eq!(answer["gold"], 989);
 }
+
+/// A broken world whose function does not exist would break nothing.
+#[test]
+fn a_broken_world_breaks_only_what_it_names() {
+    let mut names: Vec<_> = mock_world::broken::names().collect();
+    for name in &names {
+        let world = World::broken(name);
+        assert!(!world.has_hooks() && world.take_used().is_empty());
+        assert_eq!(world.describe(), World::new().describe(), "{name}");
+    }
+    names.sort_unstable();
+    let count = names.len();
+    names.dedup();
+    assert_eq!(names.len(), count, "two broken worlds share a name");
+}

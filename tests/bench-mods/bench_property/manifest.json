@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_property",
+  "name": "FableExt Bench: property",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: homes, rent and tenants. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": [
+    "bench.clock.advance",
+    "bench.hero.gold",
+    "bench.property.buy",
+    "bench.property.evict",
+    "bench.property.hero_home",
+    "bench.property.live_in",
+    "bench.property.on_owner",
+    "bench.property.on_rent",
+    "bench.property.owner",
+    "bench.property.pay_to_leave",
+    "bench.property.set_rent",
+    "bench.property.tenant",
+    "bench.save.load",
+    "bench.save.save"
+  ],
+  "tiers": {
+    "scripts": [
+      "scripts/bench.lua",
+      "scripts/world.lua",
+      "scripts/main.lua"
+    ]
+  }
+}

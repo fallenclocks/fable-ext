@@ -1,0 +1,46 @@
+local call, must = world.call, world.must
+local SHOP, OTHER_SHOP = 11, 21
+local COMMON, LAST = 1, 2 -- items; the shop has only one of the second
+local THEFT = 1
+
+world.check("shops.own_stock", function()
+  local here, there = call("shops.stock", SHOP, COMMON), call("shops.stock", OTHER_SHOP, COMMON)
+  must("shops.buy", SHOP, COMMON)
+  bench.expect(call("shops.stock", SHOP, COMMON) == here - 1, "the shop did not sell one")
+  bench.expect(call("shops.stock", OTHER_SHOP, COMMON) == there, "another shop sold one too")
+end)
+
+world.check("shops.buy_and_sell", function()
+  local stock, owned = call("shops.stock", SHOP, COMMON), call("hero.item_count", COMMON)
+  local gold, price = call("hero.gold"), call("shops.price", SHOP, COMMON)
+  must("shops.buy", SHOP, COMMON)
+  bench.expect(call("hero.gold") == gold - price, "the hero paid another price")
+  bench.expect(call("hero.item_count", COMMON) == owned + 1, "the hero did not get one item")
+  must("shops.sell", SHOP, COMMON)
+  local sold = call("hero.gold")
+  bench.expect(sold > gold - price and sold <= gold, "selling pays nothing, or more than it cost")
+  bench.expect(call("hero.item_count", COMMON) == owned, "the hero still has the sold item")
+  bench.expect(call("shops.stock", SHOP, COMMON) == stock, "the shop did not get the item back")
+end)
+
+world.check("shops.markup_and_mod_price_once", function()
+  local liked = call("shops.price", SHOP, COMMON)
+  must("crime.commit", call("area.town"), THEFT)
+  local disliked = call("shops.price", SHOP, COMMON)
+  bench.expect(disliked > liked, "a bad name does not raise the price")
+  world.hook("shops.price", function(_, original) return original() // 2 end)
+  bench.expect(call("shops.price", SHOP, COMMON) == disliked // 2, "the discount is not applied once")
+  local gold = call("hero.gold")
+  must("shops.buy", SHOP, COMMON)
+  bench.expect(call("hero.gold") == gold - disliked // 2, "the hero paid another price than shown")
+end)
+
+world.check("shops.last_item", function()
+  bench.expect(call("shops.stock", SHOP, LAST) == 1, "the shop does not have exactly one")
+  must("shops.buy", SHOP, LAST)
+  local gold = call("hero.gold")
+  bench.expect(call("shops.stock", SHOP, LAST) == 0, "the last item is still for sale")
+  bench.expect(call("shops.buy", SHOP, LAST) == 0, "the last item was sold twice")
+  bench.expect(call("hero.gold") == gold, "the refused purchase still cost gold")
+  bench.expect(call("hero.item_count", LAST) == 1, "the hero does not have exactly one")
+end)

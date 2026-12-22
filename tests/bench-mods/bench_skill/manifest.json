@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_skill",
+  "name": "FableExt Bench: skill",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: arrows, armour and weak spots. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": [
+    "bench.combat.attack",
+    "bench.combat.health",
+    "bench.combat.on_damage",
+    "bench.combat.set_damage_percent",
+    "bench.combat.shoot",
+    "bench.combat.spawn",
+    "bench.save.load",
+    "bench.save.save"
+  ],
+  "tiers": {
+    "scripts": [
+      "scripts/bench.lua",
+      "scripts/world.lua",
+      "scripts/main.lua"
+    ]
+  }
+}

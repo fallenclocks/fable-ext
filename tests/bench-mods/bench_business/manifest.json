@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_business",
+  "name": "FableExt Bench: business",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: staff, wages and profit. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": [
+    "bench.business.buy",
+    "bench.business.chest",
+    "bench.business.empty_chest",
+    "bench.business.fire",
+    "bench.business.hire",
+    "bench.business.on_staff",
+    "bench.business.price",
+    "bench.business.set_price",
+    "bench.business.set_wage",
+    "bench.business.staff",
+    "bench.business.wage",
+    "bench.clock.advance",
+    "bench.hero.gold",
+    "bench.people.at",
+    "bench.people.count",
+    "bench.people.id",
+    "bench.people.is_child",
+    "bench.people.work",
+    "bench.save.load",
+    "bench.save.save"
+  ],
+  "tiers": {
+    "scripts": [
+      "scripts/bench.lua",
+      "scripts/world.lua",
+      "scripts/main.lua"
+    ]
+  }
+}
