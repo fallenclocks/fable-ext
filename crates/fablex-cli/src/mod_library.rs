@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fablex_bxml::check_mods_dir;
+use fablex_scene::solver::mods_to_disable;
 use fablex_scene::{
-    discover_mods_dir_with_options, Diagnostic, ErrorCode, LoadOrderFile, LoadOrderGenerator,
+    discover_mods_dir_with_options, Diagnostic, LoadOrderEntry, LoadOrderFile, LoadOrderGenerator,
     ManifestParseOptions, ModManifest, ModTrustLevel, SceneCheckOptions, Severity,
 };
 use fablex_sdk::validate_mod_id;
@@ -126,7 +127,7 @@ fn is_reserved_entry_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.starts_with('_')
         || lower.starts_with('.')
-        || lower == "licenses"
+        || fablex_scene::solver::is_license_folder(&lower)
         || lower == "fallback-winhttp"
         || lower == "fomod"
         || lower == "version.dll"
@@ -541,8 +542,16 @@ impl InstallPlan {
         } else {
             let file = File::open(source)
                 .map_err(|e| format!("failed opening archive '{}': {e}", source.display()))?;
-            let mut zip = ZipArchive::new(file)
-                .map_err(|e| format!("'{}' is not a valid ZIP archive: {e}", source.display()))?;
+            let mut zip = ZipArchive::new(file).map_err(|e| match other_archive_kind(source) {
+                Some(kind) => format!(
+                    "'{}' is a {kind} archive, and this command only reads ZIP files. Unpack it first, then install the unpacked folder",
+                    source.display()
+                ),
+                None => format!(
+                    "'{}' is not a valid ZIP archive: {e}. Download it again",
+                    source.display()
+                ),
+            })?;
             let entries = collect_archive(&mut zip)?;
             archive = Some(zip);
             entries
@@ -670,6 +679,16 @@ impl InstallPlan {
             mods.sort_by(|a, b| a.manifest.mod_id.cmp(&b.manifest.mod_id));
         }
 
+        for m in &mods {
+            let mod_id = &m.manifest.mod_id;
+            if let Some(folder) = other_folder_of(mods_dir, mod_id) {
+                return Err(format!(
+                    "mod '{mod_id}' is already installed in the folder '{folder}'. Two copies stop each other from loading, so delete '{}' first",
+                    mods_dir.join(&folder).display()
+                ));
+            }
+        }
+
         Ok(Self {
             mods_dir: mods_dir.to_path_buf(),
             source: source.to_path_buf(),
@@ -768,6 +787,17 @@ impl StagedInstall {
     /// problems that involve a new mod.
     #[must_use]
     pub fn preview(&self) -> Vec<Diagnostic> {
+        // A mod the load order does not list is not checked, so check with the order that
+        // `commit` is going to write.
+        let order_dir = load_order_with(&self.mods_dir, &self.mods).and_then(|order| {
+            let dir = unique_temp_dir(&self.mods_dir, &format!("{STAGING_LABEL}order")).ok()?;
+            let _ = save_load_order(&dir.join(LOAD_ORDER_FILE_NAME), &order);
+            Some(dir)
+        });
+        let load_order_path = order_dir
+            .as_ref()
+            .map(|dir| dir.join(LOAD_ORDER_FILE_NAME))
+            .filter(|path| path.is_file());
         let ids: BTreeSet<&str> = self
             .mods
             .iter()
@@ -778,6 +808,7 @@ impl StagedInstall {
         let report = check_mods_dir(
             &self.mods_dir,
             &SceneCheckOptions {
+                load_order_path,
                 excluded_mods: disabled,
                 runtime_manifest_mode: true,
                 preview_mod_dirs: self.staged.clone(),
@@ -785,6 +816,9 @@ impl StagedInstall {
             },
         )
         .report;
+        if let Some(dir) = order_dir {
+            let _ = fs::remove_dir_all(dir);
+        }
         report
             .diagnostics
             .into_iter()
@@ -794,7 +828,8 @@ impl StagedInstall {
     }
 
     /// Renames every staged folder into place. A replaced folder goes to `dispose` once its
-    /// successor is in place; if a rename fails, the old folder is put back.
+    /// successor is in place; if a rename fails, the old folder is put back. When there is a
+    /// load order file, new mods go to its end: the game skips a mod that it does not list.
     pub fn commit(mut self, dispose: DisposeFolder<'_>) -> Result<Vec<PlannedMod>, String> {
         let mods = std::mem::take(&mut self.mods);
         // Entries already renamed no longer exist, so dropping `self` only removes the rest.
@@ -830,7 +865,67 @@ impl StagedInstall {
                 let _ = fs::remove_dir(&parent);
             }
         }
+        if let Some(order) = load_order_with(&self.mods_dir, &mods) {
+            save_load_order(&self.mods_dir.join(LOAD_ORDER_FILE_NAME), &order)?;
+        }
         Ok(mods)
+    }
+}
+
+/// The load order file with `mods` added at the end. `None` when there is no readable file or
+/// it already lists them all.
+fn load_order_with(mods_dir: &Path, mods: &[PlannedMod]) -> Option<LoadOrderFile> {
+    let path = mods_dir.join(LOAD_ORDER_FILE_NAME);
+    let mut order = path
+        .is_file()
+        .then(|| LoadOrderFile::from_file(&path).ok())??;
+    let before = order.mods.len();
+    for m in mods {
+        let mod_id = &m.manifest.mod_id;
+        if order.mods.iter().any(|e| &e.mod_id == mod_id) {
+            continue;
+        }
+        let priority = order.mods.iter().map(|e| e.priority + 1).max().unwrap_or(0);
+        order.mods.push(LoadOrderEntry {
+            mod_id: mod_id.clone(),
+            enabled: true,
+            priority,
+            staging_dir: None,
+            real_path: None,
+            source_mod_name: None,
+        });
+    }
+    if order.mods.len() == before {
+        return None;
+    }
+    order.generated_by = LoadOrderGenerator::Cli;
+    order.generated_at = utc_rfc3339_now();
+    Some(order)
+}
+
+/// Another folder than `<mods_dir>/<mod_id>` that already holds this mod, such as
+/// `swords-1.0` from an archive unpacked by hand. The game loads neither copy of a mod that is
+/// there twice.
+fn other_folder_of(mods_dir: &Path, mod_id: &str) -> Option<String> {
+    fs::read_dir(mods_dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| !is_reserved_entry_name(name) && !name.eq_ignore_ascii_case(mod_id))
+        .find(|name| {
+            ModManifest::from_file(&mods_dir.join(name).join("manifest.json"), Some(name))
+                .is_ok_and(|m| m.mod_id == mod_id)
+        })
+}
+
+/// What an archive is when it is not a ZIP, by its first bytes.
+fn other_archive_kind(source: &Path) -> Option<&'static str> {
+    let mut head = [0u8; 6];
+    File::open(source).ok()?.read_exact(&mut head).ok()?;
+    match &head {
+        b"7z\xBC\xAF\x27\x1C" => Some("7z"),
+        [b'R', b'a', b'r', b'!', ..] => Some("RAR"),
+        _ => None,
     }
 }
 
@@ -1078,27 +1173,15 @@ fn simulate_boot(
     loop {
         let outcome = check_mods_dir(mods_dir, &options);
         let before = options.excluded_mods.len();
-        for d in &outcome.report.diagnostics {
-            // Content record errors drop the record, not the mod.
-            if d.severity != Severity::Error
-                || matches!(
-                    d.code,
-                    ErrorCode::FxE240 | ErrorCode::FxE241 | ErrorCode::FxE242
-                )
-            {
-                continue;
-            }
-            let order = &outcome.report.load_order;
-            // Of two mods claiming the same thing, the later one is left out.
-            let latest = (d.code == ErrorCode::FxE209)
-                .then(|| order.iter().rev().find(|id| d.mods.contains(id)))
-                .flatten();
-            let culprits = latest.map_or(d.mods.as_slice(), std::slice::from_ref);
-            for id in culprits {
-                if options.excluded_mods.insert(id.clone()) {
-                    let reason = format!("{}. {}", d.what.trim_end_matches('.'), d.why);
-                    blocked.insert(id.clone(), (d.code.as_str().to_owned(), reason));
-                }
+        for found in mods_to_disable(
+            &outcome.report.diagnostics,
+            &outcome.report.load_order,
+            &options.excluded_mods.clone(),
+        ) {
+            let d = found.diagnostic;
+            if options.excluded_mods.insert(found.mod_id.clone()) {
+                let reason = format!("{}. {}", d.what.trim_end_matches('.'), d.why);
+                blocked.insert(found.mod_id, (d.code.as_str().to_owned(), reason));
             }
         }
         if options.excluded_mods.len() == before {
@@ -1116,7 +1199,9 @@ fn simulate_boot(
 #[must_use]
 pub fn list_installed(mods_dir: &Path) -> Vec<InstalledMod> {
     let (disabled, _) = load_disabled_mods(mods_dir);
-    let load_order = LoadOrderFile::from_file(&mods_dir.join(LOAD_ORDER_FILE_NAME)).ok();
+    let order_path = mods_dir.join(LOAD_ORDER_FILE_NAME);
+    let load_order = LoadOrderFile::from_file(&order_path).ok();
+    let order_unreadable = load_order.is_none() && order_path.is_file();
     let Ok(discovered) = discover_mods_dir_with_options(mods_dir, &ManifestParseOptions::runtime())
     else {
         return Vec::new();
@@ -1139,6 +1224,10 @@ pub fn list_installed(mods_dir: &Path) -> Vec<InstalledMod> {
             match listed {
                 Some(None) => ModState::NotInLoadOrder,
                 Some(Some(e)) if !e.enabled => ModState::OffInManager,
+                _ if order_unreadable => ModState::Blocked {
+                    code: "FX-E112".to_owned(),
+                    reason: format!("{LOAD_ORDER_FILE_NAME} cannot be read, so no mod loads. Delete it to let FableExt order the mods itself."),
+                },
                 _ => ModState::Blocked {
                     code: "FX-E101".to_owned(),
                     reason: "This mod cannot be loaded.".to_owned(),

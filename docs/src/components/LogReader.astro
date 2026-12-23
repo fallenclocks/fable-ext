@@ -6,7 +6,7 @@ import catalog from '../data/fx-codes.json';
 <div class="log-reader not-content">
   <label class="drop" data-drop>
     <input type="file" accept=".jsonl,.log,.txt,.json,.zip" data-file hidden />
-    <strong>Drop <code>fablex.jsonl</code>, <code>crash_report_*.zip</code>, or <code>fablex_bug_bundle_*.zip</code> here</strong>
+    <strong>Drop <code>fablex.jsonl</code>, <code>crash_report_*.zip</code>, <code>proxy_boot.txt</code> or <code>fablex_bug_bundle_*.zip</code> here</strong>
     <span>or click to pick a file. It stays on your computer.</span>
   </label>
   <details>
@@ -61,6 +61,11 @@ import catalog from '../data/fx-codes.json';
     out.append(el('h3', label));
     if (s.source === 'empty') {
       out.append(el('p', 'No FableExt log lines found in this file. Pick FableExtMods/_runtime/logs/fablex.jsonl, a crash_report_*.zip, or a fablex_bug_bundle_*.zip from fablex doctor --bundle.'));
+      return;
+    }
+
+    if (s.source === 'proxy') {
+      out.append(el('p', s.stage, `verdict ${'proxyOk' in s && s.proxyOk ? 'ok' : 'bad'}`));
       return;
     }
 

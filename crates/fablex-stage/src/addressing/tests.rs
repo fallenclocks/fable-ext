@@ -34,7 +34,8 @@ fn game_update_notice_only_on_unknown_builds() {
     assert!(msg.contains("found 0 of 2"), "{msg}");
     assert!(msg.contains("2 mods that need the rest"), "{msg}");
     assert!(msg.contains(GAME_UPDATES_URL), "{msg}");
-    let msg = game_update_notice(&resolution(false, &[]), None, 0).unwrap();
+    assert_eq!(game_update_notice(&resolution(false, &[]), None, 0), None);
+    let msg = game_update_notice(&resolution(false, &["a"]), None, 0).unwrap();
     assert!(msg.contains("game build 0123456789ab"), "{msg}");
     assert!(msg.contains("No mods had to be switched off"), "{msg}");
 }

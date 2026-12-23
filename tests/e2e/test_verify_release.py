@@ -405,6 +405,13 @@ def test_wrong_tag_and_missing_archive(tmp_path: Path) -> None:
     assert any("not in the folder" in f for f in out)
 
 
+def test_sums_file_that_lists_itself_fails(tmp_path: Path) -> None:
+    rel = make_release(tmp_path / "rel")
+    with (rel / "SHA256SUMS.txt").open("a") as f:
+        f.write(f"{hashlib.sha256(b'').hexdigest()}  SHA256SUMS.txt\n")
+    assert any("lists itself" in f for f in failures(rel))
+
+
 def test_tampered_archive_fails_outer_sums(tmp_path: Path) -> None:
     rel = make_release(tmp_path / "rel")
     with (rel / f"fable-ext-{TAG}-win64-sdk-cli.zip").open("ab") as f:

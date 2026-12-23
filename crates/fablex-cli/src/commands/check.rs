@@ -644,27 +644,51 @@ pub fn run_check_pipeline_with(
     strict: bool,
     capabilities: Option<BTreeSet<String>>,
 ) -> Result<CheckReport, String> {
+    run_check_pipeline_from(
+        mods_dir,
+        &SceneCheckOptions {
+            load_order_path: load_order_path.map(Path::to_path_buf),
+            game_build: game_build.map(str::to_owned),
+            available_capabilities: capabilities,
+            strict,
+            pipeline_winners: load_pipeline_winners(mods_dir),
+            ..SceneCheckOptions::default()
+        },
+    )
+}
+
+/// Checks a player's installed mods the way the game reads them: mods the player switched off
+/// are left out, and a manifest made for a newer FableExt says so (`FX-E117`) instead of being
+/// called broken.
+pub fn run_player_check_pipeline(
+    mods_dir: &Path,
+    game_build: Option<&str>,
+) -> Result<CheckReport, String> {
+    let (disabled, _) = crate::commands::bisect::load_disabled_mods(mods_dir);
+    run_check_pipeline_from(
+        mods_dir,
+        &SceneCheckOptions {
+            game_build: game_build.map(str::to_owned),
+            excluded_mods: disabled,
+            runtime_manifest_mode: true,
+            pipeline_winners: load_pipeline_winners(mods_dir),
+            ..SceneCheckOptions::default()
+        },
+    )
+}
+
+fn run_check_pipeline_from(
+    mods_dir: &Path,
+    base_opts: &SceneCheckOptions,
+) -> Result<CheckReport, String> {
     let schemas = SchemaSuite::compile()?;
 
-    let base_opts = SceneCheckOptions {
-        load_order_path: load_order_path.map(Path::to_path_buf),
-        game_build: game_build.map(str::to_owned),
-        available_domains: None,
-        available_capabilities: capabilities,
-        base_documents: BTreeMap::new(),
-        strict,
-        excluded_mods: Default::default(),
-        known_base_items: None,
-        pipeline_winners: load_pipeline_winners(mods_dir),
-        ..SceneCheckOptions::default()
-    };
-
-    let outcome = fablex_bxml::check_mods_dir(mods_dir, &base_opts);
+    let outcome = fablex_bxml::check_mods_dir(mods_dir, base_opts);
 
     let mut diagnostics = outcome.report.diagnostics;
 
     // 1. Strict JSON Schema parity validation on load_order, manifests, and patches.
-    let effective_lo = load_order_path.map(Path::to_path_buf).or_else(|| {
+    let effective_lo = base_opts.load_order_path.clone().or_else(|| {
         let candidate = mods_dir.join("fablex_load_order.json");
         candidate.is_file().then_some(candidate)
     });
@@ -763,7 +787,7 @@ pub fn run_check_pipeline_with(
     let ratings = outcome.report.content_ratings;
     let trust_levels = outcome.report.trust_levels;
     Ok(
-        CheckReport::from_parts(outcome.report.load_order, diagnostics, strict)
+        CheckReport::from_parts(outcome.report.load_order, diagnostics, base_opts.strict)
             .with_content_ratings(ratings.iter().map(|(id, r)| (id.as_str(), *r)))
             .with_trust_levels(trust_levels.iter().map(|(id, t)| (id.as_str(), *t))),
     )

@@ -1198,6 +1198,47 @@ mod tests {
         });
     }
 
+    #[test]
+    fn the_player_reads_on_screen_that_settings_and_mods_are_off() {
+        run_isolated("stage_player_notices", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[ui]\noverlay_enabled = yes\n",
+            )
+            .unwrap();
+            write_manifest(&mods_dir.join("lib"), "lib", serde_json::json!({}));
+            let needs = |req: &str| serde_json::json!({ "dependencies": { "lib": req } });
+            write_manifest(&mods_dir.join("new_mod"), "new_mod", needs(">=99.0.0"));
+            write_manifest(&mods_dir.join("old_mod"), "old_mod", needs(">=0.1.0"));
+
+            let _ = shutdown_runtime();
+            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+            let notices = notice_history();
+            let text = |code: &str| {
+                notices
+                    .iter()
+                    .find(|n| n.code == code)
+                    .unwrap_or_else(|| panic!("no {code} in {notices:?}"))
+                    .message
+                    .clone()
+            };
+            assert!(text("FX-W005").contains("line 2"), "{notices:?}");
+            // Only the mod that asks for too much is off, not the library it asks for.
+            let off = text("FX-E407");
+            assert!(off.contains("1 mod is switched off"), "{off}");
+            assert!(off.contains("new_mod") && off.contains("F10"), "{off}");
+            shutdown_runtime();
+
+            // Closing the game is not a failure.
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("\"FX-W005\""), "{log}");
+            assert!(!log.contains("rollback"), "{log}");
+        });
+    }
+
     fn lua_mod(mods_dir: &std::path::Path, id: &str, script: &str) {
         let dir = mods_dir.join(id);
         write_manifest(

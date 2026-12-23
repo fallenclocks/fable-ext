@@ -535,7 +535,9 @@ impl ErrorCode {
             Self::FxE202 => "Typed coercion or arithmetic mismatch in patch operation",
             Self::FxE203 => "Invalid or corrupt ForzaTech binary asset header",
             Self::FxE205 => "Last-Writer-Wins soft scalar override between mods",
-            Self::FxE209 => "Exclusive VFS path or patch target ownership collision",
+            Self::FxE209 => {
+                "Two mods that cannot be used together (declared conflict or exclusive claim)"
+            }
             Self::FxE210 => "Later whole-file asset override discards earlier patches",
             Self::FxE214 => "Patch selector matched zero target elements or attributes",
             Self::FxE215 => "Patch selector matched multiple targets without allow_multi_match",

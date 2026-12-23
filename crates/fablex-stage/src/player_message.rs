@@ -82,6 +82,23 @@ pub(crate) fn started_without_mods_text(unfinished_starts: u32) -> String {
     )
 }
 
+/// For a start that failed because FableExt's own folder is read-only. There is no log then.
+pub(crate) fn cannot_write_text(mods_dir: &Path) -> String {
+    format!(
+        "FableExt did not start, because Windows does not let the game create files in this folder:\n\n{}\n\nThe game runs without mods. Check that the folder is not read-only, and that \"Controlled folder access\" in Windows Security allows the game.",
+        mods_dir.display()
+    )
+}
+
+/// `true` when a file can be created in `_runtime`.
+pub(crate) fn can_write(mods_dir: &Path) -> bool {
+    let probe = mods_dir.join("_runtime").join(".write-test");
+    let ok =
+        fs::create_dir_all(mods_dir.join("_runtime")).is_ok() && fs::write(&probe, b"").is_ok();
+    let _ = fs::remove_file(&probe);
+    ok
+}
+
 /// Queues `text` for [`show_waiting`].
 pub(crate) fn queue(text: String) {
     WAITING

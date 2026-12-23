@@ -70,7 +70,7 @@ const OTHER_WRAPPERS: &[&str] = &[
 
 /// Folders in `FableExtMods/` that belong to FableExt itself, not to a mod.
 fn is_reserved_mods_entry(name: &str) -> bool {
-    name.starts_with('_') || name.starts_with('.') || name.eq_ignore_ascii_case("licenses")
+    name.starts_with('_') || name.starts_with('.') || fablex_scene::solver::is_license_folder(name)
 }
 
 /// Outcome of one check.
@@ -324,6 +324,9 @@ fn run_checks(opts: &DoctorOptions, allow_writes: bool) -> DoctorReport {
 
     // Create `_config/fablex.toml` once from built-in defaults if missing so the docs'
     // "edit fablex.toml" steps work even before the first game launch (#288).
+    let write_problem = (allow_writes && mods_dir.is_dir())
+        .then(|| check_can_write(&mods_dir))
+        .flatten();
     let created_config = if allow_writes && mods_dir.is_dir() {
         fablex_scene::ensure_default_fablex_toml(&mods_dir).unwrap_or(false)
     } else {
@@ -349,6 +352,9 @@ fn run_checks(opts: &DoctorOptions, allow_writes: bool) -> DoctorReport {
     let (platform, platform_evidence) = detect_platform(&game_dir, exe.as_ref());
 
     checks.push(check_game_folder(&game_dir, &mods_dir, &found));
+    if let Some(c) = write_problem {
+        checks.push(c);
+    }
     checks.push(check_store_build(platform, &platform_evidence));
     let proxy = check_proxy(&game_dir, exe.as_ref());
     let proxy_ok = proxy.status != Status::Fail;
@@ -377,6 +383,9 @@ fn run_checks(opts: &DoctorOptions, allow_writes: bool) -> DoctorReport {
     }
     checks.push(check_mod_layout(&game_dir, &mods_dir));
     checks.push(check_mod_manager(&game_dir, &mods_dir, manager));
+    if let Some(c) = check_load_order(&mods_dir, manager) {
+        checks.push(c);
+    }
     checks.push(check_mods(
         &mods_dir,
         identity.as_ref().and_then(|i| i.version.as_deref()),
@@ -663,7 +672,13 @@ fn check_game_folder(game_dir: &Path, mods_dir: &Path, found: &GameExe) -> Docto
                 "There is no game .exe in this folder",
             )
             .detail(format!("Checked: {}", game_dir.display()));
-            if let Some(sub) = find_exe_below(game_dir) {
+            if let Some(above) = find_exe_above(game_dir) {
+                let exe = exe_label(Some(&above));
+                let game = above.parent().unwrap_or(game_dir).display().to_string();
+                c = c
+                    .detail(format!("Found {exe} further up, in {game}."))
+                    .fix(format!("FableExt was unzipped into a folder of its own. Move version.dll and the FableExtMods folder into {game}, next to {exe}."));
+            } else if let Some(sub) = find_exe_below(game_dir) {
                 c = c
                     .detail(format!("Found {} in a subfolder.", sub.display()))
                     .fix("FableExt (version.dll and the FableExtMods folder) must sit in the same folder as the game's .exe. Move them there.");
@@ -682,6 +697,38 @@ fn check_game_folder(game_dir: &Path, mods_dir: &Path, found: &GameExe) -> Docto
             );
     }
     check
+}
+
+/// The game's `.exe` in one of the two folders above `dir`, when FableExt sits too deep.
+fn find_exe_above(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors().skip(1).take(2).find_map(|up| {
+        exe_candidates(up)
+            .into_iter()
+            .find(|p| file_name_lower(p).contains("fable"))
+    })
+}
+
+/// `Some` when files cannot be created in `FableExtMods`. FableExt then stops while it starts,
+/// and it cannot write a log that says so.
+fn check_can_write(mods_dir: &Path) -> Option<DoctorCheck> {
+    let runtime = mods_dir.join("_runtime");
+    let probe = runtime.join(format!(".doctor-write-test-{}", std::process::id()));
+    let err = fs::create_dir_all(&runtime)
+        .and_then(|()| fs::write(&probe, b"test"))
+        .err();
+    let _ = fs::remove_file(&probe);
+    let err = err?;
+    Some(
+        DoctorCheck::new(
+            "write_access",
+            Status::Fail,
+            "FableExt cannot write to its own folder, so it cannot start",
+        )
+        .detail(format!("Could not create a file in {}: {err}", runtime.display()))
+        .fix("In Windows Security > Virus & threat protection > Ransomware protection, open \"Allow an app through Controlled folder access\" and add the game.")
+        .fix("Right-click the game folder > Properties, clear \"Read-only\" and apply it to everything inside.")
+        .fix("If the game is in a folder Windows protects, move it: in Steam, right-click Fable > Properties > Installed Files > Move install folder."),
+    )
 }
 
 fn find_exe_below(dir: &Path) -> Option<PathBuf> {
@@ -1072,6 +1119,7 @@ fn check_config(
         c.title = "_config/fablex.toml has a typo, so FableExt ignores its settings".to_owned();
         c = c
             .detail(err.clone())
+            .code("FX-W005")
             .fix("Fix the line above, or delete the file to go back to the defaults.");
     }
     if cfg.safety.kill_switch_invalid {
@@ -1080,12 +1128,14 @@ fn check_config(
             .detail("kill_switch under [safety] is not true or false, so it does not switch FableExt off.")
             .fix("Write kill_switch = true (off) or kill_switch = false (on), without quotes.");
     }
-    let disable_file = mods_dir.join("_config").join("DISABLE_FABLEX");
-    if cfg.safety.kill_switch || disable_file.exists() {
+    let disable_file = ["DISABLE_FABLEX", "DISABLE_FABLEX.txt"]
+        .into_iter()
+        .find(|name| mods_dir.join("_config").join(name).exists());
+    if cfg.safety.kill_switch || disable_file.is_some() {
         c.status = Status::Fail;
         c.title = "FableExt is switched off by its kill switch".to_owned();
-        if disable_file.exists() {
-            c = c.fix("Delete FableExtMods\\_config\\DISABLE_FABLEX.");
+        if let Some(name) = disable_file {
+            c = c.fix(format!("Delete FableExtMods\\_config\\{name}."));
         }
         if cfg.safety.kill_switch {
             c = c.fix(
@@ -1093,6 +1143,16 @@ fn check_config(
             );
         }
         c = c.code("FX-E501");
+    }
+    if mods_dir.join("_config").join("fablex.toml.txt").exists() {
+        if c.status < Status::Warn {
+            c.status = Status::Warn;
+            c.title =
+                "_config/fablex.toml.txt does nothing, because its name ends in .txt".to_owned();
+        }
+        c = c
+            .detail("FableExt reads fablex.toml. Windows adds .txt to new text files and hides it.")
+            .fix("In File Explorer, turn on View > Show > File name extensions. Then delete fablex.toml and rename fablex.toml.txt to fablex.toml.");
     }
     if std::env::var("FABLEX_DISABLE").is_ok_and(|v| v == "1") {
         c.status = Status::Fail;
