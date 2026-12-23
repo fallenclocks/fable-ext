@@ -260,29 +260,55 @@ pub fn is_license_folder(name: &str) -> bool {
     name.eq_ignore_ascii_case("licenses") || name.eq_ignore_ascii_case("licenses-diagnostics")
 }
 
-/// `FX-E101` for a second folder with the same `mod_id`, naming both folders so the player
-/// can tell which one to delete.
-fn duplicate_mod_diagnostic(first: &ModCandidate, second: &ModCandidate) -> Diagnostic {
-    let id = &second.manifest.mod_id;
-    let describe = |c: &ModCandidate| {
-        let folder = c
-            .mod_dir
-            .as_deref()
-            .and_then(Path::file_name)
-            .map_or_else(|| id.clone(), |n| n.to_string_lossy().into_owned());
-        format!("'{folder}' (version {})", c.manifest.version)
+/// The copy to load when a mod is installed more than once: the highest version, and of equal
+/// versions the one in the folder named after the mod.
+fn newest_copy(copies: &[ModCandidate]) -> usize {
+    let rank = |c: &ModCandidate| {
+        (
+            parse_strict_semver(&c.manifest.version).ok(),
+            folder_name(c) == c.manifest.mod_id,
+        )
     };
+    let mut best = 0;
+    for (i, copy) in copies.iter().enumerate().skip(1) {
+        if rank(copy) > rank(&copies[best]) {
+            best = i;
+        }
+    }
+    best
+}
+
+fn folder_name(candidate: &ModCandidate) -> String {
+    candidate
+        .mod_dir
+        .as_deref()
+        .and_then(Path::file_name)
+        .map_or_else(
+            || candidate.manifest.mod_id.clone(),
+            |n| n.to_string_lossy().into_owned(),
+        )
+}
+
+/// `FX-E101` warning for a mod installed more than once. It names the folder that is used and
+/// the ones to delete.
+fn duplicate_mod_diagnostic(copies: &[ModCandidate], used: usize) -> Diagnostic {
+    let id = &copies[used].manifest.mod_id;
+    let describe = |c: &ModCandidate| format!("'{}' ({})", folder_name(c), c.manifest.version);
+    let others: Vec<String> = copies
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != used)
+        .map(|(_, c)| describe(c))
+        .collect();
+    let others = others.join(" and ");
+    let used = describe(&copies[used]);
     Diagnostic::new(
         ErrorCode::FxE101,
-        Severity::Error,
-        format!(
-            "Mod '{id}' is installed twice: in folders {} and {}",
-            describe(first),
-            describe(second)
-        ),
+        Severity::Warning,
+        format!("Mod '{id}' is installed more than once: {used} is used, {others} is ignored"),
         vec![id.clone()],
-        format!("Both folders in FableExtMods/ declare mod_id '{id}', so neither copy is loaded."),
-        "Delete the older of the two folders from FableExtMods/ and keep the other.",
+        format!("More than one folder in FableExtMods/ declares mod_id '{id}'. The newest version is loaded."),
+        format!("Delete {others} from FableExtMods/."),
     )
 }
 
@@ -427,7 +453,7 @@ impl LoadOrderSolver {
         options: &SolveOptions,
     ) -> SolvedLoadOrder {
         let mut diagnostics = pre_diagnostics;
-        let mut by_id: BTreeMap<String, ModCandidate> = BTreeMap::new();
+        let mut copies: BTreeMap<String, Vec<ModCandidate>> = BTreeMap::new();
         let mut invalid_mod_ids: HashSet<String> = HashSet::new();
 
         for d in &diagnostics {
@@ -455,11 +481,18 @@ impl LoadOrderSolver {
                 diagnostics.push(diag);
                 continue;
             }
-            if let Some(first) = by_id.get(id) {
-                diagnostics.push(duplicate_mod_diagnostic(first, candidate));
-                continue;
+            copies
+                .entry(id.clone())
+                .or_default()
+                .push(candidate.clone());
+        }
+        let mut by_id: BTreeMap<String, ModCandidate> = BTreeMap::new();
+        for (id, mut copies) in copies {
+            let used = newest_copy(&copies);
+            if copies.len() > 1 && !options.excluded_mods.contains(&id) {
+                diagnostics.push(duplicate_mod_diagnostic(&copies, used));
             }
-            by_id.insert(id.clone(), candidate.clone());
+            by_id.insert(id, copies.swap_remove(used));
         }
 
         // 2. Parse explicit load order if provided (FX-E112).

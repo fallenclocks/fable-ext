@@ -65,6 +65,7 @@ Neither ever replaces a Nexus ID the manager already has. Keep `version` in `man
    - Gives mods installed from a file their Nexus ID from `nexus_mod_id`, when MO2 starts and when a mod is installed, so MO2's update check covers them (see above).
 3. **`fablex_diagnose.py` (`IPluginDiagnose`):**
    - Invokes `fablex check --json` before launch to surface `.bxml` patch conflicts, missing `required_domains`, dependency cycles, and recent `crash_report_*.zip` bundles directly inside MO2's diagnostic warning icon.
+   - Lists the mods that will be off when the game starts, with the reason and, for two mods that cannot be used together, the one that stays on. Without the `fablex` CLI, it lists the mods that were off at the last game start.
    - Invokes `fablex doctor --json --mod-manager mo2` to surface install problems (proxy DLL placement, missing runtime files, game version vs the ID table, kill switch, the last start's log) as "FableExt install: ..." entries with plain-language fixes. Turn it off with the `run_install_doctor` plugin setting. See [Troubleshooting](/getting-started/troubleshooting/).
 
 ## Config Layering & MO2 Overwrite

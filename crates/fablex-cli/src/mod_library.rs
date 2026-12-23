@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fablex_bxml::check_mods_dir;
+use fablex_scene::diagnostics::SwitchedOff;
 use fablex_scene::solver::mods_to_disable;
 use fablex_scene::{
     discover_mods_dir_with_options, Diagnostic, LoadOrderEntry, LoadOrderFile, LoadOrderGenerator,
@@ -683,7 +684,7 @@ impl InstallPlan {
             let mod_id = &m.manifest.mod_id;
             if let Some(folder) = other_folder_of(mods_dir, mod_id) {
                 return Err(format!(
-                    "mod '{mod_id}' is already installed in the folder '{folder}'. Two copies stop each other from loading, so delete '{}' first",
+                    "mod '{mod_id}' is already installed in the folder '{folder}'. FableExt uses only the newer of two copies, so delete '{}' first",
                     mods_dir.join(&folder).display()
                 ));
             }
@@ -904,8 +905,8 @@ fn load_order_with(mods_dir: &Path, mods: &[PlannedMod]) -> Option<LoadOrderFile
 }
 
 /// Another folder than `<mods_dir>/<mod_id>` that already holds this mod, such as
-/// `swords-1.0` from an archive unpacked by hand. The game loads neither copy of a mod that is
-/// there twice.
+/// `swords-1.0` from an archive unpacked by hand. The game uses only the newer copy of a
+/// mod that is there twice, so the player should not end up with two.
 fn other_folder_of(mods_dir: &Path, mod_id: &str) -> Option<String> {
     fs::read_dir(mods_dir)
         .ok()?
@@ -1158,17 +1159,16 @@ pub struct InstalledMod {
 
 /// Works out which mods load the way the runtime does at boot (`check_with_isolation` in
 /// `fablex-stage`): a mod an error names is left out, and the check runs again until it settles,
-/// so mods that need it are left out too. Returns the loaded mods and, for the others, the
-/// `FX-` code and reason.
-fn simulate_boot(
+/// so mods that need it are left out too. Returns the loaded mods with their folder and, for the
+/// others, the `FX-` code and reason.
+pub(crate) fn simulate_boot(
     mods_dir: &Path,
-    off: BTreeSet<String>,
-) -> (BTreeSet<String>, BTreeMap<String, (String, String)>) {
-    let mut options = SceneCheckOptions {
-        excluded_mods: off,
-        runtime_manifest_mode: true,
-        ..SceneCheckOptions::default()
-    };
+    mut options: SceneCheckOptions,
+) -> (
+    BTreeMap<String, Option<PathBuf>>,
+    BTreeMap<String, SwitchedOff>,
+) {
+    options.runtime_manifest_mode = true;
     let mut blocked = BTreeMap::new();
     loop {
         let outcome = check_mods_dir(mods_dir, &options);
@@ -1181,14 +1181,21 @@ fn simulate_boot(
             let d = found.diagnostic;
             if options.excluded_mods.insert(found.mod_id.clone()) {
                 let reason = format!("{}. {}", d.what.trim_end_matches('.'), d.why);
-                blocked.insert(found.mod_id, (d.code.as_str().to_owned(), reason));
+                blocked.insert(
+                    found.mod_id,
+                    SwitchedOff {
+                        code: d.code.as_str().to_owned(),
+                        reason,
+                        kept: found.kept.map(str::to_owned),
+                    },
+                );
             }
         }
         if options.excluded_mods.len() == before {
             let loaded = outcome
                 .resolved_mods
                 .into_iter()
-                .map(|m| m.mod_id)
+                .map(|m| (m.mod_id, m.mod_dir))
                 .collect();
             return (loaded, blocked);
         }
@@ -1206,7 +1213,13 @@ pub fn list_installed(mods_dir: &Path) -> Vec<InstalledMod> {
     else {
         return Vec::new();
     };
-    let (loaded, blocked) = simulate_boot(mods_dir, disabled.clone());
+    let (loaded, blocked) = simulate_boot(
+        mods_dir,
+        SceneCheckOptions {
+            excluded_mods: disabled.clone(),
+            ..SceneCheckOptions::default()
+        },
+    );
 
     let mut mods: Vec<InstalledMod> = Vec::new();
     for cand in &discovered.candidates {
@@ -1216,10 +1229,20 @@ pub fn list_installed(mods_dir: &Path) -> Vec<InstalledMod> {
             .map(|lo| lo.mods.iter().find(|e| e.mod_id == id));
         let state = if disabled.contains(&id) {
             ModState::Off
-        } else if let Some((code, reason)) = blocked.get(&id).cloned() {
-            ModState::Blocked { code, reason }
-        } else if loaded.contains(&id) {
-            ModState::On
+        } else if let Some(off) = blocked.get(&id).cloned() {
+            ModState::Blocked {
+                code: off.code,
+                reason: off.reason,
+            }
+        } else if let Some(used) = loaded.get(&id) {
+            if used.is_none() || *used == cand.mod_dir {
+                ModState::On
+            } else {
+                ModState::Blocked {
+                    code: "FX-E101".to_owned(),
+                    reason: "Another copy of this mod is used. Delete this folder.".to_owned(),
+                }
+            }
         } else {
             match listed {
                 Some(None) => ModState::NotInLoadOrder,

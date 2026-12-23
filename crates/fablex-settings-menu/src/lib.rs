@@ -29,6 +29,7 @@ use fablex_bridge_api::{
 pub use backend::{
     profiler_snapshot_from_host, CoreSettingsSnapshot, ModProfilerEntry, ModProfilerKind,
     ModProfilerSnapshot, ModStatusEntry, ModStatusKind, SettingsBackend, StartupPhaseTiming,
+    FULL_ACCESS, SWITCHED_OFF_BY_PLAYER,
 };
 pub use menu::{
     ProfilerSortBy, SettingsMenu, FABLEX_SETTINGS_ITEM_ID, MOD_PROFILER_ITEM_ID, MOD_STATUS_ITEM_ID,

@@ -102,6 +102,8 @@ See [Character data](/reference/character-data/#why-does-this-actor-look-like-th
 }
 ```
 
+- When a mod will not load at the next game start, the JSON also has `switched_off`, which says why in words. See [For mod manager authors](/reference/mod-managers/).
+
 ## `fablex inspect`
 
 Inspect ForzaTech binary containers, in-memory `.zip` archive entries, `.bxml` patch provenance traces, semantic diffs, and round-trip verified `.bxml` previews:

@@ -83,6 +83,7 @@ function parseReport(stdout, exitCode, stderr) {
       loadOrder: Array.isArray(payload.load_order) ? payload.load_order.map(String) : [],
       diagnostics,
       contentRatings: normalizeContentRatings(payload.content_ratings),
+      switchedOff: normalizeSwitchedOff(payload.switched_off),
       exitCode,
       stderr: (stderr || '').trim(),
     },
@@ -100,6 +101,28 @@ function normalizeDiagnostic(d) {
     location: typeof d.location === 'string' && d.location.trim() ? d.location.trim() : '',
     mods: Array.isArray(d.mods) ? d.mods.map(String) : [],
   };
+}
+
+// `switched_off`: the mods that will not load at the next game start,
+// { mod_id: { code, reason, kept? } }. An older CLI does not send it.
+function normalizeSwitchedOff(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  return Object.entries(raw)
+    .filter(([, v]) => v && typeof v === 'object')
+    .map(([modId, v]) => ({
+      modId,
+      code: String(v.code || ''),
+      reason: String(v.reason || ''),
+      kept: typeof v.kept === 'string' ? v.kept : '',
+    }));
+}
+
+function formatSwitchedOff(list) {
+  if (!list || !list.length) return '';
+  return ['These mods will be off when the game starts:', ...list.map((m) => {
+    const kept = m.kept ? ` '${m.kept}' stays on.` : '';
+    return `- ${m.modId}: ${m.reason}${kept}${m.code ? ` (${m.code})` : ''}`;
+  })].join('\n');
 }
 
 // `content_ratings` is information only ({ mod_id: "general" | "mature" }). Nothing filters on it.
@@ -207,12 +230,14 @@ function summaryLine(counts) {
 }
 
 // Full text for the details dialog / registerTest long description.
-function formatReportText(diags, contentRatings) {
+function formatReportText(diags, contentRatings, switchedOff) {
   const mature = matureMods(contentRatings);
   const ratingLine = mature.length ? `Content rating mature: ${mature.join(', ')}` : '';
   if (!diags.length) return ['fablex check found no problems.', ratingLine].filter(Boolean).join('\n');
   const out = [`fablex check: ${summaryLine(countBySeverity(diags))}`];
   if (ratingLine) out.push(ratingLine);
+  const off = formatSwitchedOff(switchedOff);
+  if (off) out.push('', off);
   out.push('');
   for (const [mod, list] of groupByMod(sortBySeverity(diags))) {
     out.push(`== ${mod} ==`);
@@ -222,20 +247,25 @@ function formatReportText(diags, contentRatings) {
 }
 
 // Shape for context.registerTest: undefined when healthy, else a failed test.
-function buildTestResult(diags) {
+function buildTestResult(diags, switchedOff) {
   if (!diags.length) return undefined;
   const counts = countBySeverity(diags);
   return {
     severity: counts.error ? 'error' : 'warning',
     short: `FableExt: ${summaryLine(counts)} found by fablex check`,
-    long: formatReportText(diags),
+    long: formatReportText(diags, undefined, switchedOff),
   };
 }
 
-function notificationFor(diags) {
+function notificationFor(diags, switchedOff) {
   if (!diags.length) return null;
   const counts = countBySeverity(diags);
   const mods = [...groupByMod(diags).keys()].filter((m) => m !== NO_MOD);
+  const off = (switchedOff || []).map((m) => m.modId);
+  if (off.length) {
+    const names = `${off.slice(0, 5).join(', ')}${off.length > 5 ? ', ...' : ''}`;
+    return { type: 'error', title: 'FableExt will switch mods off', message: `Off when the game starts: ${names}` };
+  }
   const message = `${summaryLine(counts)}` + (mods.length ? ` affecting ${mods.slice(0, 5).join(', ')}${mods.length > 5 ? ', ...' : ''}` : '');
   return { type: counts.error ? 'error' : 'warning', title: 'FableExt conflicts detected', message };
 }
@@ -244,5 +274,5 @@ module.exports = {
   FABLE_GAME_ID, NO_MOD, isFableGame, allowedSeverities, candidateBinaries, findBinary, buildArgs,
   parseReport, normalizeDiagnostic, filterDiagnostics, formatShort, formatDetail, countBySeverity,
   groupByMod, sortBySeverity, summaryLine, formatReportText, buildTestResult, notificationFor,
-  normalizeContentRatings, matureMods, ratingFromManifestText, manifestPathsInStaging, stagingContentRating,
+  normalizeSwitchedOff, formatSwitchedOff, normalizeContentRatings, matureMods, ratingFromManifestText, manifestPathsInStaging, stagingContentRating,
 };

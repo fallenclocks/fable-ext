@@ -11,6 +11,7 @@
 
 pub mod bisect;
 pub mod check;
+pub mod config_keys;
 pub mod content;
 pub mod content_ids;
 pub mod data_doc;

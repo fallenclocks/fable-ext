@@ -13,7 +13,7 @@ use serde_json::{Number, Value};
 
 use crate::backend::{
     CoreSettingsSnapshot, ModProfilerEntry, ModProfilerSnapshot, ModStatusEntry, ModStatusKind,
-    SettingsBackend,
+    SettingsBackend, FULL_ACCESS, SWITCHED_OFF_BY_PLAYER,
 };
 
 /// Synthetic sidebar selection ID representing the pinned **Mod Status** page.
@@ -415,7 +415,7 @@ fn draw_core_settings_page(
         }
     };
 
-    if ui.collapsing_header("Overlay & Input##core_ui", true) {
+    if ui.collapsing_header("Menu and controls##core_ui", true) {
         let scale_id: SettingId = (FABLEX_SETTINGS_ITEM_ID.to_owned(), "ui.ui_scale".to_owned());
         let mut ui_scale = match st.drafts.get(&scale_id) {
             Some(Draft::Float(v)) => *v,
@@ -423,7 +423,7 @@ fn draw_core_settings_page(
         };
         ui.set_next_item_width(tail);
         if ui.slider_float(
-            "UI Scale (0 = Auto DPI)##core_ui_scale",
+            "Text and window size (0 = automatic)##core_ui_scale",
             &mut ui_scale,
             0.0,
             3.0,
@@ -448,7 +448,7 @@ fn draw_core_settings_page(
             _ => cfg.font_size,
         };
         ui.set_next_item_width(tail);
-        if ui.slider_float("Font Size (px)##core_font_size", &mut font_size, 10.0, 32.0) {
+        if ui.slider_float("Font size##core_font_size", &mut font_size, 10.0, 32.0) {
             st.drafts.insert(font_id.clone(), Draft::Float(font_size));
         }
         if ui.is_item_deactivated_after_edit() {
@@ -461,12 +461,15 @@ fn draw_core_settings_page(
         ui.text_disabled("(restart)");
 
         let mut console_enabled = cfg.console_enabled;
-        if ui.checkbox("Enable In-Game Console##core_console", &mut console_enabled) {
+        if ui.checkbox(
+            "Console (for mod authors)##core_console",
+            &mut console_enabled,
+        ) {
             save_core("ui", "console_enabled", Value::Bool(console_enabled), true);
         }
         let mut explorer_enabled = cfg.explorer_enabled;
         if ui.checkbox(
-            "Enable Object Explorer##core_explorer",
+            "Object explorer (for mod authors)##core_explorer",
             &mut explorer_enabled,
         ) {
             save_core(
@@ -478,7 +481,7 @@ fn draw_core_settings_page(
         }
         let mut persist_layout = cfg.persist_layout;
         if ui.checkbox(
-            "Remember Overlay Window Positions##core_persist_layout",
+            "Remember window positions##core_persist_layout",
             &mut persist_layout,
         ) {
             save_core("ui", "persist_layout", Value::Bool(persist_layout), true);
@@ -494,10 +497,10 @@ fn draw_core_settings_page(
         };
         ui.set_next_item_width(tail);
         let chord_res = ui.input_text(
-            "Gamepad Menu Chord##core_gamepad_chord",
+            "Controller buttons to open this menu##core_gamepad_chord",
             &mut chord,
             fablex_bridge_api::InputTextOptions {
-                hint: Some("LB+RB+Back (blank disables)"),
+                hint: Some("LB+RB+Back (empty = none)"),
                 enter_returns_true: true,
                 ..Default::default()
             },
@@ -516,7 +519,7 @@ fn draw_core_settings_page(
         };
         ui.set_next_item_width(tail);
         let locale_res = ui.input_text(
-            "Mod Menu Locale##core_locale",
+            "Language##core_locale",
             &mut locale,
             fablex_bridge_api::InputTextOptions {
                 hint: Some("auto (e.g. en, de, fr, ja)"),
@@ -533,14 +536,22 @@ fn draw_core_settings_page(
         ui.spacing();
     }
 
-    if ui.collapsing_header("Boot & Diagnostics##core_boot", true) {
+    if ui.collapsing_header("Start and troubleshooting##core_boot", true) {
         let safe_modes = ["off", "no_native", "no_mods"];
         let mut sm_idx = safe_modes
             .iter()
             .position(|&s| s == cfg.safe_mode)
             .unwrap_or(0);
         ui.set_next_item_width(tail);
-        if ui.combo("Boot Safe Mode##core_safe_mode", &mut sm_idx, &safe_modes) {
+        if ui.combo(
+            "Safe mode##core_safe_mode",
+            &mut sm_idx,
+            &[
+                "Off (start all mods)",
+                "Start without native plugins",
+                "Start without mods",
+            ],
+        ) {
             save_core(
                 "boot",
                 "safe_mode",
@@ -556,9 +567,9 @@ fn draw_core_settings_page(
             .unwrap_or(0);
         ui.set_next_item_width(tail);
         if ui.combo(
-            "Frame Tick Source##core_tick_source",
+            "Where mods get their updates##core_tick_source",
             &mut ts_idx,
-            &tick_sources,
+            &["Automatic", "Each drawn frame", "Each game update"],
         ) {
             save_core(
                 "boot",
@@ -578,7 +589,7 @@ fn draw_core_settings_page(
         };
         ui.set_next_item_width(tail);
         if ui.slider_int(
-            "Stage 1 Fallback (s)##core_fallback_s",
+            "Start mods after at most (seconds)##core_fallback_s",
             &mut fallback,
             0,
             120,
@@ -596,17 +607,23 @@ fn draw_core_settings_page(
         }
 
         let mut recon = cfg.recon;
-        if ui.checkbox("Launch-Day Recon Logging##core_recon", &mut recon) {
+        if ui.checkbox(
+            "Record details for FableExt developers##core_recon",
+            &mut recon,
+        ) {
             save_core("fablex", "recon", Value::Bool(recon), true);
         }
         let mut hot_reload = cfg.dev_hot_reload;
-        if ui.checkbox("Developer Hot Reload##core_hot_reload", &mut hot_reload) {
+        if ui.checkbox(
+            "Reload mods when their files change (for mod authors)##core_hot_reload",
+            &mut hot_reload,
+        ) {
             save_core("dev", "hot_reload", Value::Bool(hot_reload), true);
         }
         ui.spacing();
     }
 
-    if ui.collapsing_header("Lua Frame Budget##core_lua", true) {
+    if ui.collapsing_header("Script speed##core_lua", true) {
         let budget_id: SettingId = (
             FABLEX_SETTINGS_ITEM_ID.to_owned(),
             "lua.frame_budget_ms".to_owned(),
@@ -617,7 +634,7 @@ fn draw_core_settings_page(
         };
         ui.set_next_item_width(tail);
         if ui.slider_float(
-            "Frame Budget (ms, 0 = off)##core_lua_budget",
+            "Time for all scripts per frame (ms, 0 = no limit)##core_lua_budget",
             &mut budget_ms,
             0.0,
             20.0,
@@ -641,7 +658,7 @@ fn draw_core_settings_page(
         };
         ui.set_next_item_width(tail);
         if ui.slider_float(
-            "Slow-Mod Threshold (ms)##core_lua_slow",
+            "A mod is slow above (ms)##core_lua_slow",
             &mut slow_ms,
             0.1,
             20.0,
@@ -656,7 +673,7 @@ fn draw_core_settings_page(
         }
 
         let mut throttle = cfg.lua_throttle_slow_mods;
-        if ui.checkbox("Throttle Slow Lua Mods##core_lua_throttle", &mut throttle) {
+        if ui.checkbox("Run slow mods less often##core_lua_throttle", &mut throttle) {
             save_core("lua", "throttle_slow_mods", Value::Bool(throttle), false);
         }
     }
@@ -841,7 +858,7 @@ fn draw_status_page(
     ui.text("Mod Status");
     ui.same_line();
     ui.text_disabled(&format!(
-        "{active} active, {disabled} disabled, {suspended} suspended, {quarantined} quarantined"
+        "{active} on, {disabled} off, {suspended} paused, {quarantined} stopped after errors"
     ));
     // On its own line: beside the counts it does not fit in a small window.
     if ui.small_button("Save Support Summary##export_support_summary") {
@@ -902,17 +919,20 @@ fn draw_status_page(
 
             if entry.has_lua && entry.status != ModStatusKind::Disabled {
                 ui.same_line();
-                if ui.small_button(&format!("Reload Lua##reload_{}", entry.mod_id)) {
+                if ui.small_button(&format!("Reload script##reload_{}", entry.mod_id)) {
                     match backend.reload_lua_mod(&entry.mod_id) {
                         Ok(()) => {
                             st.status = Some(Status {
-                                text: format!("Reloaded Lua scripts for '{}'.", entry.mod_id),
+                                text: format!("Reloaded the scripts of '{}'.", entry.mod_id),
                                 error: false,
                             });
                         }
                         Err(err) => {
                             st.status = Some(Status {
-                                text: format!("Lua reload failed for '{}': {err}", entry.mod_id),
+                                text: format!(
+                                    "Could not reload the scripts of '{}': {err}",
+                                    entry.mod_id
+                                ),
                                 error: true,
                             });
                         }
@@ -920,28 +940,29 @@ fn draw_status_page(
                 }
             }
 
-            ui.same_line();
+            // A mod that an error keeps off cannot be switched on here, and it is off already.
+            let off_by_player = entry.reason.as_deref() == Some(SWITCHED_OFF_BY_PLAYER);
+            let show_switch = entry.disabled_next_boot
+                || entry.status != ModStatusKind::Disabled
+                || off_by_player;
             let toggle_label = if entry.disabled_next_boot {
-                format!("Enable Next Boot##toggle_{}", entry.mod_id)
+                format!("Switch on##toggle_{}", entry.mod_id)
             } else {
-                format!("Disable Next Boot##toggle_{}", entry.mod_id)
+                format!("Switch off##toggle_{}", entry.mod_id)
             };
-            if ui.small_button(&toggle_label) {
+            if show_switch {
+                ui.same_line();
+            }
+            if show_switch && ui.small_button(&toggle_label) {
                 let target = !entry.disabled_next_boot;
                 match backend.set_mod_disabled_next_boot(&entry.mod_id, target) {
                     Ok(()) => {
                         st.restart_needed.insert(entry.mod_id.clone());
                         st.status = Some(Status {
                             text: if target {
-                                format!(
-                                    "'{}' will stay disabled on the next game launch.",
-                                    entry.mod_id
-                                )
+                                format!("'{}' will be off from the next game start.", entry.mod_id)
                             } else {
-                                format!(
-                                    "'{}' will be enabled on the next game launch.",
-                                    entry.mod_id
-                                )
+                                format!("'{}' will be on from the next game start.", entry.mod_id)
                             },
                             error: false,
                         });
@@ -962,13 +983,11 @@ fn draw_status_page(
                 }
                 if !entry.trust_level.is_empty() {
                     if !meta.is_empty() {
-                        meta.push_str(" | trust: ");
-                    } else {
-                        meta.push_str("trust: ");
+                        meta.push_str(", ");
                     }
                     meta.push_str(&entry.trust_level);
                 }
-                if entry.trust_level.contains("native") {
+                if entry.trust_level == FULL_ACCESS {
                     ui.text_colored(YELLOW, &meta);
                 } else {
                     ui.text_disabled(&meta);
@@ -991,12 +1010,12 @@ fn draw_status_page(
             }
 
             if entry.disabled_next_boot && entry.status != ModStatusKind::Disabled {
-                ui.text_colored(YELLOW, "Marked to disable on the next game launch.");
+                ui.text_colored(YELLOW, "Will be off from the next game start.");
             } else if !entry.disabled_next_boot
                 && entry.status == ModStatusKind::Disabled
-                && entry.reason.as_deref() == Some("Disabled by player in Mod Settings")
+                && off_by_player
             {
-                ui.text_colored(GREEN, "Marked to re-enable on the next game launch.");
+                ui.text_colored(GREEN, "Will be on from the next game start.");
             }
             ui.spacing();
         });

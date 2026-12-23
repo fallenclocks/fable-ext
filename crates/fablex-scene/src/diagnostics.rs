@@ -899,6 +899,22 @@ pub struct CheckReport {
     /// Each loaded mod's trust level (`sandboxed`, `game_memory_access`, `native`, `#281`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub trust_levels: BTreeMap<String, ModTrustLevel>,
+    /// Mods that will not load at the next game start, and why. For mod managers, so they don't
+    /// have to work it out from `diagnostics`. Only `fablex check` fills it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub switched_off: BTreeMap<String, SwitchedOff>,
+}
+
+/// Why a mod does not load, in [`CheckReport::switched_off`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchedOff {
+    /// The `FX-` code of the first error that names the mod.
+    pub code: String,
+    /// One or two sentences for the player.
+    pub reason: String,
+    /// The mod that stays on instead, when two mods cannot be used together (`FX-E209`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
 }
 
 impl CheckReport {
@@ -918,6 +934,7 @@ impl CheckReport {
             summary,
             content_ratings: BTreeMap::new(),
             trust_levels: BTreeMap::new(),
+            switched_off: BTreeMap::new(),
         }
     }
 

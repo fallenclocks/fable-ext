@@ -376,3 +376,39 @@ def test_game_fable_has_no_placeholder_steam_app_id(mo2_env: dict[str, Any]) -> 
     game_mod = importlib.import_module("game_fable")
     assert "1234567" not in getattr(game_mod, "_KNOWN_STEAM_APP_IDS", ())
 
+
+
+def test_diagnose_reads_last_boot_without_the_cli(
+    mo2_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path / "empty_bin"))
+    monkeypatch.delenv("FABLEX_BIN", raising=False)
+    diag, _org, dirs = _setup_diag(mo2_env, tmp_path)
+    logs = dirs["overwrite_dir"] / "_runtime" / "logs"
+    logs.mkdir(parents=True)
+    record = {
+        "disabled_mods": {"beta": ["FX-E209"]},
+        "disabled_reasons": {"beta": "Cannot be used with alpha", "gamma": "You switched this mod off"},
+    }
+    (logs / "last_boot.json").write_text(json.dumps(record), encoding="utf-8")
+
+    problems = diag.activeProblems()
+    assert len(problems) == 1
+    assert diag.shortDescription(problems[0]) == "Off at the last game start: beta"
+    assert "- beta: Cannot be used with alpha (FX-E209)" in diag.fullDescription(problems[0])
+
+    (logs / "last_boot.json").write_text(json.dumps({"disabled_mods": {}}), encoding="utf-8")
+    assert diag.activeProblems() == []
+
+
+def test_switched_off_mods_come_with_the_one_that_stays(mo2_env: dict[str, Any], tmp_path: Path) -> None:
+    diag, _org, _dirs = _setup_diag(mo2_env, tmp_path)
+    off = {
+        "beta": {"code": "FX-E209", "reason": "Cannot be used with alpha.", "kept": "alpha"},
+        "needy": {"code": "FX-E102", "reason": "Needs beta."},
+    }
+    (problem,) = diag.switched_off_problems({"switched_off": off})
+    assert problem.short_desc == "Will be off when the game starts: beta, needy"
+    assert "- beta: Cannot be used with alpha. 'alpha' stays on. (FX-E209)" in problem.full_desc
+    assert "- needy: Needs beta. (FX-E102)" in problem.full_desc
+    assert diag.switched_off_problems({}) == []

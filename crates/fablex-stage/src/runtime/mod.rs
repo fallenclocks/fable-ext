@@ -1024,8 +1024,15 @@ pub(crate) fn stage0_armed(
             .to_string(),
         );
     }
-    let settings_problem = BootConfig::problem(&mods_dir)
+    let mut settings_problem = BootConfig::problem(&mods_dir)
         .map(|why| format!("FableExt ignores your settings in _config/fablex.toml: {why}"));
+    let unknown_settings = if settings_problem.is_none() {
+        fablex_scene::config_keys::unknown_settings(&fablex_scene::safety_config::read_config_text(
+            &mods_dir,
+        ))
+    } else {
+        Vec::new()
+    };
     if let Some(message) = &settings_problem {
         emit_log(
             &mods_dir,
@@ -1038,6 +1045,25 @@ pub(crate) fn stage0_armed(
             })
             .to_string(),
         );
+    }
+    for unknown in &unknown_settings {
+        emit_log(
+            &mods_dir,
+            cw,
+            &serde_json::json!({
+                "code": "FX-W005",
+                "level": "warn",
+                "component": "fablex-stage",
+                "message": format!("FableExt ignores a setting in _config/fablex.toml: {unknown}"),
+            })
+            .to_string(),
+        );
+    }
+    // On screen only for a likely typo: a setting of a newer FableExt is not worth a warning.
+    if let Some(typo) = unknown_settings.iter().find(|u| u.suggestion.is_some()) {
+        settings_problem = Some(format!(
+            "FableExt ignores a setting in _config/fablex.toml: {typo}"
+        ));
     }
     emit_log(&mods_dir, cw, &build_identity_log_line(&identity));
     if flags.overlay_safe_mode {
@@ -1290,8 +1316,10 @@ pub(crate) fn stage0_armed(
             .collect();
         for id in &user_disabled_mods {
             if installed_save_owners.ids.contains(id) && disabled_mods.insert(id.clone()) {
-                disabled_reasons
-                    .insert(id.clone(), "Disabled by player in Mod Settings".to_owned());
+                disabled_reasons.insert(
+                    id.clone(),
+                    fablex_settings_menu::SWITCHED_OFF_BY_PLAYER.to_owned(),
+                );
                 emit_log(
                     &mods_dir,
                     cw,
@@ -1393,7 +1421,7 @@ pub(crate) fn stage0_armed(
             let mut disabled_mods = disabled_mods;
             for id in &required.disabled {
                 if disabled_mods.insert(id.clone()) {
-                    let reason = "required address-library IDs did not resolve for this game build";
+                    let reason = "it needs game functions that FableExt does not know in this version of the game";
                     disabled_codes.insert(id.clone(), vec!["FX-E304".to_owned()]);
                     disabled_reasons.insert(id.clone(), reason.to_owned());
                     emit_log(
@@ -2356,6 +2384,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
             boot_loop_unfinished_starts: rt.boot_loop_unfinished_starts,
             loaded_mods,
             disabled_mods: rt.disabled_codes.clone(),
+            disabled_reasons: rt.disabled_reasons.clone(),
         },
     );
     if let Some(msg) = mods_off_notice(&rt.disabled_codes) {

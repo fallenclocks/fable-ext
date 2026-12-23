@@ -21,13 +21,19 @@ impl ModStatusKind {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Active => "Active",
-            Self::Disabled => "Disabled",
-            Self::Suspended => "Suspended",
-            Self::Quarantined => "Quarantined",
+            Self::Active => "On",
+            Self::Disabled => "Off",
+            Self::Suspended => "Paused",
+            Self::Quarantined => "Stopped",
         }
     }
 }
+
+/// [`ModStatusEntry::reason`] of a mod that the player switched off.
+pub const SWITCHED_OFF_BY_PLAYER: &str = "You switched this mod off";
+
+/// [`ModStatusEntry::trust_level`] of a native plugin. The Mod Status view shows it in yellow.
+pub const FULL_ACCESS: &str = "full access to your PC";
 
 /// One row on the pinned F10 **Mod Status** view.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,9 +56,9 @@ pub struct ModStatusEntry {
     pub disabled_next_boot: bool,
     /// 1-based position in the resolved load order, if active in the boot plan.
     pub load_order_index: Option<usize>,
-    /// Short summary of tiers enabled by this mod (e.g. `"Tier 1+2"`, `"Tier 3 Native"`).
+    /// Short summary of tiers enabled by this mod in plain words (e.g. `"Data files + Script"`).
     pub tier_summary: String,
-    /// Trust/privilege level (`"data"`, `"script"`, `"memory/hooks (native-equivalent)"`, `"native (full access)"`).
+    /// Trust/privilege level in plain words (e.g. `"limited access"`).
     pub trust_level: String,
     /// Notable conflicts involving this mod (e.g. VFS overrides, patch conflicts, keybind collisions).
     pub conflicts: Vec<String>,
