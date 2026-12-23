@@ -103,7 +103,7 @@ jobs:
           set -e
           test "$code" -eq 2 || { echo "expected exit 2 (IDs need review), got $code"; exit 1; }
           run="$(ls -d local/patchday/* | tail -1)"
-          jq -e '.needs_attention == 1 and .counts.repaired == 4' "$run/patch-report.json"
+          jq -e '.needs_attention == 1 and .counts.repaired == 3' "$run/patch-report.json"
           test -f "$work/store/builds/"*/patch_new.exe
           # With the stand-in agent (tests/patchday/claude): its accepts are applied and
           # its edit to the table is undone.
@@ -114,7 +114,7 @@ jobs:
             -Table "$work/b/fablex-ids.json" -StoreDir "$work/store" -Fablex "$fx" -Agent claude -NoPr -Ci \
             -Discover "$shd"
           run="$(ls -d local/patchday/* | tail -1)"
-          jq -e '.needs_attention == 0 and .counts.repaired == 5' "$run/patch-report.json"
+          jq -e '.needs_attention == 0 and .counts.repaired == 4' "$run/patch-report.json"
           grep -q 'Agent triage' "$run/pr-body.md"
           # The cross-check ran, reported counts only, and left the repairs alone.
           jq -e '.schema == "sledgehammer.match-builds/1" and .counts.matched_total > 0' "$run/match-report.json"

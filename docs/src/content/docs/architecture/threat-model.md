@@ -73,7 +73,7 @@ When a mod changes a value through `fablex.addr.write_field`, or a gameplay call
 | :--- | :--- |
 | Writes to code and to read-only data (runs on Windows) | [`reads_and_writes_own_heap_but_not_code`](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-stage/src/memory.rs) |
 | Writes to code in the mock game | [`memory_refuses_code_and_unmapped_writes`](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-addrlib/src/mockworld.rs) |
-| Finds an address inside a function after a game update | [`issue297_patch_pair_refuses_mid_function_zeta_and_resolves_gamma`](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-addrlib/tests/wave4a_addrlib.rs) |
+| Finds an address inside a function after a game update | [`issue297_stale_cache_holding_mid_function_rva_is_not_served`](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-addrlib/tests/wave4a_addrlib.rs) |
 
 **Where it stops:** hooks change game code on purpose, through the hook library. This promise covers value writes only. A write to the wrong piece of ordinary data is still allowed, because FableExt can't know what the data means. Native mods can write anywhere.
 
