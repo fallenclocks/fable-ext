@@ -2091,6 +2091,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         leases: Arc::clone(script_host.leases()),
         morphs: Arc::clone(script_host.morphs()),
         pipelines: Arc::clone(script_host.pipelines()),
+        overlay: Arc::clone(rt.bridge.overlay_ui()),
         interop_state,
         pipeline_state: crate::native_pipelines::NativePipelineState::default(),
         actuator: Some(Arc::new(move |mod_id, name, args| {
@@ -2821,6 +2822,9 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
         let next_frame = store.current_frame().saturating_add(1);
         store.set_current_frame(next_frame);
     }
+
+    // One picture of the keyboard and mouse per frame, for native plugins.
+    rt.bridge.overlay_ui().begin_input_frame();
 
     // Dispatch non-captured key presses collected from the overlay input hook to mod keybinds.
     for (vk_code, scan, mods) in rt.bridge.overlay_ui().drain_pending_key_presses() {

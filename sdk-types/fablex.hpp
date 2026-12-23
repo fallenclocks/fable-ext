@@ -9,7 +9,8 @@
 //     RAII unsubscribe guards), frame-thread marshaling, config, global and per-actor co-save,
 //     capabilities, address IDs, typed field offsets, build info, detours (RAII HookGuard),
 //     interop interfaces, actor leases (RAII LeaseGuard), morph channels, value pipelines
-//     (RAII PipelineGuard), actuators, content records, shared contracts, and domain queries.
+//     (RAII PipelineGuard), actuators, content records, shared contracts, keyboard and
+//     mouse input, and domain queries.
 //   - Every call checks that the running FableExt has that function (an older FableExt has a
 //     shorter table), so a missing one fails cleanly instead of crashing.
 //   - std::string_view in, std::string / std::optional out. No exceptions cross into
@@ -107,6 +108,41 @@ struct LeaseSpec {
   uint32_t priority = 1;  // 0 = low, 1 = normal, 2 = high
   std::string_view tag;
   std::string_view intent;
+};
+
+/// Keyboard and mouse this frame, from `Host::input`. `state` has positions, movement and the
+/// wheel; `events` has every key, button and wheel change in order.
+struct InputFrame {
+  FablexInputState state{};
+  std::vector<FablexInputEvent> events;
+
+  /// True while a key (a Win32 virtual-key code such as 'W' or VK_ESCAPE) is held.
+  bool key_down(uint32_t vk) const noexcept {
+    return vk < 256 && ((state.keys_down[vk / 64] >> (vk % 64)) & 1u) != 0;
+  }
+  /// True in the frame the key goes down, or comes up.
+  bool key_pressed(uint32_t vk) const noexcept { return has(FABLEX_INPUT_EVENT_KEY_DOWN, vk); }
+  bool key_released(uint32_t vk) const noexcept { return has(FABLEX_INPUT_EVENT_KEY_UP, vk); }
+
+  /// True while a mouse button (`FABLEX_MOUSE_*`) is held.
+  bool button_down(uint32_t button) const noexcept {
+    return button < 32 && ((state.buttons_down >> button) & 1u) != 0;
+  }
+  /// True in the frame the button goes down, or comes up.
+  bool button_pressed(uint32_t button) const noexcept {
+    return has(FABLEX_INPUT_EVENT_BUTTON_DOWN, button);
+  }
+  bool button_released(uint32_t button) const noexcept {
+    return has(FABLEX_INPUT_EVENT_BUTTON_UP, button);
+  }
+
+ private:
+  bool has(uint32_t kind, uint32_t code) const noexcept {
+    for (const FablexInputEvent& e : events) {
+      if (e.kind == kind && e.code == code) return true;
+    }
+    return false;
+  }
 };
 
 /// RAII handle that unsubscribes an event callback on destruction.
@@ -853,6 +889,36 @@ class Host {
       return api_->contract_list(api_->host_ctx, buf, cap, len);
     });
   }
+
+  /// Keyboard and mouse this frame. Empty when there is no input to read: the overlay is off,
+  /// no frame has been drawn yet, or this FableExt is older. Call it from `on_tick`.
+  std::optional<InputFrame> input() const {
+    if (!FABLEX_HOST_HAS(api_, input_events)) return std::nullopt;
+    InputFrame frame;
+    frame.state.struct_size = sizeof(FablexInputState);
+    if (api_->input_state(api_->host_ctx, str(mod_id_), &frame.state) != FablexStatus_Ok) {
+      return std::nullopt;
+    }
+    size_t count = 0;
+    FablexStatus st = api_->input_events(api_->host_ctx, str(mod_id_), nullptr, 0, &count);
+    if (st == FablexStatus_ErrBufferTooSmall) {
+      frame.events.resize(count);
+      st = api_->input_events(api_->host_ctx, str(mod_id_), frame.events.data(),
+                              frame.events.size(), &count);
+    }
+    if (st != FablexStatus_Ok) return std::nullopt;
+    return frame;
+  }
+
+  /// Keeps `devices` (`FABLEX_INPUT_KEYBOARD | FABLEX_INPUT_MOUSE`, optionally with
+  /// `FABLEX_INPUT_HIDE_CURSOR`) from the game until the next call; `0` gives them back.
+  FablexStatus capture_input(uint32_t devices) const {
+    if (!FABLEX_HOST_HAS(api_, input_capture)) return FablexStatus_ErrNotFound;
+    return api_->input_capture(api_->host_ctx, str(mod_id_), devices);
+  }
+
+  /// Gives the game its input back.
+  FablexStatus release_input() const { return capture_input(0); }
 
   // Implementation detail, public only so it can be tested.
   static std::optional<std::string> detail_find_top_level(std::string_view text,

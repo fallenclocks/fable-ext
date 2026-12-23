@@ -87,4 +87,4 @@ The input a window's spec asks for is kept from the game while it is open (the c
 - Key and button releases always reach the game, so a key held when the window opened does not stay stuck.
 - If the overlay stops drawing (it was turned off, or the GPU stopped returning frames), open windows close after 3 seconds and the game gets its input back.
 
-Lua windows choose this with `capture_input` in the `fablex.ui.create_window` spec (default `true`; set `false` for a window that should leave game input alone). The effective capture is the union of every open window's.
+Lua windows choose this with `capture_input` in the `fablex.ui.create_window` spec (default `true`; set `false` for a window that should leave game input alone). The effective capture is the union of every open window's and of what native plugins hold ([Input for native plugins](/reference/plugin-input/)).

@@ -33,6 +33,7 @@ mod ffi;
 pub mod field;
 mod fs_util;
 pub mod host;
+pub mod input;
 pub mod interop;
 pub mod keybind;
 pub mod leases;
@@ -40,6 +41,7 @@ pub mod morphs;
 pub mod pairing;
 pub mod pipelines;
 pub mod plugin;
+pub mod vk;
 
 /// Re-export of the underlying C ABI crate (`fablex-abi`).
 pub use fablex_abi as abi;
@@ -94,6 +96,7 @@ pub use field::{FieldOffset, FieldScalar};
 pub use host::{
     EventSubscriptionGuard, HostActorCoSave, HostApi, HostCoSave, KeptHost, MIN_BASE_HOST_API_SIZE,
 };
+pub use input::{InputDevices, InputEvent, InputFrame, MouseButton};
 pub use interop::InterfaceHandler;
 pub use keybind::{KeybindDescriptor, KeybindError, Modifiers};
 pub use leases::{LeaseEvent, LeaseGuard, LeasePriority, LeaseSpec};

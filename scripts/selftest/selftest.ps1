@@ -1296,6 +1296,7 @@ $script:Catalogue = @{
     'mods.native_loaded' = 'Native test plugin loaded'
     'hotreload.lua' = 'Editing a Lua file reloads it in-game'
     'native.hook_roundtrip' = 'Hook install and remove on real game code'
+    'native.input' = 'A native plugin keeps the keyboard from the game and gives it back'
     'console.window' = 'Console window registered and its toggle key hooked'
     'console.lua' = 'Console runs a Lua line typed into it'
     'console.capture' = 'Opening the console takes game input; closing gives it back'

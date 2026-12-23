@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::RwLock;
+use std::time::Instant;
 
 use fablex_sdk::{validate_mod_id, KeybindDescriptor};
 
@@ -14,6 +15,7 @@ use crate::domains::{
     FableUiBridge, InputCaptureState, MenuEvent, MenuEventCallback, UiDrawCallback, UiDrawContext,
 };
 use crate::error::{BridgeError, BridgeResult};
+use crate::plugin_input::{PluginInput, WindowInputUse};
 use crate::types::{CallbackHandle, UiPanelHandle};
 use crate::widgets::{
     validate_window_id, vk, KeyChord, UiWindowHandle, WindowDrawCallback, WindowSpec,
@@ -124,6 +126,9 @@ pub struct OverlayUiRegistry {
     windows: RwLock<WindowTable>,
     pending_key_presses:
         std::sync::Mutex<std::collections::VecDeque<(u16, u16, fablex_sdk::Modifiers)>>,
+    plugin_input: PluginInput,
+    /// `(typing into a window, mouse on a window)` as of the last drawn frame.
+    window_focus: [AtomicBool; 2],
 }
 
 impl Default for OverlayUiRegistry {
@@ -140,6 +145,8 @@ impl Default for OverlayUiRegistry {
             next_window_id: AtomicU64::new(1),
             windows: RwLock::new(WindowTable::default()),
             pending_key_presses: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            plugin_input: PluginInput::default(),
+            window_focus: [AtomicBool::new(false), AtomicBool::new(false)],
         }
     }
 }
@@ -482,8 +489,58 @@ impl OverlayUiRegistry {
         q.drain(..).collect()
     }
 
+    /// Keyboard and mouse as native plugins read and capture them.
+    #[must_use]
+    pub fn plugin_input(&self) -> &PluginInput {
+        &self.plugin_input
+    }
+
+    /// Set by the renderer after each frame: whether the player is typing into a window, and
+    /// whether the mouse is on one (or dragging something that began on one).
+    pub fn set_window_focus(&self, typing: bool, mouse_on_window: bool) {
+        self.window_focus[0].store(typing, Ordering::Release);
+        self.window_focus[1].store(mouse_on_window, Ordering::Release);
+    }
+
+    /// Starts an input frame for native plugins. Call once per tick, before they run.
+    pub fn begin_input_frame(&self) {
+        let mut windows = WindowInputUse::default();
+        {
+            let table = read_lock(&self.windows);
+            for w in table.open_order.iter().filter_map(|h| table.windows.get(h)) {
+                if w.spec.captures_input.keyboard {
+                    windows.keyboard_owners.push(w.mod_id.clone());
+                }
+                if w.spec.captures_input.mouse {
+                    windows.mouse_owners.push(w.mod_id.clone());
+                }
+            }
+            // With no window open, the last drawn frame's answer is out of date.
+            if !table.open_order.is_empty() {
+                windows.typing = self.window_focus[0].load(Ordering::Acquire);
+                windows.mouse_on_window = self.window_focus[1].load(Ordering::Acquire);
+            }
+        }
+        self.plugin_input.begin_frame(Instant::now(), &windows);
+    }
+
+    /// `true` when the overlay should draw a cursor while the mouse is captured: always for a
+    /// window, and for a mod unless it asked to hide it.
+    #[must_use]
+    pub fn wants_cursor(&self) -> bool {
+        let table = read_lock(&self.windows);
+        read_lock(&self.input_capture).mouse
+            || table
+                .open_order
+                .iter()
+                .filter_map(|h| table.windows.get(h))
+                .any(|w| w.spec.captures_input.mouse)
+            || self.plugin_input.wants_cursor()
+    }
+
     /// Input the game must not see right now: what mods requested with
-    /// [`FableUiBridge::set_input_capture`] plus what every open window captures.
+    /// [`FableUiBridge::set_input_capture`] plus what every open window and
+    /// every native plugin ([`Self::plugin_input`]) captures.
     #[must_use]
     pub fn effective_capture(&self) -> InputCaptureState {
         if !self.is_overlay_enabled() {
@@ -498,6 +555,9 @@ impl OverlayUiRegistry {
                 cap.gamepad |= w.spec.captures_input.gamepad;
             }
         }
+        let mods = self.plugin_input.capture_at(Instant::now());
+        cap.keyboard |= mods.keyboard;
+        cap.mouse |= mods.mouse;
         cap
     }
 }
@@ -738,5 +798,47 @@ mod window_tests {
         reg.set_escape_suppressed(false);
         assert!(reg.handle_key(vk::ESCAPE, 0, Modifiers::empty()));
         assert!(!reg.is_window_open("fablex.settings"));
+    }
+
+    #[test]
+    fn plugin_capture_joins_window_capture_and_windows_come_first() {
+        use crate::plugin_input::InputSignal;
+        use fablex_abi::{FABLEX_INPUT_HIDE_CURSOR, FABLEX_INPUT_KEYBOARD, FABLEX_INPUT_MOUSE};
+        let reg = OverlayUiRegistry::default();
+        let input = reg.plugin_input();
+        input.set_available(true);
+        reg.begin_input_frame();
+        input
+            .set_capture("editor", FABLEX_INPUT_MOUSE | FABLEX_INPUT_HIDE_CURSOR)
+            .unwrap();
+        let cap = reg.effective_capture();
+        assert!(cap.mouse && !cap.keyboard);
+        assert!(!reg.wants_cursor());
+
+        // The mod's own window: the mod keeps the mouse, except on the window.
+        reg.register_window("editor", spec("editor.tools", "F7"), noop())
+            .unwrap();
+        reg.set_window_focus(true, true);
+        reg.begin_input_frame();
+        assert_eq!(input.state("editor").unwrap().blocked, 0, "closed");
+        reg.set_window_open("editor.tools", true).unwrap();
+        assert!(reg.wants_cursor() && reg.effective_capture().keyboard);
+        reg.set_window_focus(false, true);
+        reg.begin_input_frame();
+        assert_eq!(input.state("editor").unwrap().blocked, FABLEX_INPUT_MOUSE);
+
+        // Another window on top takes both.
+        reg.register_window("fablex", spec("fablex.console", "Grave"), noop())
+            .unwrap();
+        reg.set_window_open("fablex.console", true).unwrap();
+        reg.set_window_focus(false, false);
+        input.push(InputSignal::Key {
+            vk: 0x41,
+            down: true,
+        });
+        reg.begin_input_frame();
+        let s = input.state("editor").unwrap();
+        assert_eq!(s.blocked, FABLEX_INPUT_KEYBOARD | FABLEX_INPUT_MOUSE);
+        assert_eq!(s.keys_down, [0; 4]);
     }
 }

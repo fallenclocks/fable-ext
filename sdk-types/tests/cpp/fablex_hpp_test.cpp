@@ -243,6 +243,31 @@ FablexStatus fake_contract_list(void*, uint8_t* buf, size_t cap, size_t* len) {
                   cap, len);
 }
 
+uint32_t g_captured = 0;
+
+FablexStatus fake_input_state(void*, FablexStr, FablexInputState* out) {
+  if (out->struct_size < sizeof(FablexInputState)) return FablexStatus_ErrInvalidArg;
+  out->keys_down['W' / 64] = uint64_t{1} << ('W' % 64);
+  out->buttons_down = 1u << FABLEX_MOUSE_RIGHT;
+  out->mouse_x = 12.0f;
+  out->captured = g_captured;
+  return FablexStatus_Ok;
+}
+
+FablexStatus fake_input_events(void*, FablexStr, FablexInputEvent* out, size_t cap,
+                               size_t* count) {
+  *count = 2;
+  if (cap < 2) return FablexStatus_ErrBufferTooSmall;
+  out[0] = FablexInputEvent{FABLEX_INPUT_EVENT_KEY_DOWN, 'W', 0, 0.0f, 0.0f};
+  out[1] = FablexInputEvent{FABLEX_INPUT_EVENT_BUTTON_UP, FABLEX_MOUSE_LEFT, 0, 1.0f, 2.0f};
+  return FablexStatus_Ok;
+}
+
+FablexStatus fake_input_capture(void*, FablexStr, uint32_t devices) {
+  g_captured = devices;
+  return FablexStatus_Ok;
+}
+
 FablexHostApi full_host() {
   FablexHostApi h{};
   h.struct_size = sizeof(FablexHostApi);
@@ -282,6 +307,9 @@ FablexHostApi full_host() {
   h.content_list = fake_content_list;
   h.contract_ask = fake_contract_ask;
   h.contract_list = fake_contract_list;
+  h.input_state = fake_input_state;
+  h.input_events = fake_input_events;
+  h.input_capture = fake_input_capture;
   return h;
 }
 
@@ -473,6 +501,17 @@ int main() {
   auto clist = h.contract_list();
   CHECK(clist.has_value() && clist->find("contract.price") != std::string::npos);
 
+  // Keyboard and mouse.
+  CHECK(h.capture_input(FABLEX_INPUT_MOUSE) == FablexStatus_Ok);
+  auto in = h.input();
+  CHECK(in.has_value() && in->events.size() == 2);
+  CHECK(in->key_down('W') && in->key_pressed('W') && !in->key_released('W'));
+  CHECK(!in->key_down('A') && !in->key_down(100000));
+  CHECK(in->button_down(FABLEX_MOUSE_RIGHT) && in->button_released(FABLEX_MOUSE_LEFT));
+  CHECK(!in->button_pressed(FABLEX_MOUSE_LEFT));
+  CHECK(in->state.mouse_x == 12.0f && in->state.captured == FABLEX_INPUT_MOUSE);
+  CHECK(h.release_input() == FablexStatus_Ok && g_captured == 0);
+
   // An older, shorter host table: functions past its end report "not found" and are
   // never read.
   FablexHostApi old = full_host();
@@ -486,6 +525,8 @@ int main() {
   CHECK(o.run_on_frame_thread([] {}) == FablexStatus_ErrNotFound);
   CHECK(!o.content_get("probe:blade").has_value());
   CHECK(!o.contract_list().has_value());
+  CHECK(!o.input().has_value());
+  CHECK(o.capture_input(0) == FablexStatus_ErrNotFound);
 
   // A default Host does nothing.
   fablex::Host none;

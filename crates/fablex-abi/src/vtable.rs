@@ -109,6 +109,87 @@ pub type FablexPipelineCallbackFn = Option<
     ),
 >;
 
+/// Keyboard and mouse as one mod sees them this frame, filled by `input_state`.
+///
+/// Set `struct_size` before the call. Values change only between frames.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct FablexInputState {
+    /// In: `sizeof(FablexInputState)` of the plugin. Out: how many bytes the host filled.
+    pub struct_size: u32,
+    /// Devices (`FABLEX_INPUT_KEYBOARD`, `FABLEX_INPUT_MOUSE`) kept from the game now, whoever
+    /// asked for it: this mod, another mod or an open window.
+    pub captured: u32,
+    /// Devices a FableExt window is using. This mod sees no keys, buttons, wheel or movement
+    /// of them meanwhile.
+    pub blocked: u32,
+    /// Mouse buttons held: bit `1 << FABLEX_MOUSE_*`.
+    pub buttons_down: u32,
+    /// Keys held, one bit for each virtual-key code: `keys_down[vk / 64] >> (vk % 64) & 1`.
+    pub keys_down: [u64; 4],
+    /// Cursor position in pixels from the left of the game window's client area.
+    pub mouse_x: f32,
+    /// Cursor position in pixels from the top of the game window's client area.
+    pub mouse_y: f32,
+    /// Sideways mouse movement this frame. It goes on when the cursor is at the screen's edge
+    /// if the game reads raw input (then in mouse counts, else in pixels).
+    pub mouse_dx: f32,
+    /// Downward mouse movement this frame, in the unit of `mouse_dx`.
+    pub mouse_dy: f32,
+    /// Sideways wheel movement this frame, in notches.
+    pub wheel_x: f32,
+    /// Wheel movement this frame, in notches; up is positive.
+    pub wheel_y: f32,
+    /// Width of the game window's client area in pixels (`0` until the first frame is drawn).
+    pub client_width: u32,
+    /// Height of the game window's client area in pixels.
+    pub client_height: u32,
+}
+
+impl FablexInputState {
+    /// Nothing held and nothing moved, with `struct_size` set for `input_state`.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>() as u32,
+            captured: 0,
+            blocked: 0,
+            buttons_down: 0,
+            keys_down: [0; 4],
+            mouse_x: 0.0,
+            mouse_y: 0.0,
+            mouse_dx: 0.0,
+            mouse_dy: 0.0,
+            wheel_x: 0.0,
+            wheel_y: 0.0,
+            client_width: 0,
+            client_height: 0,
+        }
+    }
+}
+
+impl Default for FablexInputState {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+/// One key, button or wheel change, returned in order by `input_events`.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, PartialEq)]
+pub struct FablexInputEvent {
+    /// `FABLEX_INPUT_EVENT_*`.
+    pub kind: u32,
+    /// Virtual-key code, or `FABLEX_MOUSE_*` for a button. `0` for the wheel.
+    pub code: u32,
+    /// `FABLEX_MODIFIER_*` bits held when it happened.
+    pub modifiers: u32,
+    /// Buttons: cursor position. Wheel: sideways notches. Keys: `0`.
+    pub x: f32,
+    /// Buttons: cursor position. Wheel: notches, up is positive. Keys: `0`.
+    pub y: f32,
+}
+
 /// Callback scheduled via `run_on_frame_thread` to execute once on FableExt's active
 /// frame thread during the next tick.
 ///
@@ -643,6 +724,57 @@ pub struct FablexHostApi {
             out_len: *mut usize,
         ) -> FablexStatus,
     >,
+    /// Fills `*out_state` with the keyboard and mouse as this mod sees them this frame.
+    /// Set `out_state->struct_size` first.
+    ///
+    /// Reading works whether or not the mod captures input. The Win32 calls
+    /// (`GetAsyncKeyState`, `GetCursorPos`) answer "nothing pressed" while input is captured.
+    ///
+    /// `FablexStatus::ErrDomainUnavailable`: no input here (the overlay is off, or no frame has
+    /// been drawn yet). `FablexStatus::ErrInvalidArg`: `struct_size` is too small. Frame thread
+    /// only. Purely additive: check `struct_size` of this table before calling.
+    pub input_state: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            out_state: *mut FablexInputState,
+        ) -> FablexStatus,
+    >,
+    /// Copies this frame's key, button and wheel changes, oldest first, into `out_events`
+    /// (room for `cap`) and writes how many there are to `*out_count`. The list stays the same
+    /// for the whole frame, so calling twice is safe. Key repeat is left out.
+    ///
+    /// `FablexStatus::ErrBufferTooSmall`: `cap` is less than `*out_count`; nothing was copied.
+    /// `FablexStatus::ErrDomainUnavailable` as for `input_state`. Frame thread only. Purely
+    /// additive: check `struct_size` before calling.
+    pub input_events: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            out_events: *mut FablexInputEvent,
+            cap: usize,
+            out_count: *mut usize,
+        ) -> FablexStatus,
+    >,
+    /// Keeps `devices` (`FABLEX_INPUT_KEYBOARD`, `FABLEX_INPUT_MOUSE`, optionally with
+    /// `FABLEX_INPUT_HIDE_CURSOR`) from the game until the mod calls this again. Each call
+    /// replaces the mod's previous one; `0` gives everything back.
+    ///
+    /// Key and button releases still reach the game. FableExt's own keys (console, settings)
+    /// keep working. The host gives the input back by itself when the plugin is suspended,
+    /// quarantined or unloaded, and for as long as no frames arrive for 3 seconds. Several mods
+    /// may capture at once and all of them see the input: take the `input` lease to agree on one.
+    ///
+    /// `FablexStatus::ErrDomainUnavailable` as for `input_state` (never for `0`).
+    /// `FablexStatus::ErrInvalidArg`: an unknown bit. Frame thread only. Purely additive: check
+    /// `struct_size` before calling.
+    pub input_capture: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            devices: u32,
+        ) -> FablexStatus,
+    >,
 }
 
 impl FablexHostApi {
@@ -692,6 +824,9 @@ impl FablexHostApi {
             content_list: None,
             contract_ask: None,
             contract_list: None,
+            input_state: None,
+            input_events: None,
+            input_capture: None,
         }
     }
 }

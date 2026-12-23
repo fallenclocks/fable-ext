@@ -72,6 +72,8 @@ pub struct NativeHostContext {
     pub morphs: Arc<fablex_script::MorphHost>,
     /// Phase-ordered value pipelines shared with the Lua script host (ABI 0.3).
     pub pipelines: Arc<fablex_scene::PipelineRegistry>,
+    /// Open windows, and the keyboard and mouse input native plugins read and capture.
+    pub overlay: Arc<fablex_bridge_api::OverlayUiRegistry>,
     /// Native interop bookkeeping (which plugin is loading, pending call results).
     pub interop_state: crate::native_interop::NativeInteropState,
     /// Native pipeline handle ownership bookkeeping (`handle -> mod_id`).
@@ -212,6 +214,9 @@ impl NativePluginManager {
             content_list: Some(host_content_list),
             contract_ask: Some(host_contract_ask),
             contract_list: Some(host_contract_list),
+            input_state: Some(crate::native_input::host_input_state),
+            input_events: Some(crate::native_input::host_input_events),
+            input_capture: Some(crate::native_input::host_input_capture),
         });
         Self {
             plugins: Vec::new(),
@@ -411,8 +416,8 @@ impl NativePluginManager {
         }
     }
 
-    /// Removes the mod's native interfaces and ends its leases (undoing their effects, without
-    /// calling it back) so nothing reaches its code any more.
+    /// Removes the mod's native interfaces, gives back the input it captured and ends its leases
+    /// (undoing their effects, without calling it back) so nothing reaches its code any more.
     fn detach_mod_interfaces(&self, mod_id: &str) {
         if let Some(ref ctx) = self.host_ctx {
             let _ = ctx
@@ -420,6 +425,7 @@ impl NativePluginManager {
                 .detach(mod_id, Some(fablex_script::ProviderKind::Native));
             ctx.leases
                 .release_mod(mod_id, fablex_bridge_api::LeaseReleaseReason::Unload);
+            ctx.overlay.plugin_input().release_mod(mod_id);
             crate::native_pipelines::detach_mod(ctx, mod_id);
         }
     }
@@ -747,6 +753,7 @@ impl NativePluginManager {
                         &plugin.mod_id,
                         fablex_bridge_api::LeaseReleaseReason::Quarantine,
                     );
+                    ctx.overlay.plugin_input().release_mod(&plugin.mod_id);
                     ctx.pipelines.set_mod_suspended(&plugin.mod_id, true);
                 }
                 let msg = format!(

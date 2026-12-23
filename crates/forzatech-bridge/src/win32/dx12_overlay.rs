@@ -581,6 +581,7 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
         if input::get_capture_state() != fablex_bridge_api::InputCaptureState::default() {
             input::release_capture_now();
         }
+        input::set_plugins_can_read(false);
         return;
     }
     if raw_swapchain.is_null() {
@@ -607,6 +608,7 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
     if !hwnd.0.is_null() {
         input::attach_hwnd(hwnd);
     }
+    input::set_plugins_can_read(true);
 
     let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
     let swapchain_key = raw_swapchain as usize;
@@ -676,7 +678,7 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
         .as_ref()
         .map(|pump| pump(&mut ctx))
         .unwrap_or_default();
-    input::set_capture_state(capture);
+    input::publish_capture(capture);
     let registry = ui_registry();
 
     let mut give_up = false;
@@ -1086,6 +1088,12 @@ impl OverlayRenderer {
         if !hwnd.0.is_null() {
             let _ = unsafe { GetClientRect(hwnd, &mut rect) };
         }
+        if let Some(reg) = registry {
+            reg.plugin_input().set_client_size(
+                (rect.right - rect.left).max(0) as u32,
+                (rect.bottom - rect.top).max(0) as u32,
+            );
+        }
         let disp_w = (rect.right - rect.left).max(width.max(1) as i32) as f32;
         let disp_h = (rect.bottom - rect.top).max(height.max(1) as i32) as f32;
 
@@ -1103,7 +1111,7 @@ impl OverlayRenderer {
             crate::overlay_imgui::begin_frame_input(
                 io,
                 capture.keyboard || capture.mouse || capture.gamepad,
-                capture.mouse,
+                capture.mouse && registry.is_none_or(OverlayUiRegistry::wants_cursor),
             );
         }
 

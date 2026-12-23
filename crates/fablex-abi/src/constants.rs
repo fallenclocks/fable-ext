@@ -124,6 +124,45 @@ pub const FABLEX_PIPELINE_CLAMP_HAS_MIN: u32 = 1;
 /// `FablexPipelineOutput::clamp_mask` / `pipeline_constant` flag: upper bound is present.
 pub const FABLEX_PIPELINE_CLAMP_HAS_MAX: u32 = 2;
 
+/// Input device bit: keyboard (`input_capture`, `FablexInputState::captured` / `blocked`).
+pub const FABLEX_INPUT_KEYBOARD: u32 = 1;
+/// Input device bit: mouse position, buttons and wheel.
+pub const FABLEX_INPUT_MOUSE: u32 = 2;
+/// `input_capture` flag: while this mod holds the mouse, do not draw FableExt's cursor (the mod
+/// draws its own, or uses only the relative movement). An open window still shows it.
+pub const FABLEX_INPUT_HIDE_CURSOR: u32 = 0x100;
+
+/// `FablexInputEvent::kind`: a key went down. `code` is its Win32 virtual-key code.
+pub const FABLEX_INPUT_EVENT_KEY_DOWN: u32 = 1;
+/// `FablexInputEvent::kind`: a key came up. `code` is its Win32 virtual-key code.
+pub const FABLEX_INPUT_EVENT_KEY_UP: u32 = 2;
+/// `FablexInputEvent::kind`: a mouse button went down. `code` is the button, `x`/`y` the position.
+pub const FABLEX_INPUT_EVENT_BUTTON_DOWN: u32 = 3;
+/// `FablexInputEvent::kind`: a mouse button came up. `code` is the button, `x`/`y` the position.
+pub const FABLEX_INPUT_EVENT_BUTTON_UP: u32 = 4;
+/// `FablexInputEvent::kind`: the wheel moved by `x` (sideways) and `y` (up is positive) notches.
+pub const FABLEX_INPUT_EVENT_WHEEL: u32 = 5;
+
+/// Mouse button number: left.
+pub const FABLEX_MOUSE_LEFT: u32 = 0;
+/// Mouse button number: right.
+pub const FABLEX_MOUSE_RIGHT: u32 = 1;
+/// Mouse button number: middle.
+pub const FABLEX_MOUSE_MIDDLE: u32 = 2;
+/// Mouse button number: first side button.
+pub const FABLEX_MOUSE_X1: u32 = 3;
+/// Mouse button number: second side button.
+pub const FABLEX_MOUSE_X2: u32 = 4;
+
+/// `FablexInputEvent::modifiers` bit: Ctrl.
+pub const FABLEX_MODIFIER_CTRL: u32 = 1;
+/// `FablexInputEvent::modifiers` bit: Shift.
+pub const FABLEX_MODIFIER_SHIFT: u32 = 2;
+/// `FablexInputEvent::modifiers` bit: Alt.
+pub const FABLEX_MODIFIER_ALT: u32 = 4;
+/// `FablexInputEvent::modifiers` bit: Windows key.
+pub const FABLEX_MODIFIER_SUPER: u32 = 8;
+
 /// Exported C symbol name required on Tier 3 native plugin dynamic libraries.
 pub const FABLEX_PLUGIN_ENTRY_SYMBOL: &str = "fablex_plugin_entry";
 

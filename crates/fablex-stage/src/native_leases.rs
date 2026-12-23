@@ -276,6 +276,7 @@ mod tests {
             leases: Arc::clone(&leases),
             morphs: crate::native_morphs::test_morph_host(),
             pipelines: Arc::new(fablex_scene::PipelineRegistry::new()),
+            overlay: Arc::default(),
             interop_state: crate::native_interop::NativeInteropState::default(),
             pipeline_state: crate::native_pipelines::NativePipelineState::default(),
             actuator: None,

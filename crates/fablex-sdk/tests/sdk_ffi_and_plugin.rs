@@ -205,6 +205,9 @@ impl FakeHostState {
             content_list: None,
             contract_ask: None,
             contract_list: None,
+            input_state: None,
+            input_events: None,
+            input_capture: None,
         }
     }
 
