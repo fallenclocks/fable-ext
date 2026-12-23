@@ -30,7 +30,7 @@ The runner appends flushed JSON lines to `FableExtMods/_runtime/selftest/results
 
 * A case is marked `started` only when the runner begins work on it, so if the game dies the last started case without a result names what was running.
 * World-dependent cases wait for `on_world_ready`, otherwise they `SKIP` with "world not loaded". The stand-in has no real world hook yet, so `dev.world_ready_after_frames` fires it.
-* `world.hook` checks where world-ready came from: `PASS` when the `game.world_loaded` lifecycle hook fired it, `SKIP` when the ID table has no `game.world_loaded` for this build (the stand-in, and Fable before its IDs are picked), `FAIL` when the hook is installed but the frame-count fallback fired first.
+* `world.hook` checks where world-ready came from: `PASS` when the `game.world_loaded` lifecycle hook fired it, `SKIP` when the ID table has no `game.world_loaded` for this build. The self-test always makes its own stand-in table, which never has it, so this case is `SKIP` in every game. The [gameplay tests](/architecture/gameplay-tests/) use the real table and start only when the hook fires, `FAIL` when the hook is installed but the frame-count fallback fired first.
 * `explorer.index` builds the Game Object Explorer's type index from the game's own RTTI in the background: `PASS` with the type and ID counts once it is done and a read of the game's image header through checked memory works, `SKIP` when the game has no MSVC RTTI, `FAIL` on an indexing or memory error. Nothing is written to game memory.
 * `integrity.inline_hook` patches one function of the EXE with a hook that only calls the original, then watches the patched bytes for 300 frames. `integrity.vtable_hook` does the same with one vtable entry and changes no code. Both `PASS` when the game keeps running, and the detail answers the question they exist for: `no reads seen`, or `reads seen from` the place that read the code. A game that reads its own code may react to hooks later than the test runs. The watch uses a hardware breakpoint in each thread, so it can't see reads from the Windows kernel or another process. If the game closes, the case that was running is the last one marked `started`. `integrity.vtable_hook` skips when the EXE has no MSVC RTTI, `integrity.inline_hook` when `[safety] block_game_hooks` is on.
 * `frame.cost` runs last. It measures FableExt's own time per frame for 180 frames with the test mods and 180 frames with all mods paused, and fails when the median with mods is above 2 ms. The time between frames is in the detail for comparison only.
@@ -69,7 +69,7 @@ The Sledgehammer gate runs the self-test and the overlay check in Cyberpunk 2077
 | `setup.recon_imports_version_dll` | PASS | PASS or SKIP (backlot's `version.dll` proxy loads in RDR2) | PASS or SKIP | PASS or SKIP |
 | `boot.stage0`, `boot.build_identity`, `boot.broken_mod_isolated` | PASS | Expected PASS | Expected PASS | Expected PASS |
 | `boot.safety_armed` | PASS | Expected PASS (Story Mode; the gate does not know Rockstar's online anti-cheat, so the run stays offline) | Arms, because the gate does not recognise Playground's anti-cheat. The firewall rule is the real gate | Expected PASS |
-| `addr.*`, `lua.addr`, `native.resolve_unknown`, `native.resolve_id` | PASS | Expected PASS (stand-in table made from the EXE) | Expected PASS (stand-in table) | Stand-in until the Fable ID table exists |
+| `addr.*`, `lua.addr`, `native.resolve_unknown`, `native.resolve_id` | PASS | Expected PASS (stand-in table made from the EXE) | Expected PASS (stand-in table) | Expected PASS (stand-in table) |
 | `lua.addr_call`, `lua.hook_threads` | PASS, or SKIP if the EXE has no function that only returns 1 | Same | Same | Same |
 | `native.hook_roundtrip`, `native.hook_outside_exe_refused` | PASS | Expected PASS. Risk: RDR2's code protection may notice a hook on its entry point | Expected PASS. Risk: FH6's anti-tamper may notice it | Expected PASS |
 | `frame.*` | PASS | Expected PASS on DirectX 12 only (the profile refuses Vulkan) | Expected PASS | Expected PASS |
@@ -77,8 +77,8 @@ The Sledgehammer gate runs the self-test and the overlay check in Cyberpunk 2077
 | `mods.*`, `hotreload.lua`, `lua.*` (but `lua.addr`), `native.handshake`, `native.build_info`, `native.tick`, canaries | PASS (canaries FAIL) | Expected PASS | Expected PASS | Expected PASS |
 | `console.*` | SKIP outside the overlay scenario, PASS in it | Same | Same | Same |
 | `explorer.index` | PASS | PASS, or SKIP if the EXE has no MSVC RTTI | Expected PASS (ForzaTech has RTTI) | Expected PASS |
-| `world.ready`, `lua.world_ready`, `cosave.disk_roundtrip` | PASS (frame-count stand-in) | Expected PASS (frame-count stand-in) | Expected PASS (frame-count stand-in) | PASS from the real hook once IDs exist |
-| `world.hook` | SKIP (no `game.world_loaded` ID) | SKIP | SKIP | PASS once `game.world_loaded` is in the ID table |
+| `world.ready`, `lua.world_ready`, `cosave.disk_roundtrip` | PASS (frame-count stand-in) | Expected PASS (frame-count stand-in) | Expected PASS (frame-count stand-in) | Expected PASS (frame-count stand-in) |
+| `world.hook` | SKIP (no `game.world_loaded` ID) | SKIP | SKIP | SKIP (stand-in table) |
 | `domains.contract` | SKIP (mock-backed domains) | SKIP | SKIP | SKIP until the Fable bridge is real |
 | `late_boot.fallback_thread` | PASS | Expected PASS (the switch is a file, so the Rockstar launcher does not drop it) | Expected PASS | Expected PASS |
 | `crash.*` | PASS (`CrashMayHang`) | Expected PASS (`CrashMayHang` until confirmed) | Expected PASS (`CrashMayHang` until confirmed) | Expected PASS |
