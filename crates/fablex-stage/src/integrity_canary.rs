@@ -51,6 +51,27 @@ fn describe(readers: &[String], reads: u64, frames: u64, watched: usize, busy: u
     out
 }
 
+// DR6 bits: breakpoint 0 hit, and every other cause (breakpoints 1 to 3, a register access, a
+// single step).
+const DR6_SLOT0: u64 = 1;
+const DR6_OTHER_CAUSES: u64 = 0b1110 | 1 << 13 | 1 << 14;
+
+/// Whether a single-step exception comes from the canary's breakpoint. `ours` are the addresses
+/// it has watched. `just_changed` says that it set or removed a breakpoint a moment ago.
+///
+/// A thread can hit the breakpoint and be suspended before Windows has copied its registers. If
+/// the breakpoint is set or removed then, the exception arrives with the new registers: without
+/// a cause, and after a removal without the address. Nobody else handles it, so the game would
+/// close.
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
+fn is_our_breakpoint(dr0: u64, dr6: u64, ours: [u64; 2], just_changed: bool) -> bool {
+    let known = dr0 != 0 && ours.contains(&dr0);
+    if dr6 & DR6_SLOT0 != 0 && known {
+        return true;
+    }
+    just_changed && dr6 & (DR6_SLOT0 | DR6_OTHER_CAUSES) == 0 && (known || dr0 == 0)
+}
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[allow(unsafe_code)]
 mod windows_x64 {
@@ -76,12 +97,13 @@ mod windows_x64 {
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     };
     use windows::Win32::System::Memory::{VirtualProtect, PAGE_PROTECTION_FLAGS, PAGE_READWRITE};
+    use windows::Win32::System::SystemInformation::GetTickCount64;
     use windows::Win32::System::Threading::{
         GetCurrentProcessId, GetCurrentThreadId, OpenThread, ResumeThread, SuspendThread,
         THREAD_GET_CONTEXT, THREAD_SET_CONTEXT, THREAD_SUSPEND_RESUME,
     };
 
-    use super::{describe, CASE_INLINE, CASE_VTABLE};
+    use super::{describe, is_our_breakpoint, CASE_INLINE, CASE_VTABLE, DR6_SLOT0};
     use crate::addressing::{platform_backend_for, HookBackend};
     use crate::selftest::{mark_started, runtime_result, waits_for, Status};
 
@@ -100,6 +122,14 @@ mod windows_x64 {
 
     /// Watched address, kept after a watch ends so a late report is still recognised.
     static WATCHED: AtomicU64 = AtomicU64::new(0);
+    /// The address watched before that one.
+    static WATCHED_BEFORE: AtomicU64 = AtomicU64::new(0);
+    /// `false` while breakpoints are being removed and after.
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    /// When a breakpoint was last set or removed, in milliseconds since Windows started.
+    static CHANGED_AT: AtomicU64 = AtomicU64::new(0);
+    /// How long after such a change an exception may still arrive with changed registers.
+    const LATE_MS: u64 = 1000;
     static READS: AtomicU64 = AtomicU64::new(0);
     /// Where the first different reads came from.
     static READERS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
@@ -108,7 +138,16 @@ mod windows_x64 {
     const DR7_SLOT0_ENABLED: u64 = 0b11;
     const DR7_SLOT0_MASK: u64 = 0xF_0003;
     const DR7_SLOT0_ON: u64 = 1 | (0b11 << 16) | (0b10 << 18);
-    const DR6_SLOT0: u64 = 1;
+
+    /// Starts to accept hits on `address`.
+    fn activate(address: u64) {
+        let before = WATCHED.load(Ordering::Acquire);
+        if before != address {
+            WATCHED_BEFORE.store(before, Ordering::Release);
+            WATCHED.store(address, Ordering::Release);
+        }
+        ACTIVE.store(true, Ordering::Release);
+    }
 
     /// Notes a hit of our breakpoint and continues; everything else goes to the next handler.
     /// Runs in the reading thread, so it only touches atomics.
@@ -120,15 +159,28 @@ mod windows_x64 {
             let info = &*info;
             (&*info.ExceptionRecord, &mut *info.ContextRecord)
         };
+        if record.ExceptionCode != EXCEPTION_SINGLE_STEP {
+            return CONTINUE_SEARCH;
+        }
         let watched = WATCHED.load(Ordering::Acquire);
-        if record.ExceptionCode != EXCEPTION_SINGLE_STEP
-            || watched == 0
-            || context.Dr6 & DR6_SLOT0 == 0
-            || context.Dr0 != watched
-        {
+        let ours = [watched, WATCHED_BEFORE.load(Ordering::Acquire)];
+        let changed_at = CHANGED_AT.load(Ordering::Acquire);
+        // SAFETY: plain call that only reads a counter.
+        let just_changed =
+            changed_at != 0 && unsafe { GetTickCount64() }.saturating_sub(changed_at) < LATE_MS;
+        if !is_our_breakpoint(context.Dr0, context.Dr6, ours, just_changed) {
             return CONTINUE_SEARCH;
         }
         context.Dr6 &= !DR6_SLOT0;
+        if context.Dr0 != watched || !ACTIVE.load(Ordering::Acquire) {
+            // Continuing may restore the registers from `context`, which would bring a removed
+            // breakpoint back.
+            if context.Dr0 != 0 {
+                context.Dr0 = 0;
+                context.Dr7 &= !DR7_SLOT0_MASK;
+            }
+            return CONTINUE_EXECUTION;
+        }
         READS.fetch_add(1, Ordering::Relaxed);
         for slot in &READERS {
             match slot.compare_exchange(0, context.Rip, Ordering::AcqRel, Ordering::Acquire) {
@@ -159,7 +211,10 @@ mod windows_x64 {
         let Ok(thread) = (unsafe { OpenThread(access, false, thread_id) }) else {
             return Set::Gone;
         };
-        let ours = WATCHED.load(Ordering::Acquire);
+        let ours = [
+            WATCHED.load(Ordering::Acquire),
+            WATCHED_BEFORE.load(Ordering::Acquire),
+        ];
         let mut context = AlignedContext(CONTEXT {
             ContextFlags: CONTEXT_DEBUG_REGISTERS_AMD64,
             ..CONTEXT::default()
@@ -175,7 +230,7 @@ mod windows_x64 {
                 } else {
                     let c = &mut context.0;
                     let in_use = c.Dr7 & DR7_SLOT0_ENABLED != 0;
-                    if in_use && c.Dr0 != ours {
+                    if in_use && !ours.contains(&c.Dr0) {
                         Set::Busy
                     } else {
                         c.Dr0 = address.unwrap_or(0);
@@ -184,6 +239,7 @@ mod windows_x64 {
                         if address.is_some() {
                             c.Dr7 |= DR7_SLOT0_ON;
                         }
+                        CHANGED_AT.store(GetTickCount64(), Ordering::Release);
                         if SetThreadContext(thread, &context.0).is_ok() {
                             Set::Done
                         } else {
@@ -253,7 +309,7 @@ mod windows_x64 {
             for slot in &READERS {
                 slot.store(0, Ordering::Release);
             }
-            WATCHED.store(address, Ordering::Release);
+            activate(address);
             let stop = Arc::new(AtomicBool::new(false));
             let watched = Arc::new(AtomicUsize::new(0));
             let busy = Arc::new(AtomicUsize::new(0));
@@ -277,6 +333,7 @@ mod windows_x64 {
                             }
                             std::thread::sleep(THREAD_SCAN);
                         }
+                        ACTIVE.store(false, Ordering::Release);
                         for id in other_threads() {
                             set_breakpoint(id, None);
                         }
@@ -674,10 +731,11 @@ mod windows_x64 {
                 }
                 let thread = id.load(Ordering::Acquire) as u32;
                 Watch::install_handler();
-                WATCHED.store(address, Ordering::Release);
                 for _ in 0..20 {
+                    activate(address);
                     set_breakpoint(thread, Some(address));
                     std::thread::yield_now();
+                    ACTIVE.store(false, Ordering::Release);
                     set_breakpoint(thread, None);
                 }
                 stop.store(true, Ordering::Release);
@@ -717,7 +775,28 @@ mod windows_x64 {
 
 #[cfg(test)]
 mod tests {
-    use super::describe;
+    use super::{describe, is_our_breakpoint};
+
+    #[test]
+    fn a_hit_is_ours_even_when_the_breakpoint_just_changed() {
+        const OURS: [u64; 2] = [0x1000, 0x2000];
+        const STEP: u64 = 1 << 14;
+        // A normal hit, and one of the address watched before.
+        assert!(is_our_breakpoint(0x1000, 1, OURS, false));
+        assert!(is_our_breakpoint(0x2000, 1, OURS, false));
+        // Removed or set again while the hit was on its way.
+        assert!(is_our_breakpoint(0, 0, OURS, true));
+        assert!(is_our_breakpoint(0x1000, 0, OURS, true));
+        // The same registers long after are not ours, for example an `int1` of the game.
+        assert!(!is_our_breakpoint(0, 0, OURS, false));
+        assert!(!is_our_breakpoint(0x1000, 0, OURS, false));
+        // Someone else's breakpoint or single step, also right after a change.
+        assert!(!is_our_breakpoint(0x3000, 1, OURS, true));
+        assert!(!is_our_breakpoint(0, 0b10, OURS, true));
+        assert!(!is_our_breakpoint(0, STEP, OURS, true));
+        // Nothing was watched yet.
+        assert!(!is_our_breakpoint(0, 1, [0, 0], false));
+    }
 
     #[test]
     fn the_detail_names_readers_and_gaps() {
