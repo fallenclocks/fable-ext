@@ -386,21 +386,20 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
     ) -> list[_DiagnoseProblem]:
         cli_bin = self._find_fablex_binary(game_dir, mods_dir)
         if cli_bin is None:
-            searched = []
-            if mods_dir is not None:
-                searched.append(str(mods_dir / "_bin"))
-            searched.append("FABLEX_BIN")
-            searched.append("PATH")
+            last_boot = self._read_last_boot(mods_dir, overwrite_dir)
+            if last_boot is not None:
+                return self.last_boot_problems(last_boot)
             return [
                 _DiagnoseProblem(
                     short_desc="FableExt CLI ('fablex') not found — preflight checks disabled",
                     full_desc=(
                         "What failed: Could not locate the 'fablex' CLI executable.\n"
-                        f"Searched locations: {', '.join(searched)}\n"
+                        "Searched: the 'fablex_cli_path' setting, FABLEX_BIN and PATH\n"
                         "Why: MO2 uses 'fablex check --json' to detect .bxml patch conflicts, "
                         "manifest errors, missing RPG domains, and dependency cycles before launch.\n"
-                        "How to fix: Install fablex into FableExtMods/_bin/, add it to PATH, "
-                        "or configure 'fablex_cli_path' in FableExt Diagnostics plugin settings."
+                        "How to fix: Start the game once, and this list shows what FableExt "
+                        "reported. To check before a start, set 'fablex_cli_path' in the FableExt "
+                        "Diagnostics settings, or add fablex to PATH."
                     ),
                 )
             ]
@@ -486,7 +485,7 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
         if include_info:
             allowed_severities.add("info")
 
-        problems: list[_DiagnoseProblem] = []
+        problems: list[_DiagnoseProblem] = self.switched_off_problems(payload)
         raw_diags = payload.get("diagnostics", [])
         if isinstance(raw_diags, list):
             for diag in raw_diags:
@@ -613,6 +612,64 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
                 _DiagnoseProblem(short_desc=f"FableExt install: {title}", full_desc="\n".join(lines))
             )
         return problems
+
+    @staticmethod
+    def _read_last_boot(mods_dir: Path | None, overwrite_dir: Path | None) -> dict[str, Any] | None:
+        """The newest ``_runtime/logs/last_boot.json``: MO2 puts it in Overwrite."""
+        newest: tuple[float, dict[str, Any]] | None = None
+        for root in (overwrite_dir, mods_dir):
+            if root is None:
+                continue
+            path = root / "_runtime" / "logs" / "last_boot.json"
+            try:
+                written = path.stat().st_mtime
+                record = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(record, dict) and (newest is None or written > newest[0]):
+                newest = (written, record)
+        return newest[1] if newest else None
+
+    @staticmethod
+    def last_boot_problems(record: dict[str, Any]) -> list[_DiagnoseProblem]:
+        """The mods that an error kept off at the last game start, from ``last_boot.json``."""
+        disabled = record.get("disabled_mods")
+        if not isinstance(disabled, dict) or not disabled:
+            return []
+        reasons = record.get("disabled_reasons")
+        if not isinstance(reasons, dict):
+            reasons = {}
+        lines = ["FableExt kept these mods off at the last game start:"]
+        for mod_id, codes in sorted(disabled.items()):
+            code = ", ".join(str(c) for c in codes) if isinstance(codes, list) else ""
+            reason = str(reasons.get(mod_id) or "see the FableExt log")
+            lines.append(f"- {mod_id}: {reason}" + (f" ({code})" if code else ""))
+        return [
+            _DiagnoseProblem(
+                short_desc=f"Off at the last game start: {', '.join(sorted(disabled))}",
+                full_desc="\n".join(lines),
+            )
+        ]
+
+    @staticmethod
+    def switched_off_problems(payload: dict[str, Any]) -> list[_DiagnoseProblem]:
+        """The mods that will not load, from ``switched_off`` in ``fablex check --json``."""
+        raw = payload.get("switched_off")
+        if not isinstance(raw, dict) or not raw:
+            return []
+        lines = ["These mods will be off when the game starts:"]
+        for mod_id, off in sorted(raw.items()):
+            if not isinstance(off, dict):
+                continue
+            kept = f" '{off['kept']}' stays on." if off.get("kept") else ""
+            code = f" ({off['code']})" if off.get("code") else ""
+            lines.append(f"- {mod_id}: {off.get('reason') or ''}{kept}{code}")
+        return [
+            _DiagnoseProblem(
+                short_desc=f"Will be off when the game starts: {', '.join(sorted(raw))}",
+                full_desc="\n".join(lines),
+            )
+        ]
 
     @staticmethod
     def mature_mods(payload: dict[str, Any]) -> list[str]:

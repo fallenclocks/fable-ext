@@ -87,13 +87,16 @@ function diagnosticsFromRuntimeLogs({ modsDir, fsLike = fs, includeWarnings = tr
           });
         }
       } else if (boot && boot.disabled_mods && typeof boot.disabled_mods === 'object') {
+        const reasons = boot.disabled_reasons && typeof boot.disabled_reasons === 'object' ? boot.disabled_reasons : {};
         for (const [modId, rawCodes] of Object.entries(boot.disabled_mods)) {
           const codes = Array.isArray(rawCodes) ? rawCodes.map(String) : [];
           const code = codes[0] || 'FX-E407';
           pushUnique({
             code,
             severity: mapLevelToSeverity('warn', code),
-            what: `${modId} disabled during the last launch (${codes.join(', ') || code})`,
+            what: typeof reasons[modId] === 'string' && reasons[modId]
+              ? `'${modId}' was off at the last game start: ${reasons[modId]}`
+              : `'${modId}' was off at the last game start (${codes.join(', ') || code})`,
             mods: [modId],
           });
         }

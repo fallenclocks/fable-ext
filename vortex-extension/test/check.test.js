@@ -133,3 +133,14 @@ test('staging content rating reads mod manifests', () => {
   assert.strictEqual(c.stagingContentRating('/missing', fsLike), 'general');
   assert.strictEqual(c.ratingFromManifestText('not json'), 'general');
 });
+
+test('switched_off names the mods that will be off and the one that stays', () => {
+  const off = { b: { code: 'FX-E209', reason: 'Cannot be used with a.', kept: 'a' }, c: { code: 'FX-E102', reason: 'Needs b.' } };
+  const r = c.parseReport(JSON.stringify({ ...REPORT, switched_off: off }), 1, '').report;
+  const text = c.formatReportText(r.diagnostics, r.contentRatings, r.switchedOff);
+  assert.ok(text.includes("- b: Cannot be used with a. 'a' stays on. (FX-E209)"), text);
+  assert.ok(text.includes('- c: Needs b. (FX-E102)'), text);
+  assert.ok(c.notificationFor(r.diagnostics, r.switchedOff).message.endsWith('b, c'));
+  // An older fablex does not send the field.
+  assert.deepStrictEqual(parse().switchedOff, []);
+});

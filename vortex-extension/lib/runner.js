@@ -47,7 +47,7 @@ function runCheck({ modsDir, explicitPath, includeWarnings = true, includeInfo =
       if (exitCode !== 0 && !diagnostics.length && parsed.report.diagnostics.length === 0) {
         problems.push({ severity: 'warning', short: `fablex check failed with exit code ${exitCode}`, long: `Stderr: ${parsed.report.stderr.slice(0, 600) || '<empty>'}` });
       }
-      resolve({ problems, diagnostics, contentRatings: parsed.report.contentRatings });
+      resolve({ problems, diagnostics, contentRatings: parsed.report.contentRatings, switchedOff: parsed.report.switchedOff });
     });
   });
 }

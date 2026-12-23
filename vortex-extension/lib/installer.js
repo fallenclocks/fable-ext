@@ -84,6 +84,17 @@ function toCopy(source, destination) {
   };
 }
 
+// The archive's own path of a manifest.json that is at the top, or directly in its only folder.
+function rootManifestPath(files) {
+  const entries = (Array.isArray(files) ? files : [])
+    .map((orig) => ({ orig: String(orig), norm: normalizeRelPath(orig) }))
+    .filter((e) => isSafeRelPath(e.norm));
+  const tops = new Set(entries.map((e) => e.norm.split('/')[0]));
+  const found = entries.find((e) => e.norm.toLowerCase() === 'manifest.json')
+    || (tops.size === 1 && entries.find((e) => /^[^/]+\/manifest\.json$/i.test(e.norm)));
+  return found ? found.orig : '';
+}
+
 // Plans Vortex copy instructions from normalized archive file list.
 // `options.modIdHint` or `options.manifestJsonText` resolves top-level `manifest.json` zips.
 function planInstall(files, options = {}) {
@@ -105,7 +116,8 @@ function planInstall(files, options = {}) {
     if (
       low !== 'fableextmods' &&
       !FRAMEWORK_DIRS.has(low) &&
-      !hasDirectManifest &&
+      // `Swords/manifest.json`: a folder name FableExt cannot use, so the manifest names the mod.
+      !(hasDirectManifest && isValidModId(only)) &&
       entries.every((e) => e.norm.includes('/'))
     ) {
       prefix = `${only}/`;
@@ -231,5 +243,6 @@ module.exports = {
   isValidModId,
   sanitizeModId,
   detectSupported,
+  rootManifestPath,
   planInstall,
 };

@@ -69,9 +69,9 @@ Every FableExt message carries a code such as `FX-E304`. Run `fablex explain FX-
 
 ### `FX-E101`: A mod is not installed correctly, or its manifest.json is broken
 
-FableExt could not read one mod's manifest.json, the folder name does not match the mod's id, or the mod is installed twice. That mod is not loaded.
+FableExt could not read one mod's manifest.json, the folder name does not match the mod's id, or the mod is installed more than once. A mod with a broken manifest is not loaded. Of several copies, the newest is loaded.
 
-1. Make sure the mod is installed as FableExtMods/<mod_id>/manifest.json, not one folder deeper (a common unzip mistake), and that there is only one folder for it. If the message says the mod is installed twice, delete the older folder.
+1. Make sure the mod is installed as FableExtMods/<mod_id>/manifest.json, not one folder deeper (a common unzip mistake), and that there is only one folder for it. If the message says the mod is installed more than once, delete the folder it says is ignored.
 2. Reinstall the mod with Vortex or MO2 instead of copying files by hand.
 3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
@@ -896,11 +896,11 @@ Scripts will not run. This usually means another overlay or graphics wrapper got
 
 1. Remove `runtime` under `[core]` in FableExtMods/_config/fablex.toml, or set it to "sledgehammer".
 
-### `FX-W005`: The settings file has a mistake, so your settings are not used
+### `FX-W005`: The settings file has a mistake
 
-FableExt could not read FableExtMods/_config/fablex.toml, so it runs with its default settings. Mods work as usual.
+FableExt could not read FableExtMods/_config/fablex.toml, so it runs with its default settings, or the file has a setting that FableExt does not know, which does nothing. The message says which. Mods work as usual.
 
-1. Open FableExtMods/_config/fablex.toml in Notepad and fix the line named in the message. Text needs "quotes"; true, false and numbers don't.
+1. Open FableExtMods/_config/fablex.toml in Notepad and fix the line named in the message. If it suggests a name, use that one. Text needs "quotes"; true, false and numbers don't.
 2. Not sure what is wrong? Rename the file; FableExt makes a new one with the default settings at the next start.
 
 ### `FX-W050`: The console hotkey setting is invalid

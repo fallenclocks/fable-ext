@@ -11,6 +11,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use fablex_scene::config_keys::{unknown_settings, UnknownSetting};
 use fablex_scene::safety_config::{read_config_text, SafetySwitches};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1053,6 +1054,7 @@ fn check_release_hashes(game_dir: &Path, mods_dir: &Path) -> Option<DoctorCheck>
 struct RuntimeConfig {
     exists: bool,
     parse_error: Option<String>,
+    unknown_settings: Vec<UnknownSetting>,
     allowed_exes: Option<Vec<String>>,
     safety: SafetySwitches,
     selftest: bool,
@@ -1073,6 +1075,7 @@ impl RuntimeConfig {
         match toml::from_str::<toml::Value>(&raw) {
             Err(e) => cfg.parse_error = Some(e.to_string().lines().next().unwrap_or("").to_owned()),
             Ok(v) => {
+                cfg.unknown_settings = unknown_settings(&raw);
                 cfg.allowed_exes = v
                     .get("boot")
                     .and_then(|b| b.get("allowed_exes"))
@@ -1121,6 +1124,19 @@ fn check_config(
             .detail(err.clone())
             .code("FX-W005")
             .fix("Fix the line above, or delete the file to go back to the defaults.");
+    }
+    if !cfg.unknown_settings.is_empty() {
+        let typo = cfg.unknown_settings.iter().any(|u| u.suggestion.is_some());
+        if typo {
+            c.status = Status::Warn;
+            c.title = "_config/fablex.toml has a misspelled setting, which does nothing".to_owned();
+            c = c
+                .code("FX-W005")
+                .fix("Correct the name on the line above. The file's other settings work.");
+        }
+        for unknown in &cfg.unknown_settings {
+            c = c.detail(unknown.to_string());
+        }
     }
     if cfg.safety.kill_switch_invalid {
         c.status = Status::Warn;

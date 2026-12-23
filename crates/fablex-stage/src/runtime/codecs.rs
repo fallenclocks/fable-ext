@@ -1,6 +1,7 @@
 //! Data codecs and patched-document serializers.
 
 use super::*;
+use fablex_scene::ModTrustLevel;
 
 /// Pluggable serializer converting a patched [`DataDocument`] into engine container bytes
 /// keyed by target virtual-path extension (`.bxml` today; swap or add retail codecs at launch).
@@ -102,18 +103,27 @@ fn summarize_tiers(m: &ResolvedMod, has_lua: bool) -> String {
         .as_ref()
         .is_some_and(|t| !t.plugins.is_empty());
     if has_t1 {
-        parts.push("Tier 1 Data");
+        parts.push("Data files");
     }
     if has_lua {
-        parts.push("Tier 2 Lua");
+        parts.push("Script");
     }
     if has_t3 {
-        parts.push("Tier 3 Native");
+        parts.push("Native plugin");
     }
     if parts.is_empty() {
-        "Data".to_owned()
+        "Data files".to_owned()
     } else {
         parts.join(" + ")
+    }
+}
+
+/// What a mod can reach, in words for players.
+fn access_summary(level: ModTrustLevel) -> &'static str {
+    match level {
+        ModTrustLevel::Sandboxed => "limited access",
+        ModTrustLevel::GameMemoryAccess => "can change how the game works",
+        ModTrustLevel::Native => fablex_settings_menu::FULL_ACCESS,
     }
 }
 
@@ -158,7 +168,7 @@ pub(super) fn build_settings_mod_catalog(
                 order_pos.get(m.mod_id.as_str()).copied()
             },
             tier_summary: summarize_tiers(m, has_lua),
-            trust_level: m.manifest.trust_level().display_label().to_owned(),
+            trust_level: access_summary(m.manifest.trust_level()).to_owned(),
             conflicts: rt
                 .boot_conflicts
                 .get(&m.mod_id)
@@ -190,10 +200,9 @@ pub(super) fn build_settings_mod_catalog(
         let trust_level = parsed_mf
             .as_ref()
             .and_then(|v| serde_json::from_value::<fablex_scene::ModManifest>(v.clone()).ok())
-            .map_or_else(
-                || "unknown".to_owned(),
-                |mf| mf.trust_level().display_label().to_owned(),
-            );
+            .map_or_else(String::new, |mf| {
+                access_summary(mf.trust_level()).to_owned()
+            });
         out.push(crate::settings_menu::ModCatalogEntry {
             mod_id: mod_id.clone(),
             name,
@@ -204,9 +213,9 @@ pub(super) fn build_settings_mod_catalog(
             has_lua,
             load_order_index: None,
             tier_summary: if has_lua {
-                "Tier 2 Lua".to_owned()
+                "Script".to_owned()
             } else {
-                "Data".to_owned()
+                "Data files".to_owned()
             },
             trust_level,
             conflicts: rt.boot_conflicts.get(mod_id).cloned().unwrap_or_default(),

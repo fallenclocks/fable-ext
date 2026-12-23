@@ -59,8 +59,8 @@ macro_rules! help {
 pub const CATALOG: &[CodeHelp] = &[
     // FX-E1xx: manifests, dependencies, load order.
     help!("FX-E101", Author, "A mod is not installed correctly, or its manifest.json is broken",
-        "FableExt could not read one mod's manifest.json, the folder name does not match the mod's id, or the mod is installed twice. That mod is not loaded.",
-        ["Make sure the mod is installed as FableExtMods/<mod_id>/manifest.json, not one folder deeper (a common unzip mistake), and that there is only one folder for it. If the message says the mod is installed twice, delete the older folder.",
+        "FableExt could not read one mod's manifest.json, the folder name does not match the mod's id, or the mod is installed more than once. A mod with a broken manifest is not loaded. Of several copies, the newest is loaded.",
+        ["Make sure the mod is installed as FableExtMods/<mod_id>/manifest.json, not one folder deeper (a common unzip mistake), and that there is only one folder for it. If the message says the mod is installed more than once, delete the folder it says is ignored.",
          "Reinstall the mod with Vortex or MO2 instead of copying files by hand.",
          REPORT],
         "Validate with `fablex check`; keep `mod_id` equal to the folder name and `schema_version` at 1."),
@@ -510,9 +510,9 @@ pub const CATALOG: &[CodeHelp] = &[
         "`[core] runtime` in FableExtMods/_config/fablex.toml has a value that isn't \"fablex\" or \"sledgehammer\". FableExt runs on the default (\"sledgehammer\"), and mods work as usual.",
         ["Remove `runtime` under `[core]` in FableExtMods/_config/fablex.toml, or set it to \"sledgehammer\"."],
         ""),
-    help!("FX-W005", Player, "The settings file has a mistake, so your settings are not used",
-        "FableExt could not read FableExtMods/_config/fablex.toml, so it runs with its default settings. Mods work as usual.",
-        ["Open FableExtMods/_config/fablex.toml in Notepad and fix the line named in the message. Text needs \"quotes\"; true, false and numbers don't.",
+    help!("FX-W005", Player, "The settings file has a mistake",
+        "FableExt could not read FableExtMods/_config/fablex.toml, so it runs with its default settings, or the file has a setting that FableExt does not know, which does nothing. The message says which. Mods work as usual.",
+        ["Open FableExtMods/_config/fablex.toml in Notepad and fix the line named in the message. If it suggests a name, use that one. Text needs \"quotes\"; true, false and numbers don't.",
          "Not sure what is wrong? Rename the file; FableExt makes a new one with the default settings at the next start."],
         ""),
     help!("FX-W050", Player, "The console hotkey setting is invalid",

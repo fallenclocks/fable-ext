@@ -423,6 +423,25 @@ fn config_kill_switch_is_reported_like_the_runtime_reads_it() {
 }
 
 #[test]
+fn a_misspelled_setting_warns_with_the_right_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let config = game.join("FableExtMods/_config/fablex.toml");
+    write(&config, b"[ui]\noverlay_enable = false\n");
+    let r = doctor(&game);
+    let c = check(&r, "config");
+    assert_eq!(c.status, Status::Warn);
+    assert!(text(c).contains("line 2") && text(c).contains("[ui] overlay_enabled"));
+
+    // A name that looks like no known setting may come from a newer FableExt: shown, no warning.
+    write(&config, b"[ui]\nsparkle = 1\n");
+    let r = doctor(&game);
+    let c = check(&r, "config");
+    assert_eq!(c.status, Status::Ok);
+    assert!(text(c).contains("[ui] sparkle"));
+}
+
+#[test]
 fn allowed_exes_that_skips_the_game_fails() {
     let tmp = tempfile::tempdir().unwrap();
     let game = healthy_install(tmp.path());

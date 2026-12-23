@@ -72,6 +72,7 @@ export const sidebar = [
         items: [
           { label: 'CLI Reference (fablex)', slug: 'reference/cli' },
           { label: 'FX Error Code Catalog', slug: 'reference/error-codes' },
+          { label: 'For Mod Manager Authors', slug: 'reference/mod-managers' },
           { label: 'Mesh tools (fablex mesh)', slug: 'reference/mesh-tools' },
           { label: 'Blender add-on (preview)', slug: 'reference/blender-addon' },
         ],

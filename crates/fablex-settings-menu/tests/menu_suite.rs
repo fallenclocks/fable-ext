@@ -582,7 +582,7 @@ fn mod_status_page_renders_without_config_ui_and_drives_reload_toggle_and_summar
                 has_lua: true,
                 disabled_next_boot: false,
                 load_order_index: Some(1),
-                tier_summary: "Tier 2 Lua".into(),
+                tier_summary: "Script".into(),
                 trust_level: "script".into(),
                 conflicts: Vec::new(),
             },
@@ -596,8 +596,8 @@ fn mod_status_page_renders_without_config_ui_and_drives_reload_toggle_and_summar
                 has_lua: false,
                 disabled_next_boot: false,
                 load_order_index: None,
-                tier_summary: "Tier 3 Native".into(),
-                trust_level: "native (full access)".into(),
+                tier_summary: "Native plugin".into(),
+                trust_level: fablex_settings_menu::FULL_ACCESS.into(),
                 conflicts: vec!["overrides weapons.bxml".into()],
             },
         ]),
@@ -612,10 +612,10 @@ fn mod_status_page_renders_without_config_ui_and_drives_reload_toggle_and_summar
     assert!(ui.drew(&format!(
         "selectable:Mod Status##{MOD_STATUS_ITEM_ID} (selected)"
     )));
-    assert!(ui.drew("text:[Active]"));
-    assert!(ui.drew("text:[Disabled]"));
+    assert!(ui.drew("text:[On]"));
+    assert!(ui.drew("text:[Off]"));
     assert!(ui.drew("text_disabled:#1"));
-    assert!(ui.drew("text:Tier 3 Native | trust: native (full access)"));
+    assert!(ui.drew("text:Native plugin, full access to your PC"));
     assert!(ui.drew("text:Conflict: overrides weapons.bxml"));
     assert!(
         ui.log
@@ -625,8 +625,8 @@ fn mod_status_page_renders_without_config_ui_and_drives_reload_toggle_and_summar
         ui.log
     );
 
-    ui.click("Reload Lua##reload_dropin_lua");
-    ui.click("Disable Next Boot##toggle_dropin_lua");
+    ui.click("Reload script##reload_dropin_lua");
+    ui.click("Switch off##toggle_dropin_lua");
     ui.click("Save Support Summary##export_support_summary");
     ui.log.clear();
     menu.draw(&mut ui);
@@ -640,7 +640,9 @@ fn mod_status_page_renders_without_config_ui_and_drives_reload_toggle_and_summar
 
     ui.log.clear();
     menu.draw(&mut ui);
-    assert!(ui.drew("button:Enable Next Boot##toggle_dropin_lua"));
+    assert!(ui.drew("button:Switch on##toggle_dropin_lua"));
+    // The second mod is off because of an error, so there is nothing to switch.
+    assert!(!ui.log.iter().any(|l| l.contains("Switch off##toggle_")));
 }
 
 #[test]
@@ -766,7 +768,7 @@ fn profiler_page_renders_live_metrics_and_sorts_by_columns() {
     ui.log.clear();
     menu.draw(&mut ui);
     assert!(pos(&ui, "starved_mod") < pos(&ui, "heavy_mod"));
-    assert!(ui.drew("text:[Suspended]"));
+    assert!(ui.drew("text:[Paused]"));
 }
 
 #[test]
@@ -806,7 +808,7 @@ fn core_settings_page_and_keybind_clear_and_escape_cancel_work() {
     let menu = SettingsMenu::new(Arc::clone(&backend) as Arc<dyn SettingsBackend>);
     menu.select_mod(FABLEX_SETTINGS_ITEM_ID);
     let mut ui = RecordingUi::new();
-    ui.toggle_checkbox("Launch-Day Recon Logging##core_recon");
+    ui.toggle_checkbox("Record details for FableExt developers##core_recon");
     menu.draw(&mut ui);
     assert!(ui.drew(&format!(
         "selectable:FableExt Settings##{FABLEX_SETTINGS_ITEM_ID} (selected)"

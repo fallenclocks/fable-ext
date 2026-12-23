@@ -1,5 +1,5 @@
 //! Installs the optional mod settings menu (`fablex-settings-menu`) once mods are loaded,
-//! wiring the pinned **Mod Status** view to live Lua/supervisor status, `[Reload Lua]`,
+//! wiring the pinned **Mod Status** view to live Lua/supervisor status, `[Reload script]`,
 //! `_config/disabled_mods.toml` persistence, and `_runtime/logs/support_summary.txt` export.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,9 +50,9 @@ pub struct ModCatalogEntry {
     pub has_lua: bool,
     /// 1-based position in the resolved load order, if active in the boot plan.
     pub load_order_index: Option<usize>,
-    /// Short summary of tiers enabled by this mod (e.g. `"Tier 1+2"`, `"Tier 3 Native"`).
+    /// Short summary of tiers enabled by this mod in plain words (e.g. `"Data files + Script"`).
     pub tier_summary: String,
-    /// Trust/privilege level (`"data"`, `"script"`, `"memory/hooks (native-equivalent)"`, `"native (full access)"`).
+    /// Trust/privilege level in plain words (e.g. `"limited access"`).
     pub trust_level: String,
     /// Notable conflicts involving this mod (VFS overrides, patch conflicts, keybind collisions).
     pub conflicts: Vec<String>,
@@ -1083,8 +1083,8 @@ step = 0.5
             boot_codes: Vec::new(),
             has_lua: false,
             load_order_index: Some(1),
-            tier_summary: "Tier 3 Native".to_owned(),
-            trust_level: "native (full access)".to_owned(),
+            tier_summary: "Native plugin".to_owned(),
+            trust_level: "full access to your PC".to_owned(),
             conflicts: Vec::new(),
         }];
         let native_configs = Arc::new(Mutex::new(BTreeMap::new()));
@@ -1150,7 +1150,7 @@ step = 0.5
         assert_eq!(statuses[0].status, ModStatusKind::Suspended);
         assert_eq!(statuses[0].codes, vec!["FX-W430"]);
         assert_eq!(statuses[0].load_order_index, Some(1));
-        assert_eq!(statuses[0].tier_summary, "Tier 3 Native");
+        assert_eq!(statuses[0].tier_summary, "Native plugin");
 
         // Native timings and startup phases reflected in Mod Profiler!
         let prof = backend.mod_profiler().expect("profiler snapshot");

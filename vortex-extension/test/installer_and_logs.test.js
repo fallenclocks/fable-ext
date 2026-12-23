@@ -97,13 +97,14 @@ test('pure-JS log reader and runCheck fallback surface FX diagnostics without fa
         schema: 'fablex.last-boot/1',
         fablex_version: '0.1.0',
         disabled_mods: { broken_dep: ['FX-E102'] },
+        disabled_reasons: { broken_dep: "It needs 'core'" },
       }),
       'utf8',
     );
     const bootRes = logs.diagnosticsFromRuntimeLogs({ modsDir: tmp });
     assert.strictEqual(bootRes.foundRuntimeLogs, true);
     assert.ok(
-      bootRes.diagnostics.some((d) => d.code === 'FX-E102' && d.mods.includes('broken_dep')),
+      bootRes.diagnostics.some((d) => d.code === 'FX-E102' && d.mods.includes('broken_dep') && d.what.includes("It needs 'core'")),
       `expected FX-E102 from last_boot.json, got ${JSON.stringify(bootRes.diagnostics)}`,
     );
   } finally {
@@ -191,5 +192,20 @@ test('planInstall blocks path traversal, reserved Windows names, and mod archive
     [
       { src: 'FableExtMods/sneaky_mod/manifest.json', dst: 'FableExtMods/sneaky_mod/manifest.json' },
     ],
+  );
+});
+
+test('a wrapper folder that is not a mod id, with the manifest directly inside, installs under the mod id', () => {
+  const files = ['My Swords 1.2/manifest.json', 'My Swords 1.2/scripts/init.lua'];
+  assert.strictEqual(installer.rootManifestPath(files), 'My Swords 1.2/manifest.json');
+  const plan = installer.planInstall(files, { manifestJsonText: '{"mod_id":"swords"}', modIdHint: 'x' });
+  assert.deepStrictEqual(
+    plan.map((i) => i.destination.replace(/\\/g, '/')),
+    ['FableExtMods/swords/manifest.json', 'FableExtMods/swords/scripts/init.lua'],
+  );
+  // A valid mod id as the folder name stays as it is.
+  assert.strictEqual(
+    installer.planInstall(['swords/manifest.json'])[0].destination.replace(/\\/g, '/'),
+    'FableExtMods/swords/manifest.json',
   );
 });

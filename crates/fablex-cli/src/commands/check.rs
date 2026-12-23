@@ -289,6 +289,17 @@ pub fn execute(args: &CheckArgs) -> Result<bool, String> {
     }
 
     if args.json {
+        let (player_off, _) = crate::commands::bisect::load_disabled_mods(&args.mods_dir);
+        report.switched_off = crate::mod_library::simulate_boot(
+            &args.mods_dir,
+            SceneCheckOptions {
+                load_order_path: args.load_order.clone(),
+                game_build: args.game_build.clone(),
+                excluded_mods: player_off,
+                ..SceneCheckOptions::default()
+            },
+        )
+        .1;
         let json_out = serde_json::to_string_pretty(&report)
             .map_err(|e| format!("failed to serialize check report JSON: {e}"))?;
         println!("{json_out}");

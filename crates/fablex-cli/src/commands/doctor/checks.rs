@@ -342,7 +342,7 @@ pub(super) fn check_mod_layout(game_dir: &Path, mods_dir: &Path) -> DoctorCheck 
             if let Some(id) = read_mod_id(&entry) {
                 if let Some(other) = folder_of.insert(id.clone(), name.clone()) {
                     problems.push((
-                        format!("The mod \"{id}\" is installed twice, in the folders \"{other}\" and \"{name}\", so neither copy loads."),
+                        format!("The mod \"{id}\" is installed twice, in the folders \"{other}\" and \"{name}\". Only the newer one is used."),
                         format!("Delete the older of the two folders (\"{other}\" or \"{name}\") from FableExtMods."),
                     ));
                 }
