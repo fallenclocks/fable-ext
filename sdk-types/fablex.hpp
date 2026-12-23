@@ -1211,7 +1211,8 @@ class Host {
   }
 
   /// Keeps `devices` (`FABLEX_INPUT_KEYBOARD | FABLEX_INPUT_MOUSE`, optionally with
-  /// `FABLEX_INPUT_HIDE_CURSOR`) from the game until the next call; `0` gives them back.
+  /// `FABLEX_INPUT_HIDE_CURSOR` and `FABLEX_INPUT_HOLD_CURSOR`) from the game until the next
+  /// call; `0` gives them back.
   FablexStatus capture_input(uint32_t devices) const {
     if (!FABLEX_HOST_HAS(api_, input_capture)) return FablexStatus_ErrNotFound;
     return api_->input_capture(api_->host_ctx, str(mod_id_), devices);

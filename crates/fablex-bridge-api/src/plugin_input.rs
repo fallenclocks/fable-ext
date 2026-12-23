@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 use fablex_abi::{
     FablexInputEvent, FablexInputState, FABLEX_INPUT_EVENT_BUTTON_DOWN,
     FABLEX_INPUT_EVENT_BUTTON_UP, FABLEX_INPUT_EVENT_KEY_DOWN, FABLEX_INPUT_EVENT_KEY_UP,
-    FABLEX_INPUT_EVENT_WHEEL, FABLEX_INPUT_HIDE_CURSOR, FABLEX_INPUT_KEYBOARD, FABLEX_INPUT_MOUSE,
-    FABLEX_MODIFIER_ALT, FABLEX_MODIFIER_CTRL, FABLEX_MODIFIER_SHIFT, FABLEX_MODIFIER_SUPER,
+    FABLEX_INPUT_EVENT_WHEEL, FABLEX_INPUT_HIDE_CURSOR, FABLEX_INPUT_HOLD_CURSOR,
+    FABLEX_INPUT_KEYBOARD, FABLEX_INPUT_MOUSE, FABLEX_MODIFIER_ALT, FABLEX_MODIFIER_CTRL,
+    FABLEX_MODIFIER_SHIFT, FABLEX_MODIFIER_SUPER,
 };
 
 use crate::domains::InputCaptureState;
@@ -28,8 +29,10 @@ pub const CAPTURE_FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 /// More key, button and wheel changes than this in one frame are dropped, with everything released.
 const MAX_SIGNALS_PER_FRAME: usize = 1024;
 
-const KNOWN_CAPTURE_BITS: u32 =
-    FABLEX_INPUT_KEYBOARD | FABLEX_INPUT_MOUSE | FABLEX_INPUT_HIDE_CURSOR;
+const KNOWN_CAPTURE_BITS: u32 = FABLEX_INPUT_KEYBOARD
+    | FABLEX_INPUT_MOUSE
+    | FABLEX_INPUT_HIDE_CURSOR
+    | FABLEX_INPUT_HOLD_CURSOR;
 
 /// One piece of input from the game window.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -52,6 +55,8 @@ pub enum InputSignal {
     Wheel([f32; 2]),
     /// The cursor is here, in client pixels.
     CursorAt([f32; 2]),
+    /// The cursor would have moved this far, in pixels, but is held in place.
+    CursorPushed([f32; 2]),
     /// The mouse itself moved, in counts (raw input).
     RawMotion([f32; 2]),
     /// The window lost focus: nothing is held any more.
@@ -175,9 +180,58 @@ struct Inner {
     raw_motion_seen: bool,
     raw_motion: [f32; 2],
     cursor_motion: [f32; 2],
+    /// Buttons the game window saw go down and not up yet.
+    buttons_held: u32,
+    /// Windows as of the last frame.
+    windows: WindowInputUse,
     views: BTreeMap<String, View>,
     captures: BTreeMap<String, u32>,
     last_frame: Option<Instant>,
+}
+
+impl Inner {
+    /// Frames are coming, so what mods hold counts.
+    fn running_at(&self, now: Instant) -> bool {
+        self.last_frame
+            .is_some_and(|t| now.saturating_duration_since(t) < CAPTURE_FRAME_TIMEOUT)
+    }
+
+    fn push(&mut self, signal: InputSignal) {
+        match signal {
+            InputSignal::Button { button, down } if button < 32 => {
+                self.buttons_held = self.buttons_held & !(1 << button) | u32::from(down) << button;
+            }
+            InputSignal::ReleaseAll => self.buttons_held = 0,
+            _ => {}
+        }
+        match signal {
+            InputSignal::CursorAt(at) => {
+                if let Some(old) = self.cursor.replace(at) {
+                    self.cursor_motion[0] += at[0] - old[0];
+                    self.cursor_motion[1] += at[1] - old[1];
+                }
+            }
+            InputSignal::CursorPushed([dx, dy]) => {
+                self.cursor_motion[0] += dx;
+                self.cursor_motion[1] += dy;
+            }
+            InputSignal::RawMotion([dx, dy]) => {
+                self.raw_motion_seen = true;
+                self.raw_motion[0] += dx;
+                self.raw_motion[1] += dy;
+            }
+            _ if self.views.is_empty() => {}
+            _ => {
+                let at = self.cursor.unwrap_or_default();
+                if self.signals.len() >= MAX_SIGNALS_PER_FRAME {
+                    self.signals.clear();
+                    self.signals.push((InputSignal::ReleaseAll, at));
+                } else {
+                    self.signals.push((signal, at));
+                }
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for PluginInput {
@@ -208,6 +262,7 @@ impl PluginInput {
         if self.available.swap(available, Ordering::AcqRel) && !available {
             let mut inner = self.lock();
             inner.captures.clear();
+            inner.buttons_held = 0;
             inner.signals.clear();
             inner.signals.push((InputSignal::ReleaseAll, [0.0; 2]));
         }
@@ -232,30 +287,34 @@ impl PluginInput {
 
     /// Adds one piece of input. Safe from any thread.
     pub fn push(&self, signal: InputSignal) {
+        self.lock().push(signal);
+    }
+
+    /// Lets go of every held button that is not in `down` (bit `n`: button `n`) and returns
+    /// those buttons. Windows sends no release for a button let go outside the game window.
+    pub fn release_buttons_except(&self, down: u32) -> u32 {
         let mut inner = self.lock();
-        match signal {
-            InputSignal::CursorAt(at) => {
-                if let Some(old) = inner.cursor.replace(at) {
-                    inner.cursor_motion[0] += at[0] - old[0];
-                    inner.cursor_motion[1] += at[1] - old[1];
-                }
-            }
-            InputSignal::RawMotion([dx, dy]) => {
-                inner.raw_motion_seen = true;
-                inner.raw_motion[0] += dx;
-                inner.raw_motion[1] += dy;
-            }
-            _ if inner.views.is_empty() => {}
-            _ => {
-                let at = inner.cursor.unwrap_or_default();
-                if inner.signals.len() >= MAX_SIGNALS_PER_FRAME {
-                    inner.signals.clear();
-                    inner.signals.push((InputSignal::ReleaseAll, at));
-                } else {
-                    inner.signals.push((signal, at));
-                }
-            }
+        let gone = inner.buttons_held & !down;
+        for button in (0..32u8).filter(|b| gone >> b & 1 == 1) {
+            inner.push(InputSignal::Button {
+                button,
+                down: false,
+            });
         }
+        gone
+    }
+
+    /// `true` while a button that went down in the game window has not come up.
+    #[must_use]
+    pub fn any_button_held(&self) -> bool {
+        self.lock().buttons_held != 0
+    }
+
+    /// `true` once raw input has reported mouse movement, which goes on while the cursor stands
+    /// still.
+    #[must_use]
+    pub fn has_raw_motion(&self) -> bool {
+        self.lock().raw_motion_seen
     }
 
     /// Starts a frame: everything pushed since the last one becomes this frame's input.
@@ -263,6 +322,7 @@ impl PluginInput {
         let mut guard = self.lock();
         let inner = &mut *guard;
         inner.last_frame = Some(now);
+        inner.windows.clone_from(windows);
         let signals = std::mem::take(&mut inner.signals);
         let raw = std::mem::take(&mut inner.raw_motion);
         let moved = std::mem::take(&mut inner.cursor_motion);
@@ -376,10 +436,7 @@ impl PluginInput {
     #[must_use]
     pub fn capture_at(&self, now: Instant) -> InputCaptureState {
         let inner = self.lock();
-        let running = inner
-            .last_frame
-            .is_some_and(|t| now.saturating_duration_since(t) < CAPTURE_FRAME_TIMEOUT);
-        if !running {
+        if !inner.running_at(now) {
             return InputCaptureState::default();
         }
         let bits = inner.captures.values().fold(0, |a, b| a | b);
@@ -388,6 +445,18 @@ impl PluginInput {
             mouse: bits & FABLEX_INPUT_MOUSE != 0,
             gamepad: false,
         }
+    }
+
+    /// `true` when the cursor must stay in place at `now`: a mod asked for it, and no window
+    /// keeps the mouse from that mod.
+    #[must_use]
+    pub fn holds_cursor_at(&self, now: Instant) -> bool {
+        const HOLD: u32 = FABLEX_INPUT_MOUSE | FABLEX_INPUT_HOLD_CURSOR;
+        let inner = self.lock();
+        inner.running_at(now)
+            && inner.captures.iter().any(|(mod_id, bits)| {
+                bits & HOLD == HOLD && inner.windows.blocked_for(mod_id) & FABLEX_INPUT_MOUSE == 0
+            })
     }
 
     /// `true` when a mod that holds the mouse wants FableExt to draw a cursor.
@@ -513,6 +582,45 @@ mod tests {
         ]);
         assert_eq!(s.mouse_dx, 4.0);
         assert_eq!(r.frame(&[]).0.mouse_dx, 0.0);
+    }
+
+    #[test]
+    fn a_button_let_go_outside_the_window_is_released_once() {
+        let mut r = Rig::new();
+        r.frame(&[button(true)]);
+        assert!(r.input.any_button_held());
+        assert_eq!(r.input.release_buttons_except(1), 0, "really still down");
+        assert_eq!(r.input.release_buttons_except(0), 1);
+        assert_eq!(r.input.release_buttons_except(0), 0);
+        let (s, ev) = r.frame(&[button(false)]);
+        assert_eq!(s.buttons_down, 0);
+        assert_eq!(ev, [(FABLEX_INPUT_EVENT_BUTTON_UP, 0)]);
+        // Focus loss and a quick click leave nothing behind either.
+        r.frame(&[button(true), InputSignal::ReleaseAll]);
+        assert!(!r.input.any_button_held());
+    }
+
+    #[test]
+    fn a_held_cursor_stays_while_the_mouse_moves_until_a_window_needs_it() {
+        let mut r = Rig::new();
+        r.frame(&[InputSignal::CursorAt([100.0, 50.0])]);
+        r.input
+            .set_capture("me", FABLEX_INPUT_MOUSE | FABLEX_INPUT_HOLD_CURSOR)
+            .unwrap();
+        assert!(r.input.holds_cursor_at(r.now));
+        let (s, _) = r.frame(&[InputSignal::CursorPushed([7.0, -2.0])]);
+        assert_eq!((s.mouse_x, s.mouse_y), (100.0, 50.0));
+        assert_eq!((s.mouse_dx, s.mouse_dy), (7.0, -2.0));
+
+        r.windows.mouse_owners = vec!["fablex".to_owned()];
+        r.frame(&[]);
+        assert!(!r.input.holds_cursor_at(r.now), "a window needs the cursor");
+        r.windows = WindowInputUse::default();
+        r.frame(&[]);
+        assert!(r.input.holds_cursor_at(r.now));
+        assert!(!r.input.holds_cursor_at(r.now + CAPTURE_FRAME_TIMEOUT));
+        r.input.set_capture("me", FABLEX_INPUT_HOLD_CURSOR).unwrap();
+        assert!(!r.input.holds_cursor_at(r.now), "only with the mouse");
     }
 
     #[test]

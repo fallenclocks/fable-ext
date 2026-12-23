@@ -23,7 +23,7 @@ It then tidies `FableExtMods/_runtime/cache/`, so files left by removed mods or 
 
 If a native plugin fails to load in Stage 1, that mod and its dependents are disabled and the data patches and VFS files mounted in Stage 0 are rebuilt without them (`FX-I005`).
 
-With the overlay off (the default) and recon off, only the Present hooks are installed, which is all the runtime needs to tick. Present is taken from the game's own swapchain when it is created. The resize, color-space and XInput hooks and the overlay's queue binding are only installed for the overlay or recon.
+The overlay is on by default. With both the overlay and recon off, only the Present hooks are installed, which is all the runtime needs to tick. Present is taken from the game's own swapchain when it is created. The resize, color-space and XInput hooks and the overlay's queue binding are only installed for the overlay or recon.
 
 If no Present arrives within `boot.stage1_fallback_seconds`, Stage 1 runs anyway so the logs show what happened (`FX-W003`).
 

@@ -131,6 +131,10 @@ pub const FABLEX_INPUT_MOUSE: u32 = 2;
 /// `input_capture` flag: while this mod holds the mouse, do not draw FableExt's cursor (the mod
 /// draws its own, or uses only the relative movement). An open window still shows it.
 pub const FABLEX_INPUT_HIDE_CURSOR: u32 = 0x100;
+/// `input_capture` flag: while this mod holds the mouse, keep the cursor where it is.
+/// `mouse_dx` / `mouse_dy` go on, so the mouse can turn a camera. An open window that uses the
+/// mouse frees the cursor. FableExt from before this flag refuses it as an unknown bit.
+pub const FABLEX_INPUT_HOLD_CURSOR: u32 = 0x200;
 
 /// `FablexInputEvent::kind`: a key went down. `code` is its Win32 virtual-key code.
 pub const FABLEX_INPUT_EVENT_KEY_DOWN: u32 = 1;

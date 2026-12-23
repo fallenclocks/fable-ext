@@ -37,21 +37,21 @@ use fablex_bridge_api::{InputCaptureState, InputSignal, OverlayUiRegistry};
 use minhook::MinHook;
 use windows::core::{s, w, BOOL, PCSTR, PCWSTR};
 use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState};
 use windows::Win32::UI::Input::XboxController::XINPUT_STATE;
 use windows::Win32::UI::Input::{
     GetRegisteredRawInputDevices, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE,
     RAWINPUTDEVICE_FLAGS, RAWINPUTHEADER, RID_INPUT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, PostMessageW, SetWindowLongPtrW, GWLP_WNDPROC, WM_ACTIVATEAPP, WM_CHAR,
-    WM_DEADCHAR, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NULL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCHAR,
-    WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP,
-    WNDPROC,
+    CallWindowProcW, GetClientRect, GetForegroundWindow, GetSystemMetrics, PostMessageW,
+    SetWindowLongPtrW, GWLP_WNDPROC, SM_SWAPBUTTON, WM_ACTIVATEAPP, WM_CHAR, WM_DEADCHAR, WM_INPUT,
+    WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NULL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCHAR, WM_SYSDEADCHAR,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDPROC,
 };
 
 use crate::overlay_imgui::{clear_input, push_input, InputEvent};
@@ -89,6 +89,10 @@ static APPLIED_KEYBOARD: AtomicBool = AtomicBool::new(false);
 static APPLIED_MOUSE: AtomicBool = AtomicBool::new(false);
 static FROZEN_CURSOR_X: AtomicI32 = AtomicI32::new(0);
 static FROZEN_CURSOR_Y: AtomicI32 = AtomicI32::new(0);
+/// Where a native plugin keeps the cursor, while it does.
+static CURSOR_HOLD: Mutex<Option<CursorHold>> = Mutex::new(None);
+/// [`publish_capture`] last asked for a held cursor.
+static HOLD_WANTED: AtomicBool = AtomicBool::new(false);
 /// Raw-input registrations changed while captured, restored afterwards.
 static SAVED_RAW_DEVICES: Mutex<Vec<RawDeviceReg>> = Mutex::new(Vec::new());
 /// Last `ClipCursor` rectangle the game asked for while captured (re-applied on release).
@@ -108,6 +112,14 @@ struct RawDeviceReg {
     usage: u16,
     flags: u32,
     target: isize,
+}
+
+/// The cursor stands at `at` as far as mods see. The system's cursor stands at `base`, and goes
+/// back there after each movement.
+#[derive(Clone, Copy)]
+struct CursorHold {
+    at: POINT,
+    base: POINT,
 }
 
 const RIDEV_NOLEGACY: u32 = 0x0000_0030;
@@ -180,7 +192,9 @@ pub(crate) fn publish_capture(capture: InputCaptureState) {
         freeze_cursor();
     }
     set_capture_state(capture);
-    if (capture.keyboard, capture.mouse) != (before.keyboard, before.mouse) {
+    let hold = registry().is_some_and(|reg| reg.holds_cursor());
+    let hold_changed = HOLD_WANTED.swap(hold, Ordering::AcqRel) != hold;
+    if hold_changed || (capture.keyboard, capture.mouse) != (before.keyboard, before.mouse) {
         let raw_hwnd = SUBCLASSED_HWND.load(Ordering::Acquire);
         if raw_hwnd != 0 {
             // SAFETY: An empty message to the subclassed game window.
@@ -289,6 +303,7 @@ fn sync_capture() -> InputCaptureState {
     if cap.mouse && !had_mouse {
         on_mouse_capture_begin();
     }
+    sync_cursor_hold(cap.mouse && registry().is_some_and(|reg| reg.holds_cursor()));
     if (had_keyboard && !cap.keyboard) || (had_mouse && !cap.mouse) {
         push_input(InputEvent::ReleaseAll);
         PENDING_HIGH_SURROGATE.store(0, Ordering::Release);
@@ -308,10 +323,7 @@ fn on_mouse_capture_begin() {
         push_input(InputEvent::MousePos(at));
         feed_plugins(InputSignal::CursorAt(at));
     }
-    if let Some(clip) = original_clip_cursor_fn() {
-        // SAFETY: Releasing the cursor clip so the overlay cursor can move freely.
-        let _ = unsafe { clip(core::ptr::null()) };
-    }
+    clip_cursor(None);
 }
 
 fn on_mouse_capture_end() {
@@ -319,16 +331,182 @@ fn on_mouse_capture_end() {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .take();
-    if let (Some((l, t, r, b)), Some(clip)) = (pending, original_clip_cursor_fn()) {
-        let rect = RECT {
-            left: l,
-            top: t,
-            right: r,
-            bottom: b,
-        };
-        // SAFETY: Re-applying the clip rectangle the game asked for while we held the cursor.
-        let _ = unsafe { clip(&rect) };
+    if let Some((left, top, right, bottom)) = pending {
+        clip_cursor(Some(&RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }));
     }
+}
+
+fn cursor_hold() -> Option<CursorHold> {
+    *CURSOR_HOLD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Starts or ends holding the cursor. Only while the game has the focus: the cursor is the
+/// player's again as soon as they switch to another program.
+fn sync_cursor_hold(want: bool) {
+    let raw_hwnd = SUBCLASSED_HWND.load(Ordering::Acquire);
+    // SAFETY: Reads which window has the focus.
+    let focused = raw_hwnd != 0 && unsafe { GetForegroundWindow() }.0 as isize == raw_hwnd;
+    match (want && focused, cursor_hold()) {
+        (true, None) => begin_cursor_hold(),
+        (false, Some(_)) => end_cursor_hold(focused),
+        _ => {}
+    }
+}
+
+fn begin_cursor_hold() {
+    let mut p = POINT::default();
+    let Some(area) = client_area().filter(|_| original_get_cursor_pos(&mut p)) else {
+        return;
+    };
+    let at = POINT {
+        x: p.x.clamp(area.left, area.right - 1),
+        y: p.y.clamp(area.top, area.bottom - 1),
+    };
+    let raw = registry().is_some_and(|reg| reg.plugin_input().has_raw_motion());
+    let (base, clip) = if raw {
+        // Movement comes as raw input, so the cursor can be nailed down.
+        let pixel = RECT {
+            left: at.x,
+            top: at.y,
+            right: at.x + 1,
+            bottom: at.y + 1,
+        };
+        (at, pixel)
+    } else {
+        // Movement is how far the cursor gets, so give it the most room.
+        let middle = POINT {
+            x: (area.left + area.right) / 2,
+            y: (area.top + area.bottom) / 2,
+        };
+        (middle, area)
+    };
+    *CURSOR_HOLD.lock().unwrap_or_else(|e| e.into_inner()) = Some(CursorHold { at, base });
+    if let Some(at) = to_client(at) {
+        push_input(InputEvent::MousePos(at));
+        feed_plugins(InputSignal::CursorAt(at));
+    }
+    clip_cursor(Some(&clip));
+    original_set_cursor_pos(base);
+}
+
+/// `put_back`: move the system's cursor to where mods saw it.
+fn end_cursor_hold(put_back: bool) {
+    let hold = CURSOR_HOLD.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(hold) = hold {
+        clip_cursor(None);
+        if put_back {
+            original_set_cursor_pos(hold.at);
+        }
+    }
+}
+
+/// Client area of the game window in screen pixels.
+fn client_area() -> Option<RECT> {
+    let hwnd = HWND(SUBCLASSED_HWND.load(Ordering::Acquire) as *mut c_void);
+    if hwnd.is_invalid() {
+        return None;
+    }
+    let mut size = RECT::default();
+    let mut origin = POINT::default();
+    // SAFETY: Reads the position and size of the subclassed game window.
+    let known = unsafe {
+        GetClientRect(hwnd, &mut size).is_ok() && ClientToScreen(hwnd, &mut origin).as_bool()
+    };
+    (known && size.right > 0 && size.bottom > 0).then_some(RECT {
+        left: origin.x,
+        top: origin.y,
+        right: origin.x + size.right,
+        bottom: origin.y + size.bottom,
+    })
+}
+
+/// Handles the cursor position of a mouse message. Returns the position for FableExt's windows,
+/// or `None` while the cursor is held. `was_held`: it was when the message arrived, so the
+/// position in it is out of date.
+fn track_cursor(lparam: LPARAM, was_held: bool) -> Option<[f32; 2]> {
+    let hold = cursor_hold();
+    let mut at = lparam_point(lparam);
+    if was_held || hold.is_some() {
+        let mut p = POINT::default();
+        if !original_get_cursor_pos(&mut p) {
+            return None;
+        }
+        if let Some(CursorHold { base, .. }) = hold {
+            if p != base {
+                feed_plugins(InputSignal::CursorPushed([
+                    (p.x - base.x) as f32,
+                    (p.y - base.y) as f32,
+                ]));
+                original_set_cursor_pos(base);
+            }
+            return None;
+        }
+        at = to_client(p)?;
+    }
+    feed_plugins(InputSignal::CursorAt(at));
+    Some(at)
+}
+
+/// Lets go of held mouse buttons that are not in `down` (bit `n`: button `n`).
+fn release_buttons_except(down: u32) {
+    let Some(reg) = registry() else {
+        return;
+    };
+    let gone = reg.plugin_input().release_buttons_except(down);
+    if gone != 0 && get_capture_state().mouse {
+        for button in (0..5u8).filter(|b| gone >> b & 1 == 1) {
+            push_input(InputEvent::MouseButton(button, false));
+        }
+    }
+}
+
+/// Windows sends the release of a mouse button to the window under the cursor. So while the
+/// cursor is outside the game, ask the system whether a held button is still down. Called once
+/// per frame. (Inside, messages tell; asking there could cost the game a click it polls for.)
+pub(crate) fn release_buttons_let_go_outside() {
+    if !registry().is_some_and(|reg| reg.plugin_input().any_button_held()) {
+        return;
+    }
+    let mut p = POINT::default();
+    let Some(area) = client_area().filter(|_| original_get_cursor_pos(&mut p)) else {
+        return;
+    };
+    let inside = (area.left..area.right).contains(&p.x) && (area.top..area.bottom).contains(&p.y);
+    if !inside {
+        release_buttons_except(buttons_really_down());
+    }
+}
+
+/// Mouse buttons that are down now, wherever the cursor is.
+fn buttons_really_down() -> u32 {
+    [0x01, 0x02, 0x04, 0x05, 0x06]
+        .into_iter()
+        .zip(0u8..)
+        .filter(|(vk, _)| original_get_async_key_state(*vk) < 0)
+        .fold(0, |bits, (_, button)| bits | 1 << logical_button(button))
+}
+
+/// The system's key state and raw input name the physical button; window messages name the one
+/// that counts when the player has swapped left and right.
+fn logical_button(physical: u8) -> u8 {
+    // SAFETY: Reads one system setting.
+    if physical < 2 && unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+        1 - physical
+    } else {
+        physical
+    }
+}
+
+/// Buttons that a mouse message's `wParam` says are down.
+fn buttons_in_message(wparam: WPARAM) -> u32 {
+    let w = wparam.0 as u32;
+    // MK_LBUTTON, MK_RBUTTON, MK_MBUTTON, MK_XBUTTON1, MK_XBUTTON2.
+    w & 0b11 | (w >> 4 & 1) << 2 | (w >> 5 & 0b11) << 3
 }
 
 /// Raw-only keyboards/mice (`RIDEV_NOLEGACY`) send no `WM_CHAR` or `WM_MOUSEMOVE`; turn
@@ -446,6 +624,7 @@ pub(crate) fn attach_hwnd(hwnd: HWND) {
 pub(crate) fn detach_hwnd() {
     let raw_hwnd = SUBCLASSED_HWND.swap(0, Ordering::AcqRel);
     let orig = ORIG_WNDPROC.swap(0, Ordering::AcqRel);
+    end_cursor_hold(false);
     if let Some(reg) = registry() {
         reg.plugin_input().set_available(false);
     }
@@ -664,6 +843,7 @@ unsafe extern "system" fn overlay_wnd_proc(
 
 /// Returns `Some` to consume the message, `None` to pass it to the game.
 fn handle_message(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    let was_held = cursor_hold().is_some();
     let cap = sync_capture();
     let consumed = Some(LRESULT(0));
 
@@ -759,16 +939,19 @@ fn handle_message(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
             None
         }
         WM_MOUSEMOVE => {
-            feed_plugins(InputSignal::CursorAt(lparam_point(lparam)));
+            release_buttons_except(buttons_in_message(wparam));
+            let at = track_cursor(lparam, was_held);
             if !cap.mouse {
                 return None;
             }
-            push_input(InputEvent::MousePos(lparam_point(lparam)));
+            if let Some(at) = at {
+                push_input(InputEvent::MousePos(at));
+            }
             consumed
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN
         | WM_MBUTTONDBLCLK | WM_XBUTTONDOWN | WM_XBUTTONDBLCLK => {
-            feed_plugins(InputSignal::CursorAt(lparam_point(lparam)));
+            let at = track_cursor(lparam, was_held);
             feed_plugins(InputSignal::Button {
                 button: mouse_button(msg, wparam),
                 down: true,
@@ -776,12 +959,14 @@ fn handle_message(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
             if !cap.mouse {
                 return None;
             }
-            push_input(InputEvent::MousePos(lparam_point(lparam)));
+            if let Some(at) = at {
+                push_input(InputEvent::MousePos(at));
+            }
             push_input(InputEvent::MouseButton(mouse_button(msg, wparam), true));
             consumed
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP => {
-            feed_plugins(InputSignal::CursorAt(lparam_point(lparam)));
+            track_cursor(lparam, was_held);
             feed_plugins(InputSignal::Button {
                 button: mouse_button(msg, wparam),
                 down: false,
@@ -854,7 +1039,10 @@ fn raw_button_signals(flags: u16, data: u16) -> impl Iterator<Item = InputSignal
         [(0, true), (1, false)]
             .into_iter()
             .filter(move |(bit, _)| flags >> (u16::from(button) * 2 + bit) & 1 == 1)
-            .map(move |(_, down)| InputSignal::Button { button, down })
+            .map(move |(_, down)| InputSignal::Button {
+                button: logical_button(button),
+                down,
+            })
     });
     let notches = f32::from(data as i16) / 120.0;
     let wheel = (flags & RI_MOUSE_WHEEL != 0).then_some(InputSignal::Wheel([0.0, notches]));
@@ -1044,10 +1232,39 @@ unsafe extern "system" fn get_async_key_state_detour(vkey: i32) -> i16 {
     if (is_mouse_button && cap.mouse) || (!is_mouse_button && cap.keyboard) {
         return 0;
     }
+    original_get_async_key_state(vkey)
+}
+
+fn original_get_async_key_state(vkey: i32) -> i16 {
     let orig = ORIG_GET_ASYNC_KEY_STATE.load(Ordering::Acquire);
-    // SAFETY: Trampoline to the original `GetAsyncKeyState`.
-    let f = unsafe { core::mem::transmute::<usize, GetAsyncKeyStateFn>(orig) };
-    unsafe { f(vkey) }
+    if orig != 0 {
+        // SAFETY: Trampoline to the original `GetAsyncKeyState`.
+        let f = unsafe { core::mem::transmute::<usize, GetAsyncKeyStateFn>(orig) };
+        return unsafe { f(vkey) };
+    }
+    // SAFETY: Plain call through the import.
+    unsafe { GetAsyncKeyState(vkey) }
+}
+
+/// Confines the cursor to `area`, or frees it, past our own hook.
+fn clip_cursor(area: Option<&RECT>) {
+    if let Some(clip) = original_clip_cursor_fn() {
+        // SAFETY: `area` is null or a valid RECT.
+        let _ = unsafe { clip(area.map_or(core::ptr::null(), |r| r)) };
+    }
+}
+
+/// Moves the cursor, past our own hook.
+fn original_set_cursor_pos(p: POINT) {
+    let orig = ORIG_SET_CURSOR_POS.load(Ordering::Acquire);
+    if orig != 0 {
+        // SAFETY: Trampoline to the original `SetCursorPos`.
+        let f = unsafe { core::mem::transmute::<usize, SetCursorPosFn>(orig) };
+        let _ = unsafe { f(p.x, p.y) };
+        return;
+    }
+    // SAFETY: Plain call through the import.
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::SetCursorPos(p.x, p.y) };
 }
 
 fn original_clip_cursor_fn() -> Option<ClipCursorFn> {
@@ -1322,7 +1539,7 @@ mod tests {
 
         // Mouse only: the mouse stops at the plugin, the keyboard does not.
         input.set_capture("editor", FABLEX_INPUT_MOUSE).unwrap();
-        assert!(send(WM_MOUSEMOVE, 0, at(31, 41)));
+        assert!(send(WM_MOUSEMOVE, 1, at(31, 41)));
         assert!(send(WM_RBUTTONDOWN, 0, at(31, 41)));
         assert!(!send(WM_KEYDOWN, 0x41, 0));
         assert!(!send(WM_LBUTTONUP, 0, at(31, 41)), "releases always pass");
@@ -1394,6 +1611,182 @@ mod tests {
         reg.begin_input_frame();
         assert_eq!(input.state("editor").unwrap().keys_down, [0; 4]);
 
+        clear_input();
+        set_capture_state(InputCaptureState::default());
+        super::super::dx12_overlay::set_overlay_enabled(was_enabled);
+    }
+
+    /// Moves the real mouse or presses its buttons (`MOUSEEVENTF_*`).
+    fn mouse(flags: u32, dx: i32, dy: i32) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT, MOUSE_EVENT_FLAGS,
+        };
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy,
+                    dwFlags: MOUSE_EVENT_FLAGS(flags),
+                    ..Default::default()
+                },
+            },
+        };
+        // SAFETY: One complete input record.
+        unsafe { SendInput(&[input], core::mem::size_of::<INPUT>() as i32) };
+    }
+
+    /// A frame of a game: its messages, then the overlay's part.
+    fn game_frame(reg: &OverlayUiRegistry) {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, PeekMessageW, MSG, PM_REMOVE,
+        };
+        for _ in 0..5 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let mut msg = MSG::default();
+            // SAFETY: Pumps this thread's own messages.
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe { DispatchMessageW(&msg) };
+            }
+        }
+        release_buttons_let_go_outside();
+        reg.begin_input_frame();
+        publish_capture(reg.effective_capture());
+    }
+
+    /// With a real window and the real mouse. Does nothing where a program cannot take the
+    /// focus or move the mouse, such as on a locked desktop.
+    #[test]
+    fn a_held_cursor_stays_and_a_button_let_go_outside_comes_up() {
+        use fablex_abi::{FABLEX_INPUT_HIDE_CURSOR, FABLEX_INPUT_HOLD_CURSOR};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, SetForegroundWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+            WS_POPUP, WS_VISIBLE,
+        };
+        /// Without it a `STATIC` window lets the mouse through.
+        const SS_NOTIFY: u32 = 0x0100;
+        const MOVE: u32 = 0x0001;
+        const RIGHT_DOWN: u32 = 0x0008;
+        const RIGHT_UP: u32 = 0x0010;
+        let _one = crate::IMGUI_CONTEXT_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let was_enabled = super::super::dx12_overlay::is_overlay_enabled();
+        super::super::dx12_overlay::set_overlay_enabled(true);
+        let reg = Arc::new(OverlayUiRegistry::default());
+        set_ui_registry(&reg);
+        let input = reg.plugin_input();
+        // SAFETY: A plain window of this thread.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("input test"),
+                WS_POPUP | WS_VISIBLE | WINDOW_STYLE(SS_NOTIFY),
+                100,
+                100,
+                300,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        attach_hwnd(hwnd);
+        // SAFETY: Our own window.
+        let _ = unsafe { SetForegroundWindow(hwnd) };
+        input.set_available(true);
+        let state = || input.state("editor").unwrap();
+        let cursor = || {
+            let mut p = POINT::default();
+            assert!(original_get_cursor_pos(&mut p));
+            (p.x, p.y)
+        };
+        state();
+        original_set_cursor_pos(POINT { x: 150, y: 140 });
+        game_frame(&reg);
+        mouse(MOVE, 1, 0);
+        game_frame(&reg);
+        let start = cursor();
+        // SAFETY: Reads which window has the focus.
+        let usable = unsafe { GetForegroundWindow() } == hwnd && start.0 > 150;
+        eprintln!("real mouse usable: {usable}");
+        for raw in [false, true] {
+            if !usable {
+                break;
+            }
+            if raw {
+                let device = RAWINPUTDEVICE {
+                    usUsagePage: 1,
+                    usUsage: 2,
+                    hwndTarget: hwnd,
+                    ..Default::default()
+                };
+                let size = core::mem::size_of::<RAWINPUTDEVICE>() as u32;
+                // SAFETY: One registration for our own window.
+                unsafe { RegisterRawInputDevices(&[device], size) }.unwrap();
+                mouse(MOVE, 1, 0);
+                mouse(MOVE, -1, 0);
+                game_frame(&reg);
+                assert!(input.has_raw_motion());
+            }
+            let start = cursor();
+            let look = FABLEX_INPUT_MOUSE | FABLEX_INPUT_HIDE_CURSOR | FABLEX_INPUT_HOLD_CURSOR;
+            input.set_capture("editor", look).unwrap();
+            game_frame(&reg);
+            game_frame(&reg);
+            assert!(cursor_hold().is_some());
+            let seen = (state().mouse_x, state().mouse_y);
+            let mut turned = [0.0; 2];
+            // Much further than the window or the screen is wide.
+            for _ in 0..60 {
+                mouse(MOVE, 40, -10);
+                game_frame(&reg);
+                turned[0] += state().mouse_dx;
+                turned[1] += state().mouse_dy;
+                assert_eq!((state().mouse_x, state().mouse_y), seen);
+            }
+            eprintln!("raw={raw}: turned {turned:?}");
+            assert!(turned[0] > 1200.0 && turned[1] < -300.0, "{turned:?}");
+            input.set_capture("editor", FABLEX_INPUT_MOUSE).unwrap();
+            game_frame(&reg);
+            game_frame(&reg);
+            assert_eq!(cursor(), start, "raw={raw}: back where it was");
+            assert_eq!((state().mouse_x, state().mouse_y), seen);
+
+            // Press inside, let go outside. The window never hears of the release.
+            mouse(RIGHT_DOWN, 0, 0);
+            game_frame(&reg);
+            assert_eq!(state().buttons_down, 2);
+            original_set_cursor_pos(POINT { x: 600, y: 500 });
+            game_frame(&reg);
+            assert_eq!(state().buttons_down, 2, "still down outside");
+            mouse(RIGHT_UP, 0, 0);
+            game_frame(&reg);
+            assert_eq!(state().buttons_down, 0, "let go outside");
+            original_set_cursor_pos(POINT {
+                x: start.0,
+                y: start.1,
+            });
+            input.set_capture("editor", 0).unwrap();
+            game_frame(&reg);
+            game_frame(&reg);
+        }
+
+        // Back inside before a frame noticed: the next movement says no button is down.
+        input.push(InputSignal::Button {
+            button: 1,
+            down: true,
+        });
+        send(WM_MOUSEMOVE, 0, at(5, 5));
+        assert!(!input.any_button_held());
+        assert_eq!(buttons_in_message(WPARAM(0x73)), 0b11111);
+
+        detach_hwnd();
+        // SAFETY: Our own window.
+        let _ = unsafe { DestroyWindow(hwnd) };
         clear_input();
         set_capture_state(InputCaptureState::default());
         super::super::dx12_overlay::set_overlay_enabled(was_enabled);
