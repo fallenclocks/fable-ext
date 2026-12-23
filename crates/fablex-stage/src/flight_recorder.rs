@@ -69,9 +69,11 @@ impl std::fmt::Debug for FlightChunkWriter {
 
 impl FlightChunkWriter {
     /// Spawns a background worker writing flight chunks into `flight_dir` (e.g. `_runtime/flight`).
+    /// Removes the chunks of the last session: their higher numbers would make them look newer.
     pub fn spawn(flight_dir: impl Into<PathBuf>, chunk_frames: u64) -> io::Result<Self> {
         let flight_dir = flight_dir.into();
         fs::create_dir_all(&flight_dir)?;
+        prune_old_chunks(&flight_dir, 0);
         let chunk_frames = chunk_frames.max(1);
         let (tx, rx) = mpsc::sync_channel::<WriterMsg>(CHANNEL_CAPACITY);
         let dir_clone = flight_dir.clone();
@@ -177,7 +179,21 @@ fn run_chunk_worker(flight_dir: &Path, chunk_frames: u64, rx: mpsc::Receiver<Wri
         Some(bw)
     };
 
-    while let Ok(msg) = rx.recv() {
+    loop {
+        // The process can end at any moment, and the last records matter most. So nothing stays
+        // in the buffer while there is time to write it.
+        let msg = match rx.try_recv() {
+            Ok(msg) => msg,
+            Err(_) => {
+                if let Some(ref mut w) = writer {
+                    let _ = w.flush();
+                }
+                let Ok(msg) = rx.recv() else {
+                    break;
+                };
+                msg
+            }
+        };
         match msg {
             WriterMsg::Record(rec) => {
                 let Ok(line) = serde_json::to_string(&rec) else {
@@ -510,6 +526,39 @@ mod tests {
     use super::*;
     use fablex_bridge_api::{BridgeEvent, GameBuildInfo};
     use tempfile::tempdir;
+
+    #[test]
+    fn a_crash_leaves_the_records_of_its_own_session() {
+        let tmp = tempdir().unwrap();
+        let runtime_dir = tmp.path().join("_runtime");
+        let record = |frame| FlightRecord {
+            seq: frame,
+            frame,
+            event: BridgeEvent::Frame { dt_seconds: 0.5 },
+        };
+        let long = FlightChunkWriter::spawn(runtime_dir.join("flight"), 10).unwrap();
+        (0..95).for_each(|frame| long.push(record(frame)));
+        long.shutdown();
+        // The second session ends without a flush or a shutdown.
+        let short = FlightChunkWriter::spawn(runtime_dir.join("flight"), 10).unwrap();
+        (0..3).for_each(|frame| short.push(record(frame)));
+        let started = std::time::Instant::now();
+        loop {
+            let chunks = collect_flight_chunks(&runtime_dir);
+            let lines: usize = chunks
+                .iter()
+                .map(|(_, bytes)| bytes.iter().filter(|b| **b == b'\n').count())
+                .sum();
+            if chunks.len() == 1 && chunks[0].0 == "chunk_000000.jsonl" && lines == 3 {
+                break;
+            }
+            assert!(
+                started.elapsed().as_secs() < 10,
+                "{lines} lines in {chunks:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
 
     #[test]
     fn worker_thread_chunk_writer_rotates_and_retains_last_two_chunks() {
