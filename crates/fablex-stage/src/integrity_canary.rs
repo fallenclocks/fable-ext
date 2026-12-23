@@ -237,13 +237,17 @@ mod windows_x64 {
     }
 
     impl Watch {
-        /// `address` is rounded down to 8 bytes, as the breakpoint needs it.
-        fn start(address: u64) -> Result<Self, String> {
+        fn install_handler() {
             static HANDLER: Once = Once::new();
             HANDLER.call_once(|| {
                 // SAFETY: the handler lives in this DLL, which stays loaded, and is never removed.
                 unsafe { AddVectoredExceptionHandler(1, Some(on_exception)) };
             });
+        }
+
+        /// `address` is rounded down to 8 bytes, as the breakpoint needs it.
+        fn start(address: u64) -> Result<Self, String> {
+            Self::install_handler();
             let address = address & !7;
             READS.store(0, Ordering::Release);
             for slot in &READERS {
@@ -642,6 +646,43 @@ mod windows_x64 {
             assert_ne!(read, "reads=0");
             backend.disable(target as usize).unwrap();
             assert_eq!(patched(5, 6), expected);
+        }
+
+        /// Removing the breakpoint while a thread hits it must not crash that thread.
+        #[test]
+        fn removing_the_breakpoint_under_a_constant_reader_is_safe() {
+            let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            let address = virtual_function as *const () as u64 & !7;
+            for _ in 0..200 {
+                let stop = Arc::new(AtomicBool::new(false));
+                let id = Arc::new(AtomicU64::new(0));
+                let worker = {
+                    let (stop, id) = (Arc::clone(&stop), Arc::clone(&id));
+                    std::thread::spawn(move || {
+                        // SAFETY: plain call.
+                        id.store(
+                            u64::from(unsafe { GetCurrentThreadId() }),
+                            Ordering::Release,
+                        );
+                        while !stop.load(Ordering::Acquire) {
+                            sum_bytes(address);
+                        }
+                    })
+                };
+                while id.load(Ordering::Acquire) == 0 {
+                    std::thread::yield_now();
+                }
+                let thread = id.load(Ordering::Acquire) as u32;
+                Watch::install_handler();
+                WATCHED.store(address, Ordering::Release);
+                for _ in 0..20 {
+                    set_breakpoint(thread, Some(address));
+                    std::thread::yield_now();
+                    set_breakpoint(thread, None);
+                }
+                stop.store(true, Ordering::Release);
+                worker.join().unwrap();
+            }
         }
 
         #[test]
