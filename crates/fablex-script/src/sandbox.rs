@@ -888,9 +888,13 @@ pub(crate) fn create_sandboxed_lua(
 
     let orig_xpcall: Function = globals.get("xpcall")?;
     let q_xpcall = Arc::clone(quota);
+    let limit_handler = handler_limiter(&lua, quota)?;
     globals.raw_set(
         "xpcall",
-        lua.create_function(move |lua_ref, args: MultiValue| {
+        lua.create_function(move |lua_ref, mut args: MultiValue| {
+            if let Some(handler @ Value::Function(_)) = args.get_mut(1) {
+                *handler = limit_handler.call(&*handler)?;
+            }
             let res = orig_xpcall.call::<MultiValue>(args);
             check_quota_after_protected(lua_ref, &q_xpcall)?;
             res
@@ -952,6 +956,27 @@ pub(crate) fn create_sandboxed_lua(
 
     install_thread_quota_hook_on_lua(&lua, quota)?;
     Ok(lua)
+}
+
+/// Returns a Lua function that makes an `xpcall` handler safe to run. Lua calls the handler
+/// from inside the hook that stopped the mod, where no hook can stop the handler itself, so
+/// it must not run once a limit is hit.
+fn handler_limiter(lua: &Lua, quota: &Arc<QuotaState>) -> LuaResult<Function> {
+    let quota = Arc::clone(quota);
+    let stopped = lua.create_function(move |_, ()| {
+        Ok(quota.is_tripped() || quota.tripped_slow_run.load(Ordering::Acquire))
+    })?;
+    lua.load(
+        "local stopped = ...
+        return function(handler)
+            return function(...)
+                if stopped() then return ... end
+                return handler(...)
+            end
+        end",
+    )
+    .set_name("=fablex")
+    .call(stopped)
 }
 
 fn check_quota_after_protected(lua_ref: &Lua, quota: &QuotaState) -> LuaResult<()> {

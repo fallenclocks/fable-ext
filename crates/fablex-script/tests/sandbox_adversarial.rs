@@ -200,6 +200,8 @@ fn library_calls_that_never_return_are_cut_off() {
         "table.remove(t, '1')",
         "for i = 1, 1e6 do table.insert(big, 1, i) end",
         "for i = 1, 1e6 do collectgarbage() end",
+        "xpcall(error, function() while true do end end)",
+        "xpcall(function() while true do end end, function() while true do end end)",
     ] {
         let body = format!(
             "{huge} local big = {{}} for i = 1, 5000 do big[i] = {{}} end {call} return 'done'"
@@ -215,6 +217,21 @@ fn library_calls_that_never_return_are_cut_off() {
         "return select(2, pcall(setmetatable, {}, {__gc = function() while true do end end}))",
     );
     assert!(finalizer.as_str().unwrap().contains("__gc"), "{finalizer}");
+}
+
+#[test]
+fn xpcall_handlers_still_see_the_error() {
+    assert_eq!(
+        result_of_one_frame(
+            "local ok, a, b = xpcall(function(x) error({code = x}, 0) end, function(e) return e.code + 1, 'dropped' end, 6)
+            return tostring(ok) .. a .. tostring(b)"
+        ),
+        "false7nil"
+    );
+    assert_eq!(
+        result_of_one_frame("return select(2, pcall(xpcall, print, nil)) ~= nil"),
+        true
+    );
 }
 
 /// Lua code counts one call as one instruction, so only the time limit stops this.
