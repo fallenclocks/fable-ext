@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use fablex_bridge_api::{EngineBridge, HookContext, HookPoint, MockEngineBridge};
+use fablex_bridge_api::{EngineBridge, MockEngineBridge};
 use fablex_scene::{
     CallbackMultiplexer, Diagnostic, LoadOrderSolver, ModCandidate, ModManifest, ResolvedMod,
     Severity, SolveOptions,
@@ -53,6 +53,10 @@ pub const MOCK_GAME_HOURS_PER_SECOND: f64 = 1.0 / 60.0;
 /// The mock player sleeps 8 hours this many frames after `on_world_ready`, so
 /// `fablex.world.on_time_skipped` handlers run in every session.
 pub const MOCK_SLEEP_AFTER_FRAMES: u64 = 30;
+
+/// With [`MockOptions::save_reload`], the mock player saves this many frames after
+/// `on_world_ready` and loads that save right away. A shorter session does it on its last frame.
+pub const MOCK_SAVE_AFTER_FRAMES: u64 = 60;
 
 /// Lists Lua mod windows once the world is ready.
 fn print_windows(overlay: &fablex_bridge_api::OverlayUiRegistry) {
@@ -111,6 +115,14 @@ pub struct MockOptions {
     /// Leave out the RPG domains, gameplay functions, actuators and actors, as in a game build
     /// whose functions FableExt has not mapped yet. Not with recording, replay or canary runs.
     pub no_gameplay: bool,
+    /// Save during the session and load that save again, so `on_save` and `on_load` run.
+    /// Not with recording or replay.
+    pub save_reload: bool,
+    /// Load the mods' save data from this file (if it exists) before the world is ready, and
+    /// save it there at the end. Not with recording, replay, `permute` or `watch`.
+    pub save_file: Option<PathBuf>,
+    /// Do not load native plugins, for callers that must not run a mod's native code.
+    pub no_plugins: bool,
 }
 
 impl Default for MockOptions {
@@ -136,6 +148,9 @@ impl Default for MockOptions {
             profile: false,
             enforce_budget: false,
             no_gameplay: false,
+            save_reload: false,
+            save_file: None,
+            no_plugins: false,
         }
     }
 }
@@ -151,6 +166,61 @@ pub struct MockLogLine {
     pub level: String,
     /// The text.
     pub message: String,
+}
+
+/// An error of one mod, split up for tools.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MockProblem {
+    /// The mod.
+    pub mod_id: String,
+    /// Its `FX-*` code.
+    pub code: String,
+    /// What went wrong, on one line.
+    pub message: String,
+    /// Script the error is in, relative to the mod folder.
+    pub file: Option<String>,
+    /// Line in `file`.
+    pub line: Option<u32>,
+    /// Lua call stack, innermost call first.
+    pub traceback: Vec<String>,
+    /// Frame it happened in (0 = during load).
+    pub frame: u64,
+}
+
+impl MockProblem {
+    /// Splits `text`, an error message that may end with a Lua traceback.
+    fn new(mod_id: &str, code: &str, message: &str, text: &str, frame: u64) -> Self {
+        let mut lines = text.lines();
+        let traceback = lines
+            .by_ref()
+            .find(|l| l.trim() == "stack traceback:")
+            .map(|_| lines.map(|l| l.trim().to_owned()).collect())
+            .unwrap_or_default();
+        let place = [message, text].into_iter().find_map(script_line);
+        Self {
+            mod_id: mod_id.to_owned(),
+            code: code.to_owned(),
+            message: message.to_owned(),
+            file: place.as_ref().map(|(file, _)| file.clone()),
+            line: place.map(|(_, line)| line),
+            traceback,
+            frame,
+        }
+    }
+}
+
+/// The first `path.lua:12` in `text`.
+fn script_line(text: &str) -> Option<(String, u32)> {
+    text.match_indices(".lua:").find_map(|(at, ext)| {
+        let digits: String = text[at + ext.len()..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        let start = text[..at]
+            .rfind(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '(' | '[' | '<'))
+            .map_or(0, |i| i + 1);
+        Some((text[start..at + 4].to_owned(), digits.parse().ok()?))
+    })
 }
 
 /// Per-mod runtime profiling snapshot captured at the end of a mock session (`--profile`).
@@ -210,6 +280,10 @@ pub struct MockReport {
     /// Problems found: load-order errors, script errors, failed plugin callbacks, plugins that
     /// failed to load.
     pub errors: Vec<String>,
+    /// Likely mistakes that do not fail the run, such as a callback that is never called.
+    pub warnings: Vec<String>,
+    /// The `errors` that a mod's code raised, split up for tools.
+    pub problems: Vec<MockProblem>,
     /// `expect` strings that never appeared.
     pub missing_expectations: Vec<String>,
     /// Frames run.
@@ -246,6 +320,8 @@ impl MockReport {
             "quest_graphs": self.quest_graphs,
             "spatial_regions": self.spatial_regions,
             "errors": self.errors,
+            "problems": self.problems,
+            "warnings": self.warnings,
             "missing_expectations": self.missing_expectations,
             "lost_log_lines": self.lost_lines,
             "logs": self.logs,
@@ -644,6 +720,21 @@ impl Printer {
         for d in &diags.entries {
             if d.severity == Severity::Error {
                 self.error(report, format_diag(d));
+                if !self.stream {
+                    let mut problem = MockProblem::new(
+                        d.mods.first().map_or("", String::as_str),
+                        d.code.as_str(),
+                        &d.what,
+                        &d.why,
+                        frame,
+                    );
+                    if problem.file.is_none() {
+                        if let Some((file, line)) = d.location.as_deref().and_then(script_line) {
+                            (problem.file, problem.line) = (Some(file), Some(line));
+                        }
+                    }
+                    report.problems.push(problem);
+                }
             }
         }
     }
@@ -687,6 +778,15 @@ impl Printer {
             // The traceback starts on the next line.
             let first = first.trim_end_matches(" (The call was stopped.");
             report.errors.push(format!("[{}] {first}", line.mod_id));
+            if let Some((code, what)) = first.split_once(": ").filter(|_| !self.stream) {
+                report.problems.push(MockProblem::new(
+                    &line.mod_id,
+                    code,
+                    what,
+                    line.message.trim_end_matches(')'),
+                    line.frame,
+                ));
+            }
         }
         if !self.stream {
             report.logs.push(line);
@@ -712,6 +812,18 @@ pub fn run(options: &MockOptions) -> MockReport {
         || options.canary_out.is_some();
     if options.watch && needs_an_end {
         let msg = "A watch session has no end and keeps no history, so it cannot check expected lines, record, replay or write a canary report. Run that separately, without watch.";
+        eprintln!("  error  {msg}");
+        return MockReport {
+            errors: vec![msg.to_owned()],
+            ..MockReport::default()
+        };
+    }
+    let fixed_input = options.repro.is_some() || options.record_repro.is_some();
+    let no_save_file = options.watch || options.permute.is_some();
+    if (fixed_input && (options.save_reload || options.save_file.is_some()))
+        || (no_save_file && options.save_file.is_some())
+    {
+        let msg = "A save file or a save and load in the session cannot be combined with recording or replay, and a save file not with watch or permute. Run that separately.";
         eprintln!("  error  {msg}");
         return MockReport {
             errors: vec![msg.to_owned()],
@@ -1311,6 +1423,13 @@ fn run_with_mods(
         let (Some(dir), Some(tiers)) = (&m.mod_dir, &m.manifest.tiers) else {
             continue;
         };
+        if options.no_plugins && !tiers.plugins.is_empty() {
+            say!(
+                "  note   {}: native plugins are not loaded in this session",
+                m.mod_id
+            );
+            continue;
+        }
         for declared in &tiers.plugins {
             let Some(file) = find_plugin_file(dir, declared.as_str()) else {
                 let msg = format!(
@@ -1345,16 +1464,58 @@ fn run_with_mods(
 
     host.load_resolved_mods(&mods, None);
     printer.drain(&host, 0, &mut report);
+    let mut has_save_callbacks = false;
+    for m in &mods {
+        let Some(dir) = &m.mod_dir else { continue };
+        for d in fablex_script::syntax::check_mod_callbacks(&m.mod_id, dir, &m.manifest) {
+            let line = format_diag(&d);
+            say!("  warn   {line}");
+            report.warnings.push(line);
+        }
+        has_save_callbacks |=
+            fablex_script::syntax::defines_any(dir, &m.manifest, &["on_save", "on_load"]);
+    }
+    if has_save_callbacks && !options.save_reload && options.save_file.is_none() {
+        say!("  note   on_save and on_load do not run in this session; add --save-reload to test them");
+    }
     let load_ms = load_started.elapsed().as_secs_f64() * 1000.0;
     let session_started = Instant::now();
 
     let world_ready = |host: &ScriptHost, natives: &NativePluginManager| {
-        host.begin_world_ready();
-        let mut ctx = HookContext::new(HookPoint::WorldReady);
-        host.dispatch_hook(&HookPoint::WorldReady, &mut ctx);
-        let _ = host.dispatch_lifecycle_global("on_world_ready", None);
+        host.play_world_ready();
         natives.fire_world_ready();
     };
+    let mut save_to_load = None;
+    if let Some(file) = &options.save_file {
+        match std::fs::read(file) {
+            Ok(bytes) => save_to_load = Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => printer.error(
+                &mut report,
+                format!("could not read the save file '{}': {e}", file.display()),
+            ),
+        }
+    }
+    // The game loads the save after the scripts have started and before the world is ready.
+    let mut first_load = |host: &ScriptHost, report: &mut MockReport| {
+        let (Some(bytes), Some(file)) = (save_to_load.take(), &options.save_file) else {
+            return true;
+        };
+        match host.play_load(&bytes) {
+            Ok(()) => {
+                say!("  mock   loaded the save data in '{}'", file.display());
+                true
+            }
+            Err(e) => {
+                let msg = format!("'{}': {e}", file.display());
+                eprintln!("  error  {msg}");
+                report.errors.push(msg);
+                false
+            }
+        }
+    };
+    // Never overwrite a file that is not a readable save.
+    let mut save_file_usable = true;
 
     let mut frame: u64 = 0;
     if let Some(ref rb) = replay_bridge {
@@ -1473,6 +1634,7 @@ fn run_with_mods(
             if let Some(ref rec) = recording_bridge {
                 rec.record_lifecycle("on_world_ready");
             }
+            save_file_usable &= first_load(&host, &mut report);
             world_ready(&host, &natives);
             print_windows(&overlay);
             printer.drain(&host, 0, &mut report);
@@ -1535,8 +1697,18 @@ fn run_with_mods(
                 if let Some(ref rec) = recording_bridge {
                     rec.record_lifecycle("on_world_ready");
                 }
+                save_file_usable &= first_load(&host, &mut report);
                 world_ready(&host, &natives);
                 print_windows(&overlay);
+            }
+            let save_frame = (u64::from(options.world_ready_frame) + MOCK_SAVE_AFTER_FRAMES)
+                .min(u64::from(options.frames));
+            if options.save_reload && frame == save_frame {
+                say!("  mock   [{frame:>4}] the player saves, then loads that save");
+                match host.play_save().and_then(|save| host.play_load(&save)) {
+                    Ok(()) => world_ready(&host, &natives),
+                    Err(e) => printer.error(&mut report, e),
+                }
             }
             printer.drain(&host, frame, &mut report);
             if options.watch {
@@ -1549,6 +1721,18 @@ fn run_with_mods(
 
         if let Some(ref rec) = recording_bridge {
             rec.record_lifecycle("on_shutdown");
+        }
+        if let Some(file) = options.save_file.as_ref().filter(|_| save_file_usable) {
+            let written = host
+                .play_save()
+                .and_then(|bytes| std::fs::write(file, bytes).map_err(|e| e.to_string()));
+            match written {
+                Ok(()) => say!("  mock   saved to '{}'", file.display()),
+                Err(e) => printer.error(
+                    &mut report,
+                    format!("could not write the save file '{}': {e}", file.display()),
+                ),
+            }
         }
         let _ = host.dispatch_lifecycle_global("on_shutdown", None);
         printer.drain(&host, frame, &mut report);
@@ -2072,6 +2256,111 @@ mod tests {
         let report = run(&opts(vec![tmp.path().to_path_buf()], &["heard 7"]));
         assert!(report.passed(), "{report:?}");
         assert_eq!(report.loaded.len(), 2);
+    }
+
+    #[test]
+    fn save_reload_runs_the_save_callbacks_and_restores_the_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = lua_mod(
+            tmp.path(),
+            "saver",
+            r#"
+            local ready = 0
+            function on_world_ready() ready = ready + 1 print("ready", ready) end
+            function on_save() fablex.cosave.set("t", { [42] = "n", ["42"] = "s" }) end
+            function on_load()
+              local t = fablex.cosave.get("t")
+              print("loaded", t[42], t["42"], fablex.cosave.pairing())
+            end
+            fablex.events.on("fablex.game.saving", function() fablex.cosave.set("t2", 1) end)
+            "#,
+        );
+        let mut options = opts(vec![dir], &["ready 1", "loaded n s paired", "ready 2"]);
+        let report = run(&MockOptions {
+            save_reload: true,
+            ..options.clone()
+        });
+        assert!(report.passed(), "{report:?}");
+        // A session shorter than the usual save time still saves.
+        options.frames = 5;
+        options.save_reload = true;
+        assert!(run(&options).passed());
+        options.record_repro = Some(tmp.path().join("x.fablex-repro"));
+        assert!(!run(&options).passed(), "refused together with recording");
+    }
+
+    #[test]
+    fn a_save_file_carries_data_to_the_next_run_and_is_never_replaced_when_unreadable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = lua_mod(
+            tmp.path(),
+            "saver",
+            r#"
+            print("top", fablex.cosave.get("n"))
+            function on_world_ready()
+              local n = (fablex.cosave.get("n") or 0) + 1
+              fablex.cosave.set("n", n)
+              print("run", n)
+            end
+            "#,
+        );
+        let file = tmp.path().join("my.fablex");
+        for expect in ["run 1", "run 2"] {
+            let report = run(&MockOptions {
+                save_file: Some(file.clone()),
+                // As in the game, the script starts before the save is loaded.
+                ..opts(vec![dir.clone()], &[expect, "top nil"])
+            });
+            assert!(report.passed(), "{report:?}");
+        }
+        std::fs::write(&file, "not a save").unwrap();
+        let report = run(&MockOptions {
+            save_file: Some(file.clone()),
+            ..opts(vec![dir], &[])
+        });
+        assert!(!report.passed());
+        assert_eq!(std::fs::read(&file).unwrap(), b"not a save");
+    }
+
+    #[test]
+    fn errors_are_also_reported_split_up_and_the_suspending_one_is_shown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = lua_mod(
+            tmp.path(),
+            "broken",
+            "local n = 0\nfablex.every(0.05, function()\n  n = n + 1\n  error({ code = n })\nend)\nfunction OnTick() end",
+        );
+        let report = run(&MockOptions {
+            frames: 30,
+            ..opts(vec![dir], &[])
+        });
+        let messages: Vec<&str> = report.problems.iter().map(|p| p.message.as_str()).collect();
+        assert_eq!(messages.len(), 3, "{report:?}");
+        assert!(messages[2].ends_with("{ code = 3 }"), "{messages:?}");
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+
+        let dir = lua_mod(
+            tmp.path(),
+            "nilled",
+            "local function deep(t)\n  return t.a.b\nend\nfunction on_world_ready()\n  deep({})\nend",
+        );
+        let report = run(&opts(vec![dir], &[]));
+        let p = &report.problems[0];
+        assert_eq!(p.mod_id, "nilled");
+        assert_eq!(p.code, "FX-E401");
+        assert_eq!(
+            (p.file.as_deref(), p.line),
+            (Some("scripts/init.lua"), Some(2))
+        );
+        assert_eq!(p.traceback.len(), 3, "{p:?}");
+        assert!(
+            p.traceback[2].ends_with("in function 'on_world_ready'"),
+            "{p:?}"
+        );
+
+        let dir = lua_mod(tmp.path(), "typo", "\n\nlocal = 5");
+        let report = run(&opts(vec![dir], &[]));
+        assert_eq!(report.problems[0].line, Some(3), "{report:?}");
     }
 
     #[test]

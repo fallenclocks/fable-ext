@@ -3,13 +3,13 @@
   "functions": [
     {
       "path": "fablex.log.trace",
-      "signature": "fablex.log.trace(message)",
-      "description": "Writes a trace line to this mod's log (`[mod_id]` is added for you).",
+      "signature": "fablex.log.trace(...)",
+      "description": "Writes a trace line to this mod's log (`[mod_id]` is added for you). Takes any values, as `print` does: a space goes between them, and a table is written out with its contents.",
       "stability": "stable",
       "params": [
         {
-          "name": "message",
-          "type": "string",
+          "name": "...",
+          "type": "any",
           "optional": false,
           "description": ""
         }
@@ -18,13 +18,13 @@
     },
     {
       "path": "fablex.log.debug",
-      "signature": "fablex.log.debug(message)",
+      "signature": "fablex.log.debug(...)",
       "description": "Writes a debug line to this mod's log.",
       "stability": "stable",
       "params": [
         {
-          "name": "message",
-          "type": "string",
+          "name": "...",
+          "type": "any",
           "optional": false,
           "description": ""
         }
@@ -33,13 +33,13 @@
     },
     {
       "path": "fablex.log.info",
-      "signature": "fablex.log.info(message)",
-      "description": "Writes an info line to this mod's log. `fablex run` prints these.",
+      "signature": "fablex.log.info(...)",
+      "description": "Writes an info line to this mod's log. `fablex run` prints these. `print` does the same.",
       "stability": "stable",
       "params": [
         {
-          "name": "message",
-          "type": "string",
+          "name": "...",
+          "type": "any",
           "optional": false,
           "description": ""
         }
@@ -48,13 +48,13 @@
     },
     {
       "path": "fablex.log.warn",
-      "signature": "fablex.log.warn(message)",
+      "signature": "fablex.log.warn(...)",
       "description": "Writes a warning to this mod's log.",
       "stability": "stable",
       "params": [
         {
-          "name": "message",
-          "type": "string",
+          "name": "...",
+          "type": "any",
           "optional": false,
           "description": ""
         }
@@ -63,13 +63,13 @@
     },
     {
       "path": "fablex.log.error",
-      "signature": "fablex.log.error(message)",
+      "signature": "fablex.log.error(...)",
       "description": "Writes an error to this mod's log. Does not stop the script; use `error()` for that.",
       "stability": "stable",
       "params": [
         {
-          "name": "message",
-          "type": "string",
+          "name": "...",
+          "type": "any",
           "optional": false,
           "description": ""
         }
@@ -265,7 +265,7 @@
     {
       "path": "fablex.cosave.set",
       "signature": "fablex.cosave.set(key, value)",
-      "description": "Stores a JSON-like value in the co-save. It is written to disk when the game saves, and only this mod can read it. Raises an error if this mod is disabled for the current save. Number keys come back as strings unless the table is a list (1, 2, 3 with no gaps): after storing `{ [42] = true }`, read it with `t[\"42\"]`.",
+      "description": "Stores a JSON-like value in the co-save. It is written to disk when the game saves, and only this mod can read it. Raises an error if this mod is disabled for the current save. Number keys and text keys come back as they were: `[42]` and `[\"42\"]` stay different.",
       "stability": "stable",
       "params": [
         {

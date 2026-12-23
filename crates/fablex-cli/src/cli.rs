@@ -901,7 +901,7 @@ pub struct NewArgs {
 }
 
 /// Arguments for `fablex run`.
-#[derive(Debug, Clone, Args)]
+#[derive(Debug, Clone, Default, Args)]
 pub struct RunArgs {
     /// Mod folders (with manifest.json) or mods folders. Default: the current folder.
     #[arg(value_name = "MOD_OR_MODS_DIR")]
@@ -957,6 +957,15 @@ pub struct RunArgs {
     /// Run without gameplay functions, like a game build FableExt has not mapped yet.
     #[arg(long, conflicts_with_all = ["repro", "record_repro", "canary_out"])]
     pub no_gameplay: bool,
+    /// Save and load once during the session, so `on_save` and `on_load` run.
+    #[arg(long, conflicts_with_all = ["repro", "record_repro"])]
+    pub save_reload: bool,
+    /// Load the mods' save data from this file, if it exists, and save it there at the end.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["watch", "permute", "repro", "record_repro"])]
+    pub save_file: Option<PathBuf>,
+    /// Do not load native plugins, only Lua and data.
+    #[arg(long)]
+    pub no_plugins: bool,
 }
 
 /// Arguments for `fablex test`.

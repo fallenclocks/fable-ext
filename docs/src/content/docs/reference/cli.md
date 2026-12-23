@@ -32,7 +32,8 @@ Quick-check mods in a headless mock game. It runs on any OS and needs no game fi
 fablex run [<mod_or_mods_dir>...] [--watch] [--frames <n>] [--world-ready-frame <n>]
            [--expect <text>]... [--config-dir <dir>] [--id-table <path>]
            [--seed <u64>] [--repro <file>] [--record-repro <file>] [--permute <n>]
-           [--canary-out <file> [--exe-sha256 <hex>]] [--no-gameplay] [--verbose] [--json]
+           [--canary-out <file> [--exe-sha256 <hex>]] [--no-gameplay] [--save-reload]
+           [--save-file <file>] [--no-plugins] [--verbose] [--json]
 ```
 
 - Each input is a mod folder (with `manifest.json`) or a mods folder holding several; the default is the current folder. Several mods run together, so cross-mod events work.
@@ -47,10 +48,14 @@ fablex run [<mod_or_mods_dir>...] [--watch] [--frames <n>] [--world-ready-frame 
   fablex run . --expect "God mode on"     # when you want a verdict
   ```
 
+- `--save-reload` tests your save data. One second after `on_world_ready` the mock player saves and then loads that save: `on_save`, `on_load` and `on_world_ready` run, and `fablex.cosave` has what a real save file would have kept. Your script is not started again, so its variables keep their values, as in the game. It does not go with `--repro` or `--record-repro`.
+- `--save-file <file>` keeps save data between runs. The file is loaded before `on_world_ready`, if it exists, and written at the end. Run your mod twice with it to see what a player gets the next day, or keep a file from an old version of your mod to test its [`cosave.migrations`](/reference/schemas/#1-mod-manifest-manifestschemajson). It does not go with `--watch`, `--permute`, `--repro` or `--record-repro`.
+- A function that looks like a callback but is never called, such as `OnWorldReady`, `on_update` or a `local function on_tick`, is reported with `FX-W415`. `fablex check` reports it too.
 - `--expect` fails the run (exit `1`) unless some log line contains the text; repeat it for several lines. A script error, in any callback, also fails the run, and so does a plugin that fails to load, returns an error or crashes. That makes `fablex run` a one-line CI test for a mod. Lines your mod logs with `fablex.log.error` do not fail it. With `--permute`, the line must appear in every load order.
 - The mock game reads new log lines once per frame and keeps up to 4,096 lines or 4 MiB in between. If a mod logs more than that at once, the oldest lines are lost and the output says how many. A watch session goes on; any other run fails, because it can no longer vouch for what was logged. It then writes no `--record-repro` archive, and a `--canary-out` report says `"passed": false`.
-- `--json` prints one JSON report on stdout when the session ends (`passed`, `errors`, `missing_expectations`, `lost_log_lines`, `loaded`, `plugins`, `frames` and every log line) and sends the progress lines to stderr. It does not go with `--watch`.
+- `--json` prints one JSON report on stdout when the session ends (`passed`, `errors`, `problems`, `warnings`, `missing_expectations`, `lost_log_lines`, `loaded`, `plugins`, `frames` and every log line) and sends the progress lines to stderr. `problems` has the errors that a mod's code raised, split into `mod_id`, `code`, `message`, `file`, `line`, `traceback` and `frame`. It does not go with `--watch`.
 - `fablex run` starts `fablex-mock`, which ships next to `fablex` in the SDK download. From a source checkout, build it with `cargo build -p fablex-stage --features mockgame --bin fablex-mock` (or set `FABLEX_MOCK` to its path).
+- `--no-plugins` leaves out native plugins and runs only Lua and data.
 - `--profile` prints each mod's time per frame and memory use at the end. `--enforce-budget` applies the real frame limits and fails the run if a mod goes over them.
 
 ## `fablex dev`
@@ -225,6 +230,13 @@ Both ZIP formats and `fablex dev` omit `Cargo.toml`, `Cargo.lock` and the entire
 Both `check` and `pack` validate settings, including `config.defaults.toml` without a settings menu. A development run can find a plugin under `target/` or `build/`. Packaging requires each `tiers.plugins`, `tiers.scripts` and `tiers.patches` entry at its exact path in the filtered archive. Each settings file has the same 4 MiB limit as in the runtime. Paths must be valid on Windows and distinct even when case is ignored. If preflight fails, the previous archive stays in place.
 
 For a Windows native starter, build with `cargo build --release` or `cmake --build build --config Release` after configuring CMake. Copy the DLL from `target/release/` or the CMake release output to the path in `tiers.plugins`. Pack both formats, extract each into a fresh folder, then run `fablex run <extracted-mod-folder> --frames 10` and check the greeting. CI repeats this for Lua, Rust and C++ with `python scripts/onboarding/check_examples.py --scaffolds`. Unix CI stages a host library for the mock only. Build the Windows DLL for players.
+
+`pack` refuses a plugin that the game could not load, such as a 32-bit DLL or a file that is no DLL at all. It warns, and still packs, when:
+
+- a plugin is older than the one in your build folder;
+- the sample files or the placeholder author from `fablex new` are still there;
+- `assets/` or `new_assets/` holds files for editing tools, such as `.png`, `.fbx` or `.glb`, which the game cannot load;
+- a callback has the wrong name (`FX-W415`).
 
 Passing `--fomod` generates standard `fomod/info.xml` and `fomod/ModuleConfig.xml` metadata compatible with Mod Organizer 2 and Vortex.
 
@@ -510,7 +522,19 @@ Run offline Lua unit tests (`tests/**/*.test.lua`) for a single mod folder or ac
 fablex test [<path>] [--filter <substring>] [--config-dir <dir>] [--allow-empty] [--json]
 ```
 
-Each test file runs in an isolated mock `ScriptHost` with the mod's lifecycle booted (`on_init`, `on_world_pre_init`, `on_world_ready`). Test scripts use `test(name, fn)`, `assert_eq`, `assert_ne`, `assert_true`, `assert_false`, `assert_near`, `assert_contains`, `assert_throws`, and `fablex_test` helpers (`tick`, `emit`, `trigger_keybind`, `set_config`, `logs`). `--json` emits `fablex.test/1`.
+Each test file runs in an isolated mock `ScriptHost` with the mod's lifecycle booted (`on_init`, `on_world_pre_init`, `on_world_ready`). Test scripts use `test(name, fn)`, `assert_eq`, `assert_ne`, `assert_true`, `assert_false`, `assert_near`, `assert_contains`, `assert_throws`, and `fablex_test` helpers (`tick`, `emit`, `trigger_keybind`, `set_config`, `save`, `load`, `logs`). A failed `assert_eq` on two tables shows both and names the first field that differs. `--json` emits `fablex.test/1`.
+
+`fablex_test.save()` saves as the game does and runs `on_save`. `fablex_test.load()` goes back to that save and runs `on_load` and `on_world_ready`:
+
+```lua
+test("the counter survives a load", function()
+  fablex.cosave.set("visits", 3)
+  fablex_test.save()
+  fablex.cosave.set("visits", 99)
+  fablex_test.load()
+  assert_eq(fablex.cosave.get("visits"), 3)
+end)
+```
 
 ## `fablex conflicts`
 
@@ -607,7 +631,7 @@ fablex sync-sdk [<mod_dir>] [--lua] [--native] [--json]
 
 ## `fablex mcp`
 
-Start a read-only Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio exposing `fablex_check`, `fablex_explain`, `fablex_api`, `fablex_doctor`, `fablex_inspect`, `fablex_conflicts`, `fablex_mods_list`, and `fablex_test` directly to AI coding assistants:
+Start a read-only Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio exposing `fablex_check`, `fablex_explain`, `fablex_api`, `fablex_doctor`, `fablex_inspect`, `fablex_conflicts`, `fablex_mods_list`, `fablex_test`, and `fablex_run` directly to AI coding assistants. `fablex_run` plays a mod in the mock game and returns the same report as `fablex run --json`. It runs only sandboxed Lua and data and never loads native plugins:
 
 ```bash
 fablex mcp

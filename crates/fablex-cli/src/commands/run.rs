@@ -36,8 +36,45 @@ fn find_mock() -> Option<PathBuf> {
     })
 }
 
+/// The report of a `--json` session, for the MCP server.
+pub fn run_report(args: &RunArgs) -> Result<serde_json::Value, String> {
+    let (mock, mut cmd) = command(args)?;
+    let output = cmd
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("failed to start {}: {e}", mock.display()))?;
+    serde_json::from_slice(&output.stdout).map_err(|_| {
+        format!(
+            "the mock game stopped without a report ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+    })
+}
+
 /// Executes `fablex run`.
 pub fn execute(args: &RunArgs) -> Result<ExitCode, String> {
+    let (mock, mut cmd) = command(args)?;
+    let status = cmd
+        .status()
+        .map_err(|e| format!("failed to start {MOCK_EXE}: {e}"))?;
+    Ok(match status.code().map(u8::try_from) {
+        Some(Ok(c)) => ExitCode::from(c),
+        // No code (a signal) or one no program returns on purpose, such as 0xC0000005.
+        _ => {
+            eprintln!(
+                "error: the mock game crashed ({status}). Lua cannot do that, so look at the native \
+                 plugin that ran last: a bad pointer, a stack overflow or an abort in its code. Run \
+                 it under a debugger to see the line: start {} with the same arguments.",
+                mock.display()
+            );
+            ExitCode::from(1)
+        }
+    })
+}
+
+/// `fablex-mock` with every argument of `fablex run`, and where it was found.
+fn command(args: &RunArgs) -> Result<(PathBuf, Command), String> {
     let mock = find_mock().ok_or_else(|| {
         format!(
             "`fablex run` needs {MOCK_EXE}, which ships next to fablex in the SDK download. \
@@ -97,20 +134,14 @@ pub fn execute(args: &RunArgs) -> Result<ExitCode, String> {
     if args.no_gameplay {
         cmd.arg("--no-gameplay");
     }
-    let status = cmd
-        .status()
-        .map_err(|e| format!("failed to start {MOCK_EXE}: {e}"))?;
-    Ok(match status.code().map(u8::try_from) {
-        Some(Ok(c)) => ExitCode::from(c),
-        // No code (a signal) or one no program returns on purpose, such as 0xC0000005.
-        _ => {
-            eprintln!(
-                "error: the mock game crashed ({status}). Lua cannot do that, so look at the native \
-                 plugin that ran last: a bad pointer, a stack overflow or an abort in its code. Run \
-                 it under a debugger to see the line: start {} with the same arguments.",
-                mock.display()
-            );
-            ExitCode::from(1)
-        }
-    })
+    if args.save_reload {
+        cmd.arg("--save-reload");
+    }
+    if let Some(ref file) = args.save_file {
+        cmd.arg("--save-file").arg(file);
+    }
+    if args.no_plugins {
+        cmd.arg("--no-plugins");
+    }
+    Ok((mock, cmd))
 }

@@ -5,17 +5,21 @@
 //! test DSL (`test`, `assert_eq`, `assert_ne`, `assert_true`, `assert_false`, `assert_near`,
 //! `assert_contains`, `assert_throws`) and host-control helpers (`fablex_test.tick`,
 //! `fablex_test.emit`, `fablex_test.trigger_keybind`, `fablex_test.set_config`,
-//! `fablex_test.logs`, `fablex_test.clear_logs`).
+//! `fablex_test.save`, `fablex_test.load`, `fablex_test.logs`).
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use fablex_bridge_api::{HookContext, HookPoint, HookValue};
+use fablex_sdk::{CoSaveStore, PairingState};
 use mlua::{Function, Value};
 use serde::{Deserialize, Serialize};
 
+use crate::describe::{describe_quoted, first_difference};
 use crate::host::ScriptHost;
 use crate::mod_config::ConfigChangeSource;
-use crate::sandbox::{json_to_lua, lua_to_json};
+use crate::sandbox::{json_to_lua, lua_to_exact_json, lua_to_json, readable_error};
 
 /// Result of running one `test(name, fn)` case inside a mod's Lua VM.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,7 +35,11 @@ pub struct LuaTestCaseResult {
     pub error: Option<String>,
 }
 
+/// The save that the mock game says it writes and loads.
+const MOCK_SAVE_PATH: &str = "mock_save";
+
 const LUA_TEST_PRELUDE: &str = r#"
+local __show, __difference = ...
 local __cases = {}
 function test(name, fn)
   if type(name) ~= "string" or name == "" then
@@ -56,15 +64,15 @@ local function __deep_eq(a, b, depth)
   return true
 end
 
-local function __fmt(v)
-  if type(v) == "string" then return string.format("%q", v) end
-  return tostring(v)
-end
+local __fmt = __show
 
 function assert_eq(actual, expected, msg)
   if not __deep_eq(actual, expected, 0) then
     local prefix = msg and (tostring(msg) .. ": ") or ""
-    error(prefix .. "expected " .. __fmt(expected) .. ", got " .. __fmt(actual), 2)
+    local text = prefix .. "expected " .. __fmt(expected) .. ", got " .. __fmt(actual)
+    local where = __difference(actual, expected)
+    if where then text = text .. "\n  first difference: " .. where end
+    error(text, 2)
   end
 end
 
@@ -109,7 +117,7 @@ function assert_contains(haystack, needle, msg)
     for _, v in pairs(haystack) do
       if __deep_eq(v, needle, 0) then return end
     end
-    error(prefix .. "expected table to contain " .. __fmt(needle), 2)
+    error(prefix .. "expected table " .. __fmt(haystack) .. " to contain " .. __fmt(needle), 2)
   end
   error(prefix .. "assert_contains expects a string or table", 2)
 end
@@ -132,6 +140,75 @@ return __cases
 "#;
 
 impl ScriptHost {
+    /// Saves the way the game does, without a game: the `SaveWrite` hook, `on_save` and
+    /// `fablex.game.saving`, and then the co-save's bytes. For `fablex run` and `fablex test`.
+    pub fn play_save(&self) -> Result<Vec<u8>, String> {
+        let mut ctx = HookContext::new(HookPoint::SaveWrite);
+        ctx.data.insert(
+            "save_path".to_owned(),
+            HookValue::String(MOCK_SAVE_PATH.to_owned()),
+        );
+        self.dispatch_hook(&HookPoint::SaveWrite, &mut ctx);
+        let _ = self.dispatch_lifecycle_global("on_save", None);
+        self.stamp_cosave_schemas();
+        let _ = self.event_bus().emit(
+            "fablex.game.saving",
+            &serde_json::json!({ "save_path": MOCK_SAVE_PATH }),
+        );
+        self.cosave()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .to_bytes()
+            .map_err(|e| format!("could not write the save data: {e}"))
+    }
+
+    /// Loads what [`Self::play_save`] returned, up to and including `on_load`. The game then
+    /// reports the world as ready ([`Self::play_world_ready`]). Scripts are not started again:
+    /// their variables keep their values, as in the game.
+    pub fn play_load(&self, save: &[u8]) -> Result<(), String> {
+        let mut store = CoSaveStore::from_bytes(save)
+            .map_err(|e| format!("could not read the save data: {e}"))?;
+        self.reset_actor_state();
+        self.begin_world_load();
+        {
+            let mut current = self.cosave().lock().unwrap_or_else(|e| e.into_inner());
+            store.set_actor_limits(current.actor_limits());
+            store.set_mod_total_limit(current.mod_total_limit());
+            store.set_journal_enabled(current.journal_enabled());
+            *current = store;
+        }
+        self.set_cosave_pairing(PairingState::Paired);
+        // Also runs the mods' declared migrations of older save data.
+        self.set_save_disabled_mods(BTreeSet::new());
+        let mut ctx = HookContext::new(HookPoint::SaveLoad);
+        ctx.data.insert(
+            "save_path".to_owned(),
+            HookValue::String(MOCK_SAVE_PATH.to_owned()),
+        );
+        ctx.data
+            .insert("had_cosave".to_owned(), HookValue::Bool(true));
+        ctx.data.insert(
+            "pairing".to_owned(),
+            HookValue::String(PairingState::Paired.as_str().to_owned()),
+        );
+        self.dispatch_hook(&HookPoint::SaveLoad, &mut ctx);
+        let _ = self.event_bus().emit(
+            "fablex.game.loaded",
+            &serde_json::json!({ "save_path": MOCK_SAVE_PATH, "had_cosave": true, "pairing": "paired" }),
+        );
+        let _ = self.dispatch_lifecycle_global("on_load", None);
+        Ok(())
+    }
+
+    /// Reports the world as ready to every script: the `WorldReady` hook, then
+    /// `on_world_ready`.
+    pub fn play_world_ready(&self) {
+        self.begin_world_ready();
+        let mut ctx = HookContext::new(HookPoint::WorldReady);
+        self.dispatch_hook(&HookPoint::WorldReady, &mut ctx);
+        let _ = self.dispatch_lifecycle_global("on_world_ready", None);
+    }
+
     /// Installs the `fablex test` harness into `mod_id`'s live Lua VM, evaluates `source`
     /// (typically a `tests/*.test.lua` file), and executes every registered `test(name, fn)`
     /// case matching `filter`.
@@ -176,7 +253,7 @@ impl ScriptHost {
                 .lua
                 .create_function(move |_, (topic, payload): (String, Option<Value>)| {
                     let json = match payload {
-                        Some(v) => lua_to_json(&v)?,
+                        Some(v) => lua_to_exact_json(&v)?,
                         None => serde_json::Value::Null,
                     };
                     host_c
@@ -243,6 +320,56 @@ impl ScriptHost {
                 .map_err(|e| format!("set fablex_test.logs: {e}"))?;
         }
 
+        // The last save of this test file, in the bytes a real co-save has.
+        let saved: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
+        {
+            let host_c = Arc::clone(self);
+            let saved_for_load = Arc::clone(&saved);
+            let save_fn = vm
+                .lua
+                .create_function(move |_, ()| {
+                    let bytes = host_c.play_save().map_err(mlua::Error::RuntimeError)?;
+                    *saved.lock().unwrap_or_else(|e| e.into_inner()) = Some(bytes);
+                    Ok(())
+                })
+                .map_err(|e| format!("create fablex_test.save: {e}"))?;
+            helper_tbl
+                .raw_set("save", save_fn)
+                .map_err(|e| format!("set fablex_test.save: {e}"))?;
+
+            let host_c = Arc::clone(self);
+            let load_fn = vm
+                .lua
+                .create_function(move |_, ()| {
+                    let bytes = saved_for_load
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                        .ok_or_else(|| {
+                            mlua::Error::RuntimeError(
+                                "fablex_test.load(): nothing was saved yet; call fablex_test.save() first"
+                                    .to_owned(),
+                            )
+                        })?;
+                    host_c.play_load(&bytes).map_err(mlua::Error::RuntimeError)?;
+                    host_c.play_world_ready();
+                    Ok(())
+                })
+                .map_err(|e| format!("create fablex_test.load: {e}"))?;
+            helper_tbl
+                .raw_set("load", load_fn)
+                .map_err(|e| format!("set fablex_test.load: {e}"))?;
+        }
+
+        let show = vm
+            .lua
+            .create_function(|_, v: Value| Ok(describe_quoted(&v)))
+            .map_err(|e| format!("create test formatter: {e}"))?;
+        let difference = vm
+            .lua
+            .create_function(|_, (a, e): (Value, Value)| Ok(first_difference(&a, &e)))
+            .map_err(|e| format!("create test comparison: {e}"))?;
+
         vm.lua
             .globals()
             .raw_set("fablex_test", helper_tbl)
@@ -254,7 +381,7 @@ impl ScriptHost {
             vm.lua
                 .load(LUA_TEST_PRELUDE)
                 .set_name("=fablex_test_prelude")
-                .eval()
+                .call((show, difference))
                 .map_err(|e| format!("load test prelude: {e}"))?
         };
 
@@ -265,7 +392,12 @@ impl ScriptHost {
                 .load(source)
                 .set_name(format!("@{chunk_name}"))
                 .exec()
-                .map_err(|e| format!("{chunk_name}: {e}"))?;
+                .map_err(|e| {
+                    format!(
+                        "{chunk_name}: {}",
+                        readable_error(&vm.quota, &e.to_string())
+                    )
+                })?;
         }
 
         let mut results = Vec::new();
@@ -299,7 +431,7 @@ impl ScriptHost {
                     name,
                     passed: false,
                     duration_ms,
-                    error: Some(err.to_string()),
+                    error: Some(readable_error(&vm.quota, &err.to_string())),
                 }),
             }
         }
@@ -396,6 +528,26 @@ test("tick and keybind helpers work", function()
   assert_contains(logs[#logs].message, "boost:toggle_boost")
 end)
 
+test("save and load", function()
+  assert_throws(fablex_test.load, "call fablex_test.save() first")
+  local events = {}
+  function on_save() fablex.cosave.set("spots", { [42] = true, ["42"] = false }) end
+  function on_load() events[#events + 1] = "load" end
+  function on_world_ready() events[#events + 1] = "ready" end
+  fablex_test.save()
+  fablex.cosave.delete("spots")
+  fablex_test.load()
+  assert_eq(fablex.cosave.get("spots"), { [42] = true, ["42"] = false })
+  assert_eq(events, { "load", "ready" })
+end)
+
+test("tables are compared by content", function()
+  local ok, why = pcall(assert_eq, { hp = 5, pos = { y = 2 } }, { hp = 5, pos = { y = 3 } })
+  assert_false(ok)
+  assert_contains(why, "expected { hp = 5, pos = { y = 3 } }, got { hp = 5, pos = { y = 2 } }")
+  assert_contains(why, "first difference: pos.y: expected 3, got 2")
+end)
+
 test("failing assertion reports error", function()
   assert_eq(1, 2, "math check")
 end)
@@ -404,17 +556,19 @@ end)
         let res = host
             .run_mod_lua_tests("demo_mod", "tests/demo.test.lua", test_src, None)
             .unwrap();
-        assert_eq!(res.len(), 3);
+        assert_eq!(res.len(), 5);
         assert!(res[0].passed, "{:?}", res[0]);
-        assert!(res[1].passed, "{:?}", res[1]);
-        assert!(!res[2].passed);
+        for case in &res[1..4] {
+            assert!(case.passed, "{case:?}");
+        }
+        assert!(!res[4].passed);
         assert!(
-            res[2]
+            res[4]
                 .error
                 .as_deref()
                 .is_some_and(|e| e.contains("math check") && e.contains("expected 2, got 1")),
             "{:?}",
-            res[2]
+            res[4]
         );
     }
 }

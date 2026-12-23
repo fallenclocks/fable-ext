@@ -348,6 +348,11 @@ fn rust_sdk_deps_for_tag(
     Ok(format!("fablex-sdk = {{ path = {quoted} }}"))
 }
 
+/// The author in a new `manifest.json`, until the real one is filled in.
+pub(crate) const PLACEHOLDER_AUTHOR: &str = "FableExt Mod Author";
+/// The made-up game file that the asset template patches, relative to `assets/`.
+pub(crate) const SAMPLE_ASSET: &str = "Media/Data/Sample.bxml";
+
 fn build_manifest_json(names: &Names<'_>, kind: Kind) -> serde_json::Value {
     let tiers = match kind {
         Kind::Asset => serde_json::json!({
@@ -368,7 +373,7 @@ fn build_manifest_json(names: &Names<'_>, kind: Kind) -> serde_json::Value {
         "mod_id": names.mod_id,
         "name": names.display,
         "version": "0.1.0",
-        "author": "FableExt Mod Author",
+        "author": PLACEHOLDER_AUTHOR,
         "description": format!("{} ({} mod made with fablex new).", names.display, kind.label()),
         "license": "MIT OR Apache-2.0",
         "tiers": tiers
@@ -397,7 +402,7 @@ fn scaffold_asset_tier(
     let patch_val = serde_json::json!({
         "$schema": "../.fablex/schemas/patch.schema.json",
         "schema_version": 1,
-        "target": "Media/Data/Sample.bxml",
+        "target": SAMPLE_ASSET,
         "description": format!("Sample composable patch for {mod_id}"),
         "operations": [
             {

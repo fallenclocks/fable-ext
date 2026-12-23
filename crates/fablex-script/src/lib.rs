@@ -14,12 +14,14 @@ pub mod actuators;
 pub mod api_docs;
 pub mod api_json;
 mod bindings;
+pub mod callback_names;
 mod character;
 mod character_lua;
 pub mod codegen;
 pub mod console;
 mod content_lua;
 pub mod deprecation;
+mod describe;
 pub mod events;
 pub mod explorer_text;
 pub mod frame;
@@ -59,6 +61,7 @@ pub const WORKSPACE_DEPS: &[&str] = &[
 ];
 
 pub use api_json::{generate_api_json, lua_api, LuaApi};
+pub use callback_names::{scan_unused_callbacks, LIFECYCLE_CALLBACKS};
 pub use character::CharacterStats;
 pub use codegen::generate_luals_stubs;
 pub use console::{Console, ConsoleView, IdEntry, IdSource, IdStatus};

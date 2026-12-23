@@ -194,6 +194,7 @@ These appear in `FableExtMods/_runtime/logs/` as JSONL lines. They are not failu
 | `FX-W413` | `warn` | A mod's native plugin used more than `lua.slow_mod_ms` per frame for 120 frames in a row. Only reported, never slowed down. Logged once per mod and session. |
 | `FX-I414` | `info` | The game called a function that a Lua mod hooked (`fablex.addr.hook`) from another thread than the frame thread. The callback runs there. Logged once per function. The console's `hooks` command has the counts. |
 | `FX-W414` | `warn` | Calls of a hooked function ran without the Lua mod's callback, or a mod's callback was skipped, because another thread kept Lua busy. Logged for the 1st, 10th, 100th skipped call and so on. |
+| `FX-W415` | `warn` | A function in a Lua mod looks like a callback but is never called: its name differs (`OnTick`, `on_update`) or it is `local`. Reported by `fablex check`, `fablex pack` and `fablex run`, not in the game. |
 | `FX-W420` | `warn` | A co-save write would exceed `cosave.actor_limit_kib` for one actor, `cosave.mod_actor_limit_mib` across actors, or `cosave.mod_total_limit_mib` across global and actor records. Direct Lua writes raise an error. |
 | `FX-W430` | `warn` | The supervisor temporarily suspended a mod (skipping callbacks/timers/pipelines and releasing leases) after repeated faults within the strike window. |
 | `FX-I430` | `info` | A suspended mod's cooldown ended and the supervisor resumed running it. |

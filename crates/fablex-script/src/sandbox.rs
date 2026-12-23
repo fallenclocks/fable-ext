@@ -95,6 +95,8 @@ pub(crate) struct QuotaState {
     task_thread: AtomicUsize,
     /// The running task reached the per-tick limit and pauses as soon as Lua can.
     task_at_limit: AtomicBool,
+    /// The last table a script passed to `error`: its address text and its contents.
+    last_error_table: std::sync::Mutex<Option<(String, String)>>,
 }
 
 impl QuotaState {
@@ -124,6 +126,7 @@ impl QuotaState {
             invalid_call_reported: AtomicBool::new(false),
             task_thread: AtomicUsize::new(0),
             task_at_limit: AtomicBool::new(false),
+            last_error_table: std::sync::Mutex::new(None),
         }
     }
 
@@ -687,6 +690,8 @@ pub(crate) fn create_sandboxed_lua(
         string_tbl.raw_set("dump", Value::Nil)?;
     }
 
+    install_readable_error(&lua, quota)?;
+
     // Install deterministic per-mod seeded `math.random` / `math.randomseed` (`F-77`).
     install_seeded_math_random(&lua, session_seed, mod_id)?;
 
@@ -1022,6 +1027,62 @@ pub(crate) enum LuaExecOutcome {
     Quarantine { diagnostic: Diagnostic },
 }
 
+/// Lets an uncaught `error({ code = 3 })` show the table instead of its address, which is all
+/// that Lua puts in the message. The script still gets its own table back from `pcall`.
+fn install_readable_error(lua: &Lua, quota: &Arc<QuotaState>) -> LuaResult<()> {
+    let quota = Arc::clone(quota);
+    let note = lua.create_function(move |_, (address, value): (String, Value)| {
+        let text = crate::describe::describe(&value);
+        *quota
+            .last_error_table
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((address, text));
+        Ok(())
+    })?;
+    let globals = lua.globals();
+    let raw: Function = globals.raw_get("error")?;
+    let tostring: Function = globals.raw_get("tostring")?;
+    let readable: Function = lua
+        .load(
+            "local raw, note, tostring, type = ...\n\
+             return function(message, level)\n\
+               if type(message) == 'table' then note(tostring(message), message) end\n\
+               if level == nil then level = 1 end\n\
+               if type(level) == 'number' and level > 0 then level = level + 1 end\n\
+               return raw(message, level)\n\
+             end",
+        )
+        .set_name(ERROR_WRAPPER_CHUNK)
+        .call((raw, note, tostring, globals.raw_get::<Function>("type")?))?;
+    globals.raw_set("error", readable)
+}
+
+const ERROR_WRAPPER_CHUNK: &str = "=fablex.error";
+
+/// `text` of a Lua error, with the contents of an error table in place of its address and
+/// without the traceback lines of [`install_readable_error`].
+pub(crate) fn readable_error(quota: &QuotaState, text: &str) -> String {
+    let mut out = Vec::new();
+    for line in text.split('\n') {
+        if line.trim_start().starts_with("fablex.error:") {
+            // The wrapper itself, right below the real `error` it called.
+            out.pop();
+            out.push("\t[C]: in function 'error'");
+        } else {
+            out.push(line);
+        }
+    }
+    let text = out.join("\n");
+    let noted = quota
+        .last_error_table
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    match &*noted {
+        Some((address, contents)) => text.replace(address.as_str(), contents),
+        None => text,
+    }
+}
+
 /// Converts any [`mlua::Error`] + active [`QuotaState`] into a quarantined structured
 /// `FX-E401` (syntax/runtime error with traceback) or `FX-E402` (quota/OOM) diagnostic.
 pub(crate) fn classify_lua_error(
@@ -1030,7 +1091,7 @@ pub(crate) fn classify_lua_error(
     quota: &QuotaState,
     err: &LuaError,
 ) -> LuaExecOutcome {
-    let msg = format!("{err}");
+    let msg = readable_error(quota, &format!("{err}"));
     if quota.is_tripped() || msg.contains(QUOTA_SENTINEL) || matches!(err, LuaError::MemoryError(_))
     {
         let (kind_label, detail, fix) = if quota.tripped_memory.load(Ordering::Acquire)
@@ -1075,8 +1136,14 @@ pub(crate) fn classify_lua_error(
 
     let (what, why) = match err {
         LuaError::CallbackError { traceback, cause } => (
-            format!("Lua runtime error in mod '{mod_id}': {cause}"),
-            format!("The call was stopped.\n{traceback}"),
+            readable_error(
+                quota,
+                &format!("Lua runtime error in mod '{mod_id}': {cause}"),
+            ),
+            format!(
+                "The call was stopped.\n{}",
+                readable_error(quota, traceback)
+            ),
         ),
         LuaError::SyntaxError { message, .. } => (
             format!("Lua syntax error in mod '{mod_id}'"),
@@ -1112,14 +1179,33 @@ pub(crate) fn classify_lua_error(
 /// Converts a Lua [`Value`] into a strictly serializable [`JsonValue`], rejecting
 /// functions, userdata, threads, NaN/Inf floats, and cyclic/too-deep tables.
 pub(crate) fn lua_to_json(val: &Value) -> LuaResult<JsonValue> {
-    let mut active_ptrs = BTreeSet::new();
-    lua_to_json_inner(val, 0, &mut active_ptrs)
+    lua_to_json_inner(val, 0, &mut BTreeSet::new(), false)
+}
+
+/// [`lua_to_json`] for a value that Lua reads back with [`exact_json_to_lua`]: saves, events
+/// and calls between mods. Number keys stay numbers and text keys stay text.
+///
+/// JSON has only text keys, so the number `42` is written as `"42"`. Text that would look like
+/// a number gets a leading `'` instead, as in a spreadsheet: `"42"` is written as `"'42"`.
+pub(crate) fn lua_to_exact_json(val: &Value) -> LuaResult<JsonValue> {
+    lua_to_json_inner(val, 0, &mut BTreeSet::new(), true)
+}
+
+/// The number that a key written by [`lua_to_exact_json`] stands for.
+fn number_key(key: &str) -> Option<i64> {
+    key.parse::<i64>().ok().filter(|i| i.to_string() == key)
+}
+
+/// Whether `key` is a number behind any count of `'`, so one more has to be added or removed.
+fn looks_like_number_key(key: &str) -> bool {
+    number_key(key.trim_start_matches('\'')).is_some()
 }
 
 fn lua_to_json_inner(
     val: &Value,
     depth: usize,
     active_ptrs: &mut BTreeSet<usize>,
+    exact_keys: bool,
 ) -> LuaResult<JsonValue> {
     const MAX_VALUE_DEPTH: usize = 32;
     if depth > MAX_VALUE_DEPTH {
@@ -1145,7 +1231,7 @@ fn lua_to_json_inner(
                     "cyclic Lua table reference cannot cross VM boundary".to_owned(),
                 ));
             }
-            let res = convert_lua_table(tbl, depth, active_ptrs);
+            let res = convert_lua_table(tbl, depth, active_ptrs, exact_keys);
             active_ptrs.remove(&ptr);
             res
         }
@@ -1169,6 +1255,7 @@ fn convert_lua_table(
     tbl: &Table,
     depth: usize,
     active_ptrs: &mut BTreeSet<usize>,
+    exact_keys: bool,
 ) -> LuaResult<JsonValue> {
     let mut raw_pairs: Vec<(Value, Value)> = Vec::new();
     for pair in tbl.clone().pairs::<Value, Value>() {
@@ -1191,7 +1278,7 @@ fn convert_lua_table(
                     is_dense_array = false;
                     break;
                 }
-                seq[pos] = Some(lua_to_json_inner(v, depth + 1, active_ptrs)?);
+                seq[pos] = Some(lua_to_json_inner(v, depth + 1, active_ptrs, exact_keys)?);
             } else {
                 is_dense_array = false;
                 break;
@@ -1210,7 +1297,14 @@ fn convert_lua_table(
     let mut obj = JsonMap::new();
     for (k, v) in raw_pairs {
         let key_str = match k {
-            Value::String(s) => s.to_string_lossy(),
+            Value::String(s) => {
+                let text = s.to_string_lossy();
+                if exact_keys && looks_like_number_key(&text) {
+                    format!("'{text}")
+                } else {
+                    text
+                }
+            }
             Value::Integer(i) => i.to_string(),
             other => {
                 return Err(LuaError::RuntimeError(format!(
@@ -1219,7 +1313,7 @@ fn convert_lua_table(
                 )))
             }
         };
-        let converted = lua_to_json_inner(&v, depth + 1, active_ptrs)?;
+        let converted = lua_to_json_inner(&v, depth + 1, active_ptrs, exact_keys)?;
         obj.insert(key_str, converted);
     }
     Ok(JsonValue::Object(obj))
@@ -1227,6 +1321,15 @@ fn convert_lua_table(
 
 /// Converts a [`JsonValue`] into a fresh Lua [`Value`] owned solely by `lua`.
 pub(crate) fn json_to_lua(lua: &Lua, val: &JsonValue) -> LuaResult<Value> {
+    json_to_lua_inner(lua, val, false)
+}
+
+/// Reads back what [`lua_to_exact_json`] wrote.
+pub(crate) fn exact_json_to_lua(lua: &Lua, val: &JsonValue) -> LuaResult<Value> {
+    json_to_lua_inner(lua, val, true)
+}
+
+fn json_to_lua_inner(lua: &Lua, val: &JsonValue, exact_keys: bool) -> LuaResult<Value> {
     match val {
         JsonValue::Null => Ok(Value::Nil),
         JsonValue::Bool(b) => Ok(Value::Boolean(*b)),
@@ -1249,14 +1352,21 @@ pub(crate) fn json_to_lua(lua: &Lua, val: &JsonValue) -> LuaResult<Value> {
         JsonValue::Array(arr) => {
             let tbl = lua.create_table_with_capacity(arr.len(), 0)?;
             for (i, item) in arr.iter().enumerate() {
-                tbl.raw_set(i + 1, json_to_lua(lua, item)?)?;
+                tbl.raw_set(i + 1, json_to_lua_inner(lua, item, exact_keys)?)?;
             }
             Ok(Value::Table(tbl))
         }
         JsonValue::Object(obj) => {
             let tbl = lua.create_table_with_capacity(0, obj.len())?;
             for (k, v) in obj {
-                tbl.raw_set(k.as_str(), json_to_lua(lua, v)?)?;
+                let value = json_to_lua_inner(lua, v, exact_keys)?;
+                match number_key(k).filter(|_| exact_keys) {
+                    Some(number) => tbl.raw_set(number, value)?,
+                    None if exact_keys && looks_like_number_key(k) => {
+                        tbl.raw_set(&k[1..], value)?
+                    }
+                    None => tbl.raw_set(k.as_str(), value)?,
+                }
             }
             Ok(Value::Table(tbl))
         }
@@ -1370,4 +1480,29 @@ mod hardening_tests {
             "expected slow-run quota error, got: {err}"
         );
     }
+}
+
+#[test]
+fn exact_json_keeps_every_table_key() {
+    let lua = Lua::new();
+    let table: Value = lua
+        .load(
+            r#"return { [42] = 1, ["42"] = 2, ["'42"] = 3, ["''-7"] = 4, [-7] = 5, ["007"] = 6,
+                        ["'"] = 7, ["'x"] = 8, [math.mininteger] = 9,
+                        list = { "a", "b" }, gap = { [1] = "a", [3] = "c" } }"#,
+        )
+        .eval()
+        .unwrap();
+    let json = lua_to_exact_json(&table).unwrap();
+    // What other programs read: only text that looks like a number is marked.
+    assert_eq!(json["42"], 1);
+    assert_eq!(json["'42"], 2);
+    assert_eq!(json["007"], 6);
+    assert_eq!(json["'x"], 8);
+    let back = exact_json_to_lua(&lua, &json).unwrap();
+    assert_eq!(crate::describe::first_difference(&back, &table), None);
+    assert_eq!(
+        lua_to_json(&lua.load("return {[42]=1}").eval().unwrap()).unwrap()["42"],
+        1
+    );
 }
