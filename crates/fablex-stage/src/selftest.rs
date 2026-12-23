@@ -507,6 +507,8 @@ pub struct Plan {
     pub scenario: String,
     /// `gameplay` only: the loaded save may be changed, and a copy of it was made.
     pub throwaway_save: bool,
+    /// `gameplay` only: the replaced file is one of the game's whole archives.
+    pub replaced_archive: bool,
     /// `gameplay` only: times each check runs (default 3).
     pub repeat: Option<u32>,
     /// `gameplay` only: seconds to wait for a loaded save (default 600).
@@ -1434,6 +1436,7 @@ fn start_gameplay(mods_dir: &Path, results: &Path, plan: Plan, facts: &BootFacts
         only: plan.cases,
         exclude: plan.exclude,
         throwaway_save: plan.throwaway_save,
+        replaced_archive: plan.replaced_archive,
         repeat: plan.repeat.unwrap_or(defaults.repeat),
         world_ready_seconds: plan
             .world_ready_seconds

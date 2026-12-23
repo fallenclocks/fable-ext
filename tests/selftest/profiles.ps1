@@ -243,6 +243,32 @@ foreach ($bad in @('', 'TODO', (Join-Path $gp 'nowhere'), (New-Fake @()))) {
     $prof1.SaveDir = $bad
     Check "gameplay: refuses a save folder it cannot copy" (Stops { Backup-SaveFolder $prof1 (New-Fake @()) })
 }
+
+# The file to replace: a loose file, or a whole archive in a game without loose files.
+$BundleDir = New-Fake @('bench-mods\catalogue.toml', 'bench-mods\bench_files\manifest.json')
+$gameFiles = New-Fake @('Data\loose.txt', 'Data\small.zip')
+function Test-Replaced([string]$file, [string]$archive) {
+    $m = New-Fake @('_selftest\.keep')
+    $kind = Install-BenchMods $m @{ BenchFile = $file; BenchArchive = $archive } $gameFiles
+    $assets = Join-Path (Join-Path $m 'bench_files') 'assets'
+    $placed = @(Get-ChildItem -LiteralPath $assets -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+    return @{ Mods = $m; Kind = $kind; Placed = ($placed -join ',') }
+}
+$loose = Join-Path 'Data' 'loose.txt'
+$zip = Join-Path 'Data' 'small.zip'
+$r = Test-Replaced $loose $zip
+Check 'gameplay: a loose file is preferred' ($r.Kind -eq 'file' -and $r.Placed -eq 'loose.txt')
+foreach ($none in @('', 'TODO')) {
+    $r = Test-Replaced $none $zip
+    Check "gameplay: BenchFile '$none' uses the archive" ($r.Kind -eq 'archive' -and $r.Placed -eq 'small.zip')
+}
+Remove-Item -LiteralPath $r.Mods -Recurse -Force
+Check 'gameplay: removing the test install keeps the archive' ((Get-Content -LiteralPath (Join-Path $gameFiles $zip) -Raw).Trim() -eq 'x')
+$r = Test-Replaced (Join-Path 'Data' 'gone.txt') $zip
+Check 'gameplay: a wrong BenchFile is not hidden by the archive' ($r.Kind -eq '' -and $r.Placed -eq '')
+$r = Test-Replaced 'TODO' 'TODO'
+Check 'gameplay: nothing chosen replaces nothing' ($r.Kind -eq '' -and $r.Placed -eq '')
+
 $noReport = Get-BenchCompareRow 'fablex' (Join-Path $gp 'none.json') $gp
 Check 'gameplay: no report is a failure' ($noReport.Status -eq 'FAIL')
 

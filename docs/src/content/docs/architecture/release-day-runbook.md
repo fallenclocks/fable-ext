@@ -77,7 +77,7 @@ On Feb 18 the final tag `v0.1.0` goes on `main`, which then holds the last candi
 | [1](#step-1-t0-install-and-play-once) | Install Fable and play once without mods | You have a save, and notes on how the game starts |
 | [2](#step-2-t20-min-inspect-the-game-without-starting-it) | Inspect the game without starting it | No anti-cheat or packed EXE was found |
 | [3](#step-3-run-the-self-test) | Run the self-test | It passes, and you have read the `integrity.*` results |
-| [4](#step-4-install-by-hand-and-look-at-the-files-the-game-opens) | Install FableExt by hand, in recon mode | You know which files the game opens. `SaveDir` and `BenchFile` are filled in |
+| [4](#step-4-install-by-hand-and-look-at-the-files-the-game-opens) | Install FableExt by hand, in recon mode | You know which files the game opens. `SaveDir` and `BenchFile` (or `BenchArchive`) are filled in |
 | [5](#step-5-t1-h-pick-the-lifecycle-functions) | Pick the load, save and world-loaded functions | `readiness` exits 0 |
 | [6](#step-6-pick-the-update-function) | Pick the update function (optional) | `readiness` no longer warns about it |
 | [7](#step-7-map-health-and-gold) | Map health and gold | The table has both, and `validate` and `readiness` exit 0 |
@@ -144,6 +144,8 @@ About 20 minutes.
 3. Start the game, load a save, save once, and quit from the game's menu. Then run `.\bin\fablex.exe recon "<game>\FableExtMods"` from the bundle folder.
 4. If a "Not redirected" line has an `in_game_folder` count that is not zero, and the paths below it are game assets, file an asset-loading issue to add the redirect for that call. Until then, a replaced file may not load or may be cut short.
 5. Fill in the [Fable profile](/architecture/fable-day-one/#fill-in-the-fable-profile) in the bundle's `games\fable.psd1`. Step 10 needs `SaveDir` and `BenchFile`. For `BenchFile`, look for a small file in the `CreateFileW open` lines of `FableExtMods\_runtime\logs\recon.log`.
+
+   **If the game opens no loose files**, leave `BenchFile` as `TODO` and set `BenchArchive` to the smallest archive that it opens after its first frame. The gameplay tests then give the game an identical copy of that archive. A pass proves that FableExt can hand the game a replaced file, which the release check asks for. It does not prove that a mod can replace a single file inside an archive, so say that in the tracking issue and in the *Changing bodies, quests and the world* row on the [Status](/status/) page. Pick a small archive, because FableExt reads the replaced file once in full while the game starts.
 
 ### Step 5 (T+1 h): pick the lifecycle functions
 
@@ -228,7 +230,7 @@ The smallest set that can pass:
    If the game keeps health or gold behind functions, use `call` recipes instead. See [Gameplay recipes](/reference/address-library/#gameplay-recipes).
 4. Run `regen`, `validate` and `readiness` from step 5 again.
 
-If health, gold or a loose file for `BenchFile` cannot be found, the table stays unpublished. A release with an empty table still builds, but it supports no game build and says so in its `INSTALL.txt`. Never edit a report to get past the check.
+If health or gold cannot be found, or the game opens neither a loose file nor an archive through FableExt, the table stays unpublished. A release with an empty table still builds, but it supports no game build and says so in its `INSTALL.txt`. Never edit a report to get past the check.
 
 ### Step 8: try the table by hand
 
@@ -314,7 +316,7 @@ Move the install by hand out of the game folder first.
    .\Run-GameplayTests-Fable.cmd -ThrowawaySave -IdTable "<candidate table>"
    ```
 
-3. Open `canary-report.json` in the run folder under `local\selftest`. It must say `"origin": "live"` and `"passed": true`.
+3. Open `canary-report.json` in the run folder under `local\selftest`. It must say `"origin": "live"` and `"passed": true`. If `vfs.override_served` failed with `BenchArchive`, the game may open that archive only before FableExt is ready, or `fablex.jsonl` may say why it was refused (`FX-W431`). Try another archive.
 
 The report belongs to the exact bytes of the table. After any change to the table, run the gameplay tests again.
 
