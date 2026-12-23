@@ -28,34 +28,15 @@ use crate::error::SdkError;
 #[cfg(feature = "experimental-domains")]
 use crate::ffi::validate_v0_min_version;
 use crate::ffi::{
-    catch_void_ffi_panic, check_host_status, read_host_bytes, retain_callback,
-    validate_prefix_vtable_copy, OwnedCallback,
+    check_host_status, read_host_bytes, retain_callback, validate_prefix_vtable_copy, OwnedCallback,
 };
+use crate::link::{CallbackSite, HostLink};
 
 type EventHandlerFn = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 struct EventCallbackBox {
+    site: CallbackSite,
     handler: EventHandlerFn,
-}
-
-struct FrameTaskBox {
-    task: Box<dyn FnOnce() + Send>,
-}
-
-#[allow(unsafe_code)]
-unsafe extern "C" fn frame_task_trampoline(user_data: *mut c_void) {
-    if user_data.is_null() {
-        return;
-    }
-    if !(user_data as usize).is_multiple_of(core::mem::align_of::<FrameTaskBox>()) {
-        return;
-    }
-    catch_void_ffi_panic(|| {
-        // SAFETY: `user_data` was created by `Box::into_raw(Box::new(FrameTaskBox { .. }))` in
-        // `HostApi::run_on_frame_thread` and is invoked at most once by the host on the frame thread.
-        let boxed = unsafe { Box::from_raw(user_data.cast::<FrameTaskBox>()) };
-        (boxed.task)();
-    });
 }
 
 #[allow(unsafe_code)]
@@ -70,9 +51,9 @@ unsafe extern "C" fn event_trampoline(
     if !(user_data as usize).is_multiple_of(core::mem::align_of::<EventCallbackBox>()) {
         return;
     }
-    catch_void_ffi_panic(|| {
-        // SAFETY: `user_data` was boxed from `EventCallbackBox` and remains alive while subscribed.
-        let cb = unsafe { &*user_data.cast::<EventCallbackBox>() };
+    // SAFETY: `user_data` was boxed from `EventCallbackBox` and remains alive while subscribed.
+    let cb = unsafe { &*user_data.cast::<EventCallbackBox>() };
+    cb.site.run(|| {
         // SAFETY: Host guarantees `topic` and `json_payload` point to valid readable bytes for this call.
         let (Ok(topic_str), Ok(payload_str)) =
             (unsafe { topic.as_str() }, unsafe { json_payload.as_str() })
@@ -86,25 +67,20 @@ unsafe extern "C" fn event_trampoline(
 /// RAII handle for an event bus subscription created via [`HostApi::subscribe_event_scoped`].
 ///
 /// Dropping this guard calls `FablexHostApi::unsubscribe_event` so the callback stops receiving
-/// events before the plugin unloads.
+/// events before the plugin unloads. Dropped on another thread, the subscription ends on the next
+/// frame.
 pub struct EventSubscriptionGuard {
-    host_ctx: *mut c_void,
+    link: HostLink,
     unsubscribe:
         Option<unsafe extern "C" fn(*mut c_void, FablexStr, FablexCallbackHandle) -> FablexStatus>,
-    mod_id: std::sync::Arc<str>,
     handle: FablexCallbackHandle,
     armed: bool,
 }
 
-// SAFETY: Host context and function pointer remain valid until `on_unload`; `Drop` should run on
-// the frame thread (off-thread `unsubscribe_event` fails safely with `ErrConflict`).
-#[allow(unsafe_code)]
-unsafe impl Send for EventSubscriptionGuard {}
-
 impl fmt::Debug for EventSubscriptionGuard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EventSubscriptionGuard")
-            .field("mod_id", &self.mod_id)
+            .field("mod_id", &self.link.mod_id)
             .field("handle", &self.handle)
             .field("armed", &self.armed)
             .finish()
@@ -133,14 +109,11 @@ impl Drop for EventSubscriptionGuard {
             return;
         }
         if let Some(f) = self.unsubscribe {
-            // SAFETY: Validated host pointer and function pointer from `HostApi::subscribe_event_scoped`.
-            let _ = unsafe {
-                f(
-                    self.host_ctx,
-                    FablexStr::from_str(&self.mod_id),
-                    self.handle,
-                )
-            };
+            let handle = self.handle;
+            self.link.release_on_frame_thread(move |link| {
+                // SAFETY: Validated host pointer and function pointer from `HostApi::subscribe_event_scoped`.
+                unsafe { f(link.host_ctx, FablexStr::from_str(&link.mod_id), handle) }
+            });
         }
     }
 }
@@ -419,6 +392,10 @@ impl<'a> HostApi<'a> {
 
     pub(crate) fn raw(&self) -> &FablexHostApi {
         &self.raw
+    }
+
+    pub(crate) fn link(&self) -> HostLink {
+        HostLink::new(&self.raw, self.mod_id.unwrap_or(""))
     }
 
     pub(crate) fn cleanup_sink(&self) -> Option<&'a Mutex<Vec<OwnedCallback>>> {
@@ -704,7 +681,13 @@ impl<'a> HostApi<'a> {
             });
         };
 
-        let raw_box = Box::into_raw(Box::new(EventCallbackBox { handler }));
+        let raw_box = Box::into_raw(Box::new(EventCallbackBox {
+            site: CallbackSite::new(
+                HostLink::new(&self.raw, mod_id),
+                format!("the handler for event '{topic}'"),
+            ),
+            handler,
+        }));
         let mut handle = FablexCallbackHandle::INVALID;
         // SAFETY: VTable was validated; `raw_box` is valid while subscribed and `handle` is stack-allocated.
         let status = unsafe {
@@ -860,9 +843,8 @@ impl<'a> HostApi<'a> {
     {
         let handle = self.subscribe_event(topic, handler)?;
         Ok(EventSubscriptionGuard {
-            host_ctx: self.raw.host_ctx,
+            link: self.link(),
             unsubscribe: self.raw.unsubscribe_event,
-            mod_id: std::sync::Arc::from(self.mod_id.unwrap_or("")),
             handle,
             armed: true,
         })
@@ -870,43 +852,24 @@ impl<'a> HostApi<'a> {
 
     /// Schedules `task` to run once on FableExt's active frame thread on the next tick (`#292`).
     ///
-    /// Safe to call from detour or worker threads. Panics inside `task` are caught at the FFI
-    /// boundary.
-    #[allow(unsafe_code)]
+    /// Safe to call from detour or worker threads. A panic inside `task` is caught and logged.
     pub fn run_on_frame_thread<F>(&self, task: F) -> Result<(), SdkError>
     where
         F: FnOnce() + Send + 'static,
     {
-        let Some(f) = self.raw.run_on_frame_thread else {
-            return Err(SdkError::MissingFunctionPointer {
-                context: "FablexHostApi",
-                field: "run_on_frame_thread",
-            });
-        };
-        let raw_box = Box::into_raw(Box::new(FrameTaskBox {
-            task: Box::new(task),
-        }));
-        // SAFETY: Validated host vtable; `raw_box` is owned by the host until `frame_task_trampoline`
-        // runs (or reclaimed immediately below if queueing fails).
-        let status = unsafe {
-            f(
-                self.raw.host_ctx,
-                FablexStr::from_str(self.mod_id.unwrap_or("")),
-                Some(frame_task_trampoline),
-                raw_box.cast::<c_void>(),
-            )
-        };
-        if status.is_ok() {
-            Ok(())
-        } else {
-            // SAFETY: Queueing failed so the host will never invoke `frame_task_trampoline`.
-            let _ = unsafe { Box::from_raw(raw_box) };
-            Err(SdkError::HostStatus {
-                operation: "run_on_frame_thread",
-                status,
-                code: status.as_i32(),
+        self.link()
+            .run_on_frame_thread(Box::new(task))
+            .map_err(|refused| match refused {
+                Some(status) => SdkError::HostStatus {
+                    operation: "run_on_frame_thread",
+                    status,
+                    code: status.as_i32(),
+                },
+                None => SdkError::MissingFunctionPointer {
+                    context: "FablexHostApi",
+                    field: "run_on_frame_thread",
+                },
             })
-        }
     }
 
     /// Reads one content record declared in `content/*.json` as UTF-8 JSON (`#225`), or

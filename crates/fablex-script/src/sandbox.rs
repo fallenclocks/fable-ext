@@ -374,6 +374,7 @@ impl QuotaState {
                 .store(monotonic_now_ns(), Ordering::Release);
             self.tripped_slow_run.store(false, Ordering::Release);
             self.invalid_call_reported.store(false, Ordering::Release);
+            self.locals().forget();
         }
         QuotaCallGuard { quota: self }
     }

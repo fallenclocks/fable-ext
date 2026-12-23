@@ -797,12 +797,12 @@ impl LeaseService {
         *self.capabilities.write().unwrap_or_else(|e| e.into_inner()) = caps.clone();
     }
 
-    /// `true` when effect kind `kind` can be acquired: its capability is live and a backend
-    /// is installed. Coordination kinds are always available.
+    /// `true` when a lease of `kind` can be acquired. For an effect kind that needs its live
+    /// capability and an installed backend. `false` for a kind nobody has registered.
     #[must_use]
     pub fn kind_available(&self, kind: &str) -> bool {
         match builtin_lease_kind(kind).and_then(|k| k.capability) {
-            None => true,
+            None => self.lock().kind_exists(kind),
             Some(cap) => {
                 self.effects().is_some()
                     && self
@@ -1356,7 +1356,7 @@ mod tests {
         assert_eq!(
             v,
             serde_json::json!({
-                "token": 3, "kind": "equipment_hide", "actor": 7, "key": "helmet",
+                "token": 3, "kind": "equipment_hide", "actor": "7", "key": "helmet",
                 "holder": "alpha", "tag": "t", "priority": "high", "intent": "scene",
                 "reason": "preempted", "by": "beta", "by_tag": ""
             })

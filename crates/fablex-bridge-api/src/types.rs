@@ -236,8 +236,9 @@ impl From<EntityHandle> for FablexEntityHandle {
 /// itself to actors the game gives no stable ID. The game's own IDs never set it. `0` is
 /// [`PersistentActorId::INVALID`].
 ///
-/// Serializes as a JSON number when it fits in `2^53` and as a decimal string otherwise, so it
-/// survives the JSON boundary between mods without losing precision; both forms deserialize.
+/// Serializes as a decimal string. A JSON number loses precision above `2^53`, and a Lua script
+/// could not pass it back, because an integer there means a session handle. A number still
+/// deserializes.
 #[repr(transparent)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PersistentActorId(pub u64);
@@ -248,9 +249,6 @@ impl PersistentActorId {
 
     /// Bit set on IDs issued by the core rather than taken from the game.
     pub const CORE_ISSUED_BIT: u64 = 1 << 63;
-
-    /// Largest integer a JSON number carries exactly in every mod language (`2^53`).
-    const JSON_SAFE_MAX: u64 = 1 << 53;
 
     /// Returns `true` when this ID is non-zero.
     #[must_use]
@@ -298,11 +296,7 @@ impl FromStr for PersistentActorId {
 
 impl Serialize for PersistentActorId {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if self.0 <= Self::JSON_SAFE_MAX {
-            serializer.serialize_u64(self.0)
-        } else {
-            serializer.collect_str(&self.0)
-        }
+        serializer.collect_str(&self.0)
     }
 }
 

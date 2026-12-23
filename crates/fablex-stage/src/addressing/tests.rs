@@ -889,9 +889,6 @@ fn field_ids_follow_the_build_and_gate_required_ids() {
     );
 }
 
-/// Serializes tests that swap the process-wide active host (`set_active`).
-static ACTIVE_HOST_LOCK: Mutex<()> = Mutex::new(());
-
 /// What a native plugin does at load, through the C ABI only: resolve a function ID
 /// and a field ID. The same compiled code runs against every build below.
 fn plugin_on_load() -> Result<(u64, u32), fablex_abi::FablexStatus> {
@@ -932,7 +929,9 @@ fn plugin_on_load() -> Result<(u64, u32), fablex_abi::FablexStatus> {
 #[test]
 fn one_plugin_build_works_across_builds_and_id_tables() {
     use fablex_addrlib::MockWorld;
-    let _lock = ACTIVE_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = crate::RUNTIME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
 
     let old_world = MockWorld::new(0, 0);
     let new_world = MockWorld::new(0x20, 0x30);
@@ -966,7 +965,9 @@ fn one_plugin_build_works_across_builds_and_id_tables() {
 #[test]
 fn id_dropped_from_new_table_disables_only_its_mods() {
     use fablex_addrlib::MockWorld;
-    let _lock = ACTIVE_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = crate::RUNTIME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
 
     let world = MockWorld::new(0x20, 0x30);
     let mut table = MockWorld::table();
@@ -994,7 +995,9 @@ fn id_dropped_from_new_table_disables_only_its_mods() {
 
 #[test]
 fn native_resolve_field_reports_offset_and_type() {
-    let _lock = ACTIVE_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = crate::RUNTIME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     use fablex_abi::{FablexStatus, FablexStr};
     let world = fablex_addrlib::MockWorld::new(0, 0x10);
     let host = Arc::new(boot_mock(&world, &fablex_addrlib::MockWorld::table()));
@@ -1042,7 +1045,9 @@ fn boot_without_table_or_image_leaves_everything_unresolved() {
 
 #[test]
 fn reserved_seam_target_refuses_native_and_script_hooks_with_conflict() {
-    let _lock = ACTIVE_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = crate::RUNTIME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     use fablex_abi::{FablexStatus, FablexStr};
 
     let world = fablex_addrlib::MockWorld::new(0, 0);

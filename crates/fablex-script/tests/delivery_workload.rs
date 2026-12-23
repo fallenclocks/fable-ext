@@ -273,7 +273,7 @@ fn actor_burst(count: usize) {
     if count > 0 {
         assert_eq!(
             probe(&host, "observer", "return ids"),
-            json!((1..=count).collect::<Vec<_>>())
+            json!((1..=count).map(|id| id.to_string()).collect::<Vec<_>>())
         );
     }
     let (first_time, delivered, left) = first.unwrap();

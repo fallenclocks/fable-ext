@@ -9,8 +9,8 @@
 use std::sync::{Arc, Weak};
 
 use fablex_bridge_api::{
-    HideIntent, LeaseCallback, LeaseError, LeaseInfo, LeaseKey, LeasePriority, LeaseReleased,
-    LeaseRequest, LeaseService, LeaseToken, PersistentActorId,
+    ensure_not_in_pure_phase, HideIntent, LeaseCallback, LeaseError, LeaseInfo, LeaseKey,
+    LeasePriority, LeaseReleased, LeaseRequest, LeaseService, LeaseToken, PersistentActorId,
 };
 use mlua::{
     Error as LuaError, MetaMethod, MultiValue, Result as LuaResult, Table, UserData,
@@ -75,19 +75,8 @@ impl UserData for LuaLease {
     }
 }
 
-/// JSON for Lua: the actor as a decimal string, like `FablexActorFacts.id`, so it can be
-/// passed back as an actor reference (an integer would read as a session handle).
 fn lua_json(v: &impl serde::Serialize) -> LuaResult<JsonValue> {
-    let mut json = serde_json::to_value(v).map_err(|e| rt(e.to_string()))?;
-    if let Some(a) = json.get_mut("actor") {
-        let text = match a {
-            JsonValue::Number(n) => n.to_string(),
-            JsonValue::String(s) => s.clone(),
-            _ => return Ok(json),
-        };
-        *a = JsonValue::String(text);
-    }
-    Ok(json)
+    serde_json::to_value(v).map_err(|e| rt(e.to_string()))
 }
 
 fn info_to_lua(lua: &mlua::Lua, info: &LeaseInfo, me: &str) -> LuaResult<Value> {
@@ -163,6 +152,17 @@ fn refusal(lua: &mlua::Lua, err: &LeaseError) -> LuaResult<MultiValue> {
     Ok(MultiValue::from_vec(vec![Value::Nil, Value::Table(t)]))
 }
 
+/// What `fablex.leases.acquire` reads.
+const ACQUIRE_FIELDS: [&str; 7] = [
+    "kind",
+    "actor",
+    "key",
+    "priority",
+    "tag",
+    "intent",
+    "on_release",
+];
+
 pub(crate) fn build_leases_table(
     vm: &Arc<ModVmHandle>,
     host: &Arc<HostShared>,
@@ -184,6 +184,20 @@ pub(crate) fn build_leases_table(
                     .upgrade()
                     .ok_or_else(|| rt("script host unloaded"))?;
                 HostShared::ensure_frame_thread("fablex.leases.acquire")?;
+                ensure_not_in_pure_phase("fablex.leases.acquire").map_err(rt)?;
+                for field in spec.pairs::<Value, Value>() {
+                    let (field, _) = field?;
+                    let known = field
+                        .as_string()
+                        .is_some_and(|f| ACQUIRE_FIELDS.iter().any(|k| f == k));
+                    if !known {
+                        return Err(rt(format!(
+                            "fablex.leases.acquire: unknown field '{}' (use {})",
+                            field.to_string()?,
+                            ACQUIRE_FIELDS.join(", ")
+                        )));
+                    }
+                }
                 let kind = opt_string(&spec, "kind")?
                     .ok_or_else(|| rt("fablex.leases.acquire: 'kind' is required"))?;
                 let actor = opt_actor(&host, spec.raw_get("actor")?, "fablex.leases.acquire")?;

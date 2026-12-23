@@ -98,4 +98,4 @@ FABLEX_PLUGIN(Editor, "world-editor")
 - While any mod holds the keyboard, manifest keybinds and `on_keybind` do not fire. Read your "close" key in the plugin.
 - The controller is not covered: the game still gets it.
 - Two mods can capture at once, and both see the input. Take the `input` [lease](/reference/leases/) to agree on one.
-- The game gets its input back without your help when the plugin is suspended, quarantined or unloaded. After a suspension, capture again. It also gets it back while no frames arrive for 3 seconds, and loses it again when they return.
+- The game gets its input back without your help when the plugin is suspended, quarantined, unloaded or off for the loaded save. When the plugin runs again, capture again. It also gets it back while no frames arrive for 3 seconds, and loses it again when they return.

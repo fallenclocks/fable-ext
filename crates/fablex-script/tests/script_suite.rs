@@ -1654,3 +1654,36 @@ fn retired_owner_completed_tick_overrun_cannot_suspend_replacement() {
     ));
     check_completed_tick_reload(true);
 }
+
+/// A handler that only looks at the context must not remove what Lua has no simple type for.
+#[test]
+fn a_hook_handler_keeps_positions_in_the_context() {
+    let host = ScriptHost::with_mock_bridge();
+    host.load_inline_mod(
+        "watcher",
+        "scripts/main.lua",
+        r#"
+            fablex.hooks.on("tick", function(ctx)
+                SEEN = ctx.data.at
+                ctx.data.to = { ctx.data.at[1] + 1, 0, 0.5 }
+            end)
+        "#,
+        None,
+        None,
+    )
+    .unwrap();
+    let mut ctx = HookContext::tick(0.016);
+    let at = fablex_bridge_api::HookValue::Vec3([1.0, 2.0, 3.5]);
+    ctx.data.insert("at".to_owned(), at.clone());
+    host.dispatch_hook(&HookPoint::Tick, &mut ctx);
+    assert_eq!(
+        host.eval_json_in_mod("watcher", "check", "return SEEN")
+            .unwrap(),
+        json!([1.0, 2.0, 3.5])
+    );
+    assert_eq!(ctx.data.get("at"), Some(&at));
+    assert_eq!(
+        ctx.data.get("to"),
+        Some(&fablex_bridge_api::HookValue::Vec3([2.0, 0.0, 0.5]))
+    );
+}

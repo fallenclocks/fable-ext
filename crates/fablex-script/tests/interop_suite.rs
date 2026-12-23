@@ -419,3 +419,28 @@ fn per_actor_cosave_from_lua_is_scoped_per_mod_and_actor() {
         json!(["body"])
     );
 }
+
+/// A mod's native plugin writes bytes, which the scripts of the same mod may not be able to read.
+#[test]
+fn a_cosave_value_that_is_not_json_is_explained() {
+    let host = host();
+    host.load_inline_mod("both", "scripts/main.lua", "", None, None)
+        .unwrap();
+    host.cosave()
+        .lock()
+        .unwrap()
+        .scoped_mut("both")
+        .unwrap()
+        .set("raw", Vec::new())
+        .unwrap();
+    let got = eval(
+        &host,
+        "both",
+        r#"return tostring(select(2, pcall(fablex.cosave.get, "raw")))"#,
+    );
+    let text = got.as_str().unwrap();
+    assert!(
+        text.contains("'raw' is not JSON") && text.contains("native plugin"),
+        "{text}"
+    );
+}

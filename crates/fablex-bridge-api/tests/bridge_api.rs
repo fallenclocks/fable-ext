@@ -1194,8 +1194,11 @@ fn persistent_actor_id_is_opaque_and_json_safe() {
     assert_eq!(PersistentActorId::core_issued(0), None);
     assert_eq!(PersistentActorId::core_issued(1 << 63), None);
 
-    // Small IDs are JSON numbers; large ones are strings so no language loses precision.
-    assert_eq!(serde_json::to_string(&PersistentActorId(42)).unwrap(), "42");
+    // Always a string: no language loses precision, and Lua cannot mix it up with a handle.
+    assert_eq!(
+        serde_json::to_string(&PersistentActorId(42)).unwrap(),
+        "\"42\""
+    );
     assert_eq!(
         serde_json::to_string(&issued).unwrap(),
         format!("\"{}\"", issued.raw())
@@ -1208,7 +1211,7 @@ fn persistent_actor_id_is_opaque_and_json_safe() {
         );
     }
     assert_eq!(
-        serde_json::from_str::<PersistentActorId>("\"42\"").unwrap(),
+        serde_json::from_str::<PersistentActorId>("42").unwrap(),
         PersistentActorId(42)
     );
     assert!(serde_json::from_str::<PersistentActorId>("\"abc\"").is_err());

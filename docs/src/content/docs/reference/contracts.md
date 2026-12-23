@@ -25,7 +25,7 @@ Unlike direct interfaces (`fablex.interop`, where one named mod owns `<mod_id>/<
 2. **Naming:**
    - Unprefixed names starting with `contract.` (such as `contract.heat_source`) are reserved for specifications shipped under `contracts/` in FableExt.
    - Mod-defined contracts use `<mod_id>:<name>` (for example `campfire:warmth_tier`).
-3. **Pure and budgeted:** Contract handlers run inside a pure phase (no actuators or world writes) and obey the mod's Lua frame budget. A provider that raises an error is skipped for that query and receives a supervisor strike; quarantined mods have their contract providers detached automatically.
+3. **Pure and budgeted:** Contract handlers run inside a pure phase (no actuators or world writes) and obey the mod's Lua frame budget. A provider that raises an error is skipped for that query and receives a supervisor strike; quarantined mods have their contract providers detached automatically. A provider is also skipped when its own mod asks the question, so add your own answer yourself.
 4. **Contracts vs. Value Pipelines:** Values computed by the game itself (damage, shop prices, carry weight) are [value pipeline seams](/reference/lua/pipeline/). Questions one mod asks other mods are contracts. Nothing is both.
 
 ### Example

@@ -90,8 +90,10 @@ How it fits together:
   function FableExt looks up in your DLL. It checks the host's ABI version and makes one
   `Herald`. The mod ID must match `manifest.json`.
 - **`fablex::Plugin`** has a method per moment in the game: `on_register`,
-  `on_world_pre_init`, `on_world_ready`, `on_tick` (every frame, with the frame time) and
-  `on_unload`. Override the ones you need. Keep state in your class.
+  `on_world_pre_init`, `on_world_ready` (after each save the player loads), `on_tick` (every
+  frame, with the frame time) and `on_unload`. Override the ones you need. Keep state in your
+  class. The mock game calls `on_unload` at the end, but closing the real game does not, so
+  save data as you go.
 - **`host()`** is a `fablex::Host`: `info`/`warn`/`error` log lines, `emit` and `subscribe`
   for events (any Lua or native mod can listen), `config_int`/`config_float`/`config_bool`/`config_value`
   for flat settings (`config_toml()` gives the whole file), `cosave_get`/`cosave_set` for
@@ -103,7 +105,7 @@ How it fits together:
   ABI versions: a FableExt older than your headers refuses the plugin, and so does a newer
   FableExt whose supported ABI range no longer includes yours (both `FX-E108`); then you
   rebuild against its headers. An exception thrown from a callback is caught
-  and reported against your mod; it never reaches the game.
+  and written to the log as an error of your mod; it never reaches the game.
 
 Change `announce_every_seconds` in `FableExtMods/_config/first-cpp-mod.toml` (or pass
 `--config-dir` to `fablex run`) to see the setting take effect.
@@ -152,10 +154,13 @@ fablex pack . --fomod
 
 - Listen to other mods: `host().subscribe(topic, handler)` takes a topic and a lambda,
   for example `first-rust-mod.milestone` from the [Rust tutorial](/tutorials/first-rust-mod/).
-- Store data in the save with `host().cosave_get(key)` / `cosave_set(key, bytes)`, and
-  read settings with `config_int`, `config_float`, `config_bool` or `config_toml()` (your
+- Store data in the save with `host().cosave_get(key)` / `cosave_set(key, bytes)`. Read it in
+  `on_world_ready`, because no save is loaded yet during `on_register`.
+- Read settings with `config_int`, `config_float`, `config_bool` or `config_toml()` (your
   `config.defaults.toml` merged with the player's overrides).
-- For leases, morphs, hooks and interop, which the wrapper does not cover, call the C
-  functions through `host().raw()`.
+- `fablex::Host` also covers [leases](/reference/leases/),
+  [morphs](/cookbook/smooth-body-morphing/), hooks and
+  [interop](/cookbook/expose-a-framework-api/). The guards it returns can be members of your
+  class.
 - The [ABI reference](/reference/abi-sdk-lua/) lists every host function, and the
   [example gallery](/examples/gallery/) has more mods.

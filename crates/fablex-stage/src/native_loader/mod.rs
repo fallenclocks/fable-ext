@@ -171,6 +171,7 @@ impl NativePluginManager {
     pub fn new(host_ctx: NativeHostContext) -> Self {
         host_ctx.interop_state.bind_current_thread();
         let timings = host_ctx.interop_state.timings();
+        let shared_states = host_ctx.interop_state.gate().states();
         let mut ctx_box = Box::new(host_ctx);
         let ctx_ptr: *mut NativeHostContext = &mut *ctx_box;
         let host_api = Box::new(FablexHostApi {
@@ -224,7 +225,7 @@ impl NativePluginManager {
             host_ctx: Some(ctx_box),
             host_api: Some(host_api),
             supervisor_policy: Mutex::new(SupervisorPolicy::default()),
-            shared_states: Arc::new(Mutex::new(BTreeMap::new())),
+            shared_states,
             timings,
             frame_counter: AtomicU64::new(0),
             notices: None,
@@ -594,18 +595,12 @@ impl NativePluginManager {
     }
 
     /// Drains and runs all callbacks queued via `FablexHostApi::run_on_frame_thread` on the
-    /// current (frame) thread, skipping any mod that is currently suspended or quarantined.
+    /// current (frame) thread. Tasks of a suspended mod wait until it runs again.
     pub fn drain_frame_tasks(&self) {
         let Some(ref ctx) = self.host_ctx else {
             return;
         };
-        let tasks = ctx.interop_state.drain_frame_tasks();
-        for task in tasks {
-            if let Some(plugin) = self.plugins.iter().find(|p| p.mod_id == task.mod_id) {
-                if !self.is_plugin_running(plugin) {
-                    continue;
-                }
-            }
+        for task in ctx.interop_state.take_frame_tasks() {
             let cb = task.callback;
             let ud = task.user_data;
             timed_native_call(
@@ -630,6 +625,9 @@ impl NativePluginManager {
     pub fn tick_all_at_frame(&self, frame: u64, dt_seconds: f32) {
         self.bind_current_thread();
         self.frame_counter.store(frame, Ordering::Release);
+        if let Some(ref ctx) = self.host_ctx {
+            ctx.interop_state.forget_pending();
+        }
         self.drain_frame_tasks();
         for plugin in &self.plugins {
             let resumed = {
@@ -649,7 +647,8 @@ impl NativePluginManager {
                     },
                 );
                 if let Some(ref ctx) = self.host_ctx {
-                    ctx.pipelines.set_mod_suspended(&plugin.mod_id, false);
+                    ctx.pipelines
+                        .set_side_suspended(&plugin.mod_id, ModSide::Native, false);
                 }
                 let msg = format!(
                     "Native plugin '{}' resumed after temporary fault suspension",
@@ -668,6 +667,10 @@ impl NativePluginManager {
                 }
             }
             if !self.is_plugin_running(plugin) {
+                // A plugin that is off for this save cannot give the player's keyboard back.
+                if let Some(ref ctx) = self.host_ctx {
+                    ctx.overlay.plugin_input().release_mod(&plugin.mod_id);
+                }
                 continue;
             }
             if let Some(on_tick) = plugin.vtable.on_tick {
@@ -708,13 +711,18 @@ impl NativePluginManager {
         }
     }
 
+    /// Not suspended or quarantined, and its mod is not off for the loaded save.
     fn is_plugin_running(&self, plugin: &LoadedNativePlugin) -> bool {
-        plugin
+        let state = plugin
             .supervisor
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .state()
-            == SupervisorState::Running
+            .state();
+        state == SupervisorState::Running
+            && self
+                .host_ctx
+                .as_ref()
+                .is_none_or(|ctx| !ctx.interop_state.save_disabled(&plugin.mod_id))
     }
 
     fn handle_native_fault(
@@ -757,7 +765,8 @@ impl NativePluginManager {
                         fablex_bridge_api::LeaseReleaseReason::Quarantine,
                     );
                     ctx.overlay.plugin_input().release_mod(&plugin.mod_id);
-                    ctx.pipelines.set_mod_suspended(&plugin.mod_id, true);
+                    ctx.pipelines
+                        .set_side_suspended(&plugin.mod_id, ModSide::Native, true);
                 }
                 let msg = format!(
                     "Native plugin '{}' suspended until frame {until_frame} after repeated {} faults (last: {site} status {status})",
@@ -1279,7 +1288,7 @@ unsafe extern "C" fn host_emit_event(
         let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
             return FablexStatus::ErrInvalidArg;
         };
-        if let Err(st) = ctx.interop_state.check_frame_thread() {
+        if let Err(st) = ctx.interop_state.check_may_change() {
             return st;
         }
         let Ok(topic_str) = (unsafe { topic.as_str() }) else {
@@ -1288,8 +1297,18 @@ unsafe extern "C" fn host_emit_event(
         let Ok(payload_str) = (unsafe { json_payload.as_str() }) else {
             return FablexStatus::ErrInvalidArg;
         };
-        let payload: serde_json::Value = serde_json::from_str(payload_str)
-            .unwrap_or_else(|_| serde_json::Value::String(payload_str.to_string()));
+        if topic_str.starts_with(fablex_bridge_api::ACTOR_TOPIC_PREFIX) {
+            // Actor events come from the game, as for `fablex.events.emit`.
+            return FablexStatus::ErrPermissionDenied;
+        }
+        let payload = if payload_str.trim().is_empty() {
+            serde_json::Value::Null
+        } else {
+            let Ok(parsed) = serde_json::from_str(payload_str) else {
+                return FablexStatus::ErrInvalidArg;
+            };
+            parsed
+        };
         match ctx.event_bus.emit(topic_str, &payload) {
             Ok(_) => FablexStatus::Ok,
             Err(_) => FablexStatus::ErrInvalidArg,
@@ -1326,12 +1345,16 @@ unsafe extern "C" fn host_subscribe_event(
         };
         let ud = user_data as usize;
         let timings = ctx.interop_state.timings();
+        let gate = ctx.interop_state.gate().clone();
         let owner = mod_str.to_owned();
         let Ok(sub_id) = ctx.event_bus.subscribe_from(
             ModSide::Native,
             mod_str,
             topic_str,
             Arc::new(move |delivered_topic, payload| {
+                if !gate.may_run(&owner) {
+                    return;
+                }
                 let json = payload.to_string();
                 timed_native_call(
                     &timings,
@@ -1402,7 +1425,7 @@ unsafe extern "C" fn host_cosave_set(
         let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
             return FablexStatus::ErrInvalidArg;
         };
-        if let Err(st) = ctx.interop_state.check_frame_thread() {
+        if let Err(st) = ctx.interop_state.check_may_change() {
             return st;
         }
         let (Ok(mod_str), Ok(key_str), Ok(bytes)) = (
@@ -1438,7 +1461,7 @@ unsafe extern "C" fn host_cosave_delete(
         let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
             return FablexStatus::ErrInvalidArg;
         };
-        if let Err(st) = ctx.interop_state.check_frame_thread() {
+        if let Err(st) = ctx.interop_state.check_may_change() {
             return st;
         }
         let (Ok(mod_str), Ok(key_str)) = (unsafe { mod_id.as_str() }, unsafe { key.as_str() })
@@ -1536,31 +1559,33 @@ unsafe extern "C" fn host_actuate(
         ) else {
             return FablexStatus::ErrInvalidArg;
         };
-        let args: serde_json::Value = if args_str.trim().is_empty() {
-            serde_json::json!({})
-        } else {
-            let Ok(parsed) = serde_json::from_str(args_str) else {
-                return FablexStatus::ErrInvalidArg;
+        let run = || {
+            let args: serde_json::Value = if args_str.trim().is_empty() {
+                serde_json::json!({})
+            } else {
+                serde_json::from_str(args_str).map_err(|_| FablexStatus::ErrInvalidArg)?
             };
-            parsed
+            let outcome = match &ctx.actuator {
+                Some(f) => f(mod_str, name_str, &args),
+                None => {
+                    let persistence = fablex_bridge_api::ActuatorKind::parse(name_str)
+                        .map_or(fablex_bridge_api::PersistenceClass::Ephemeral, |k| {
+                            k.default_persistence()
+                        });
+                    fablex_bridge_api::ActuatorOutcome::unavailable(
+                        persistence,
+                        format!("actuator '{name_str}' is unavailable in this host context"),
+                    )
+                }
+            };
+            serde_json::to_vec(&outcome).map_err(|_| FablexStatus::ErrInternal)
         };
-        let outcome = match &ctx.actuator {
-            Some(f) => f(mod_str, name_str, &args),
-            None => {
-                let persistence = fablex_bridge_api::ActuatorKind::parse(name_str)
-                    .map_or(fablex_bridge_api::PersistenceClass::Ephemeral, |k| {
-                        k.default_persistence()
-                    });
-                fablex_bridge_api::ActuatorOutcome::unavailable(
-                    persistence,
-                    format!("actuator '{name_str}' is unavailable in this host context"),
-                )
-            }
-        };
-        let Ok(bytes) = serde_json::to_vec(&outcome) else {
-            return FablexStatus::ErrInternal;
-        };
-        unsafe { copy_bytes_two_call(&bytes, out_buf, buf_cap, out_len) }
+        let key = format!("actuate\u{0}{name_str}\u{0}{args_str}");
+        // SAFETY: the caller's buffers, as the ABI requires.
+        unsafe {
+            ctx.interop_state
+                .answer_once(mod_str, key, out_buf, buf_cap, out_len, run)
+        }
     })
 }
 
@@ -1732,46 +1757,42 @@ unsafe extern "C" fn host_contract_ask(
         ) else {
             return FablexStatus::ErrInvalidArg;
         };
-        let query: serde_json::Value = if query_str.trim().is_empty() {
-            serde_json::Value::Null
-        } else {
-            let Ok(v) = serde_json::from_str(query_str) else {
-                return FablexStatus::ErrInvalidArg;
+        let run = || {
+            let query: serde_json::Value = if query_str.trim().is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::from_str(query_str).map_err(|_| FablexStatus::ErrInvalidArg)?
             };
-            v
-        };
-        let default_rule = if rule_str.trim().is_empty() {
-            None
-        } else {
-            let Some(rule) = fablex_script::interop::GatherRule::parse(rule_str) else {
-                return FablexStatus::ErrInvalidArg;
+            let default_rule = if rule_str.trim().is_empty() {
+                None
+            } else {
+                Some(
+                    fablex_script::interop::GatherRule::parse(rule_str)
+                        .ok_or(FablexStatus::ErrInvalidArg)?,
+                )
             };
-            Some(rule)
+            let answer = ctx
+                .interop
+                .ask_contract(mod_str, name_str, &query, default_rule, |provider, err| {
+                    warn!(
+                        contract = name_str,
+                        provider, "Native contract_ask skipped faulting provider: {err}"
+                    );
+                })
+                .map_err(|e| match e {
+                    fablex_script::InteropError::Invalid(_) => FablexStatus::ErrInvalidArg,
+                    fablex_script::InteropError::TooDeep(_)
+                    | fablex_script::InteropError::Reentry { .. } => FablexStatus::ErrConflict,
+                    _ => FablexStatus::ErrInternal,
+                })?;
+            serde_json::to_vec(&answer).map_err(|_| FablexStatus::ErrInternal)
         };
-        let answer = match ctx.interop.ask_contract(
-            mod_str,
-            name_str,
-            &query,
-            default_rule,
-            |provider, err| {
-                warn!(
-                    contract = name_str,
-                    provider, "Native contract_ask skipped faulting provider: {err}"
-                );
-            },
-        ) {
-            Ok(v) => v,
-            Err(fablex_script::InteropError::Invalid(_)) => return FablexStatus::ErrInvalidArg,
-            Err(
-                fablex_script::InteropError::TooDeep(_)
-                | fablex_script::InteropError::Reentry { .. },
-            ) => return FablexStatus::ErrConflict,
-            Err(_) => return FablexStatus::ErrInternal,
-        };
-        let Ok(bytes) = serde_json::to_vec(&answer) else {
-            return FablexStatus::ErrInternal;
-        };
-        unsafe { copy_bytes_two_call(&bytes, out_buf, buf_cap, out_len) }
+        let key = format!("ask\u{0}{name_str}\u{0}{rule_str}\u{0}{query_str}");
+        // SAFETY: the caller's buffers, as the ABI requires.
+        unsafe {
+            ctx.interop_state
+                .answer_once(mod_str, key, out_buf, buf_cap, out_len, run)
+        }
     })
 }
 
@@ -1813,12 +1834,14 @@ pub(crate) unsafe fn copy_bytes_two_call(
     if !out_len.is_null() {
         unsafe { *out_len = bytes.len() };
     }
+    if bytes.is_empty() {
+        // Nothing to copy, so any buffer is large enough, even none.
+        return FablexStatus::Ok;
+    }
     if out_buf.is_null() || buf_cap < bytes.len() {
         return FablexStatus::ErrBufferTooSmall;
     }
-    if !bytes.is_empty() {
-        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, bytes.len()) };
-    }
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, bytes.len()) };
     FablexStatus::Ok
 }
 

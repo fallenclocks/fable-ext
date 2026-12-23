@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use fablex_bridge_api::ensure_not_in_pure_phase;
 use fablex_character::{MorphCurve, MorphWrite};
 use mlua::{Error as LuaError, Lua, MultiValue, Result as LuaResult, Table, Value};
 
@@ -72,6 +73,7 @@ pub(crate) fn build_morphs_table(
         "set",
         lua.create_function(
             move |lua, (actor, channel, value, opts): (Value, String, f64, Option<Table>)| {
+                ensure_not_in_pure_phase("fablex.morphs.set").map_err(err)?;
                 let id = persistent_id_of(&h, &actor, "fablex.morphs.set")?;
                 let w = parse_opts(value as f32, opts.as_ref())?;
                 match h.morphs.set_with_save_policy(
@@ -121,6 +123,7 @@ pub(crate) fn build_morphs_table(
     tbl.raw_set(
         "clear",
         lua.create_function(move |lua, (actor, channel): (Value, Option<String>)| {
+            ensure_not_in_pure_phase("fablex.morphs.clear").map_err(err)?;
             let id = persistent_id_of(&h, &actor, "fablex.morphs.clear")?;
             match h.morphs.clear_with_save_policy(
                 &mod_id,

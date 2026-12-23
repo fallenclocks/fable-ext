@@ -179,6 +179,11 @@ pub(crate) fn coroutine_error(lua: &Lua, error: LuaError) -> LuaError {
 }
 
 impl CapturedLocals {
+    /// A new call from the host starts. The same error may come again, with other values.
+    pub(crate) fn forget(&mut self) {
+        *self = Self::default();
+    }
+
     /// Keeps the variables of an error whose text is not known yet.
     pub(crate) fn note(&mut self, calls: Vec<String>) {
         self.new_calls = Some(calls);
@@ -460,6 +465,27 @@ mod tests {
         let error = call::<()>(&lua, &script, ()).unwrap_err().to_string();
         assert_ne!(quota.locals_block(&error), "");
         assert_eq!(quota.locals_block("runtime error: b"), "");
+    }
+
+    #[test]
+    fn the_same_error_again_shows_its_own_variables() {
+        let quota = Arc::new(QuotaState::new(&LuaLimits::default()));
+        let lua = create_sandboxed_lua("m", None, &quota, 1).unwrap();
+        let script = lua
+            .load("n = (n or 0) + 1 local hp = n * 10 error('dead')")
+            .set_name("@a.lua")
+            .into_function()
+            .unwrap();
+        for hp in [10, 20, 30, 40, 50] {
+            let error = {
+                let _call = quota.enter_call();
+                call::<()>(&lua, &script, ()).unwrap_err().to_string()
+            };
+            assert_eq!(
+                quota.locals_block(&error),
+                format!("local variables:\n\ta.lua:1: hp = {hp}\n")
+            );
+        }
     }
 
     #[test]

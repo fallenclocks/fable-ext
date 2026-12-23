@@ -540,7 +540,8 @@ impl HostShared {
             ModSide::Lua,
             fablex_bridge_api::LeaseReleaseReason::Quarantine,
         );
-        self.pipelines.set_mod_suspended(mod_id, true);
+        self.pipelines
+            .set_side_suspended(mod_id, ModSide::Lua, true);
         self.record_log(
             mod_id,
             "warn",

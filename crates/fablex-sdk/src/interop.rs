@@ -11,8 +11,9 @@ use fablex_abi::{FablexStatus, FablexStr};
 use serde_json::Value as JsonValue;
 
 use crate::error::SdkError;
-use crate::ffi::{catch_ffi_panic, read_host_bytes, retain_callback, OwnedCallback};
+use crate::ffi::{read_host_bytes, retain_callback, OwnedCallback};
 use crate::host::HostApi;
+use crate::link::CallbackSite;
 
 /// Rust handler behind a native interface: `(method, args) -> result`.
 ///
@@ -22,6 +23,7 @@ pub type InterfaceHandler =
     Box<dyn Fn(&str, &JsonValue) -> Result<JsonValue, FablexStatus> + Send + Sync>;
 
 struct InterfaceBox {
+    site: CallbackSite,
     handler: InterfaceHandler,
     /// Result kept between the host's first call and its retry with a larger buffer, so the
     /// handler runs once per call.
@@ -37,12 +39,12 @@ unsafe extern "C" fn interface_trampoline(
     buf_cap: usize,
     out_len: *mut usize,
 ) -> FablexStatus {
-    catch_ffi_panic(|| {
-        if ctx.is_null() {
-            return FablexStatus::ErrInvalidArg;
-        }
-        // SAFETY: `ctx` is the `InterfaceBox` registered with this trampoline, alive until unload.
-        let boxed = unsafe { &*ctx.cast::<InterfaceBox>() };
+    if ctx.is_null() {
+        return FablexStatus::ErrInvalidArg;
+    }
+    // SAFETY: `ctx` is the `InterfaceBox` registered with this trampoline, alive until unload.
+    let boxed = unsafe { &*ctx.cast::<InterfaceBox>() };
+    let answer = || {
         // SAFETY: the host passes valid UTF-8 slices alive for this call.
         let (Ok(method), Ok(args)) = (unsafe { method.as_str() }, unsafe { args_json.as_str() })
         else {
@@ -77,7 +79,8 @@ unsafe extern "C" fn interface_trampoline(
         // SAFETY: `out_buf` has room for `bytes.len()` bytes (checked above).
         unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, bytes.len()) };
         FablexStatus::Ok
-    })
+    };
+    boxed.site.run(answer).unwrap_or(FablexStatus::ErrInternal)
 }
 
 fn missing(field: &'static str) -> SdkError {
@@ -131,6 +134,7 @@ impl HostApi<'_> {
             .provide_interface
             .ok_or_else(|| missing("provide_interface"))?;
         let raw_box = Box::into_raw(Box::new(InterfaceBox {
+            site: CallbackSite::new(self.link(), format!("the handler for interface '{name}'")),
             handler: Box::new(handler),
             pending: Mutex::new(None),
         }));

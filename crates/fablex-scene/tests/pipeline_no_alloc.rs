@@ -41,7 +41,7 @@ fn evaluate_with_32_contributions_does_zero_heap_allocations() {
         reg.register(
             format!("mul_{i:02}"),
             "economy.price",
-            PipelineCallback::Multiply(Arc::new(|_| Some(1.0))),
+            PipelineCallback::Multiply(Arc::new(|_, _| Some(1.0))),
         )
         .unwrap();
     }

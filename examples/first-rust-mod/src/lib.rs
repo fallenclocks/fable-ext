@@ -36,6 +36,8 @@ struct Milestone {
 pub struct PlaytimeTracker {
     host: Option<KeptHost>,
     settings: Settings,
+    /// False in the main menu, where no save is loaded.
+    playing: bool,
     total_seconds: f32,
     next_milestone: f32,
 }
@@ -60,20 +62,34 @@ impl FablexPlugin for PlaytimeTracker {
 
     fn on_register(&mut self, host: &HostApi<'_>) -> Result<(), SdkError> {
         self.settings = host.config::<Settings>().unwrap_or_default();
-        // Pick up where the last session in this save stopped.
-        if let Some(bytes) = host.cosave()?.get(COSAVE_KEY)? {
-            self.total_seconds = String::from_utf8_lossy(&bytes).parse().unwrap_or(0.0);
-        }
-        self.next_milestone = self.total_seconds + self.settings.milestone_seconds;
-        host.log(
-            FablexLogLevel::Info,
-            &format!("Playtime Tracker ready ({:.0} s played so far)", self.total_seconds),
-        )?;
         self.host = Some(host.keep()?);
         Ok(())
     }
 
+    /// Runs after each save the player loads, so the co-save has that save's data.
+    fn on_world_ready(&mut self) -> Result<(), SdkError> {
+        let Some(host) = &self.host else {
+            return Ok(());
+        };
+        let api = host.api()?;
+        // Pick up where the last session in this save stopped.
+        self.total_seconds = match api.cosave()?.get(COSAVE_KEY)? {
+            Some(bytes) => String::from_utf8_lossy(&bytes).parse().unwrap_or(0.0),
+            None => 0.0,
+        };
+        self.next_milestone = self.total_seconds + self.settings.milestone_seconds;
+        self.playing = true;
+        api.log(
+            FablexLogLevel::Info,
+            &format!("Playtime Tracker ready ({:.0} s played so far)", self.total_seconds),
+        )?;
+        Ok(())
+    }
+
     fn on_tick(&mut self, dt_seconds: f32) -> Result<(), SdkError> {
+        if !self.playing {
+            return Ok(());
+        }
         let Some(reached) = self.advance(dt_seconds) else {
             return Ok(());
         };

@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -22,7 +23,9 @@ namespace {
 std::vector<std::string> g_logs;
 std::string g_config =
     "# settings\nevery = 3\nname = \"Hero\" # comment\nratio = 0.5\non = true\n\n"
-    "[table]\nevery = 9\n\n[general]\nenabled = true\nscale = 2.25\n";
+    "[table]\nevery = 9\n\n[general]\nenabled = true\nscale = 2.25\nwhole = 2.0\n"
+    "path = \"C:\\\\mods \\\"x\\\" # 1\"\nraw = 'C:\\mods'\n\"two words\" = 'yes'\n"
+    "text = \"\"\"\none = 1\n\\u00e9 \\\n   end\"\"\"\nlist = [\n  1, # one\n  \"]\",\n]\nafter = 4\n";
 std::string g_saved;
 FablexEventCallbackFn g_cb = nullptr;
 void* g_cb_data = nullptr;
@@ -74,6 +77,7 @@ double g_last_pipe_value = 0.0;
 FablexPipelineCallbackFn g_last_pipe_cb = nullptr;
 void* g_last_pipe_ud = nullptr;
 int g_probe_constructed = 0;
+int g_probe_destroyed = 0;
 
 FablexStatus fake_pipeline_register(void*, FablexStr, FablexStr, uint32_t phase, int32_t, uint32_t,
                                     FablexPipelineCallbackFn cb, void* ud, uint64_t* out_handle) {
@@ -190,14 +194,21 @@ FablexStatus fake_cosave_actor_delete(void*, FablexStr, uint64_t, FablexStr) {
   return FablexStatus_Ok;
 }
 
+bool g_on_frame_thread = true;
+FablexLeaseReleasedFn g_lease_cb = nullptr;
+void* g_lease_ud = nullptr;
+
 FablexStatus fake_lease_acquire(void*, FablexStr, FablexStr, uint64_t, FablexStr, uint32_t,
-                                FablexStr, FablexStr, FablexLeaseReleasedFn, void*,
+                                FablexStr, FablexStr, FablexLeaseReleasedFn cb, void* ud,
                                 uint64_t* out_token) {
+  g_lease_cb = cb;
+  g_lease_ud = ud;
   *out_token = 91;
   return FablexStatus_Ok;
 }
 
 FablexStatus fake_lease_release(void*, FablexStr, uint64_t token) {
+  if (!g_on_frame_thread) return FablexStatus_ErrConflict;
   g_lease_released = token;
   return FablexStatus_Ok;
 }
@@ -315,16 +326,30 @@ FablexHostApi full_host() {
 
 struct Probe : fablex::Plugin {
   Probe() { ++g_probe_constructed; }
+  ~Probe() override { ++g_probe_destroyed; }
+  std::optional<fablex::LeaseGuard> lease;  // a guard as a member, as a mod would keep it
   int registered = 0;
   int ticks = 0;
   void on_register(fablex::Host& host) override {
     ++registered;
     host.info("hi");
+    lease = host.lease_acquire(fablex::LeaseSpec{"camera"});
   }
   void on_tick(float) override {
     if (++ticks == 2) throw 42;  // must not escape into FableExt
   }
 };
+
+struct NoStart : fablex::Plugin {
+  NoStart() { throw std::runtime_error("no start"); }
+};
+
+bool logged(const std::string& line) {
+  for (const auto& l : g_logs) {
+    if (l == line) return true;
+  }
+  return false;
+}
 
 }  // namespace
 
@@ -355,7 +380,16 @@ int main() {
   CHECK(g_logs.size() == 1 && g_logs[0] == "probe-mod|2|hi");
   CHECK(vt.on_tick(vt.plugin_ctx, 0.016f) == FablexStatus_Ok);
   CHECK(vt.on_tick(vt.plugin_ctx, 0.016f) == FablexStatus_ErrInternal);
+  // Unloading destroys the plugin object while the host still works, so its guards can end.
+  CHECK(g_lease_released == 0 && g_probe_destroyed == 0);
   CHECK(vt.on_unload(vt.plugin_ctx) == FablexStatus_Ok);
+  CHECK(g_lease_released == 91 && g_probe_destroyed == 1);
+  g_lease_released = 0;
+
+  // A constructor that throws stops this plugin only.
+  FablexPluginVTable vt3{};
+  CHECK(fablex::Entry<NoStart>::entry(&host, &vt3, "no-start") == FablexStatus_ErrInternal);
+  CHECK(logged("no-start|4|uncaught C++ exception: no start"));
 
   // Host wrapper.
   fablex::Host h(&host, "probe-mod");
@@ -369,6 +403,14 @@ int main() {
   CHECK(h.config_bool("on", false));
   CHECK(h.config_int("missing", 7) == 7);
   CHECK(h.config_int("name", 5) == 5);  // not a number: fallback
+  CHECK(h.config_int("general.whole", 0) == 2);
+  CHECK(h.config_int("general.scale", 7) == 7);  // 2.25 is not a whole number
+  CHECK(h.config_value("general.path") == std::optional<std::string>{"C:\\mods \"x\" # 1"});
+  CHECK(h.config_value("general.raw") == std::optional<std::string>{"C:\\mods"});
+  CHECK(h.config_value("general.two words") == std::optional<std::string>{"yes"});
+  CHECK(h.config_value("general.text") == std::optional<std::string>{"one = 1\n\xC3\xA9 end"});
+  CHECK(!h.config_value("general.one").has_value());  // text inside a string is not a key
+  CHECK(h.config_int("general.after", 0) == 4);
 
   CHECK(!h.cosave_get("k").has_value());
   std::string big(1000, 'x');  // bigger than the first 256-byte buffer
@@ -442,6 +484,44 @@ int main() {
     CHECK(chk.has_value() && chk->find("probe-mod") != std::string::npos);
   }
   CHECK(g_lease_released == 91);
+
+  // Ending a guard on another thread waits for the frame thread.
+  g_lease_released = 0;
+  g_frame_task_fn = nullptr;
+  {
+    auto lg = h.lease_acquire(fablex::LeaseSpec{"camera"});
+    g_on_frame_thread = false;
+  }
+  g_on_frame_thread = true;
+  CHECK(g_lease_released == 0 && g_frame_task_fn != nullptr);
+  g_frame_task_fn(g_frame_task_ud);
+  CHECK(g_lease_released == 91);
+
+  // What a callback throws is in the log, and not once for each frame.
+  CHECK(h.subscribe("boom", [](std::string_view, std::string_view) {
+    throw std::runtime_error("event bug");
+  }) == FablexStatus_Ok);
+  g_logs.clear();
+  for (int i = 0; i < 9; ++i) g_cb(g_cb_data, fablex::str("boom"), fablex::str("null"));
+  CHECK(g_logs.size() == 5);
+  CHECK(logged("probe-mod|4|the handler for event 'boom' threw an exception: event bug"));
+  CHECK(logged("probe-mod|4|the handler for event 'boom' threw an exception: event bug "
+               "(8 times so far)"));
+  CHECK(h.run_on_frame_thread([] { throw 7; }) == FablexStatus_Ok);
+  g_frame_task_fn(g_frame_task_ud);
+  CHECK(logged("probe-mod|4|a task for the frame thread threw an exception: "
+               "not a std::exception"));
+  auto lt = h.lease_acquire(fablex::LeaseSpec{"camera"}, [](uint64_t, std::string_view) {
+    throw std::runtime_error("lease bug");
+  });
+  g_lease_cb(g_lease_ud, 91, fablex::str("{}"));
+  CHECK(logged("probe-mod|4|on_release of the 'camera' lease threw an exception: lease bug"));
+  CHECK(h.provide_interface("bad", "1.0.0",
+                            [](std::string_view, std::string_view) -> std::optional<std::string> {
+                              throw std::runtime_error("interface bug");
+                            }) == FablexStatus_Ok);
+  CHECK(!h.call_interface("probe-mod/bad", "", "m").has_value());
+  CHECK(logged("probe-mod|4|the handler of interface 'bad' threw an exception: interface bug"));
 
   // Morphs.
   uint32_t mst = 0;
