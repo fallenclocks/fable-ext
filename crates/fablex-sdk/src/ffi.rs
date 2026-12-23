@@ -3,7 +3,7 @@
 
 use core::ffi::c_void;
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use fablex_abi::{has_valid_struct_size, FablexStatus};
 #[cfg(feature = "experimental-domains")]
@@ -273,6 +273,7 @@ pub(crate) fn catch_ffi_panic<F: FnOnce() -> FablexStatus>(f: F) -> FablexStatus
 }
 
 /// Catches any Rust unwind at a void-returning `extern "C"` callback trampoline.
+#[cfg(feature = "experimental-domains")]
 pub(crate) fn catch_void_ffi_panic<F: FnOnce()>(f: F) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
 }
@@ -285,8 +286,8 @@ pub(crate) struct OwnedCallback {
     drop_fn: unsafe fn(*mut c_void),
 }
 
-// SAFETY: `OwnedCallback` is only constructed from `Box<T>` where `T: Send + 'static`
-// and retains exclusive ownership of the boxed closure until dropped on plugin unload.
+// SAFETY: `OwnedCallback` is only constructed from `Box<T>` where `T: Send + 'static` or a count of
+// an `Arc<T>` where `T: Send + Sync + 'static`, and retains exclusive ownership of the boxed closure until dropped on plugin unload.
 #[allow(unsafe_code)]
 unsafe impl Send for OwnedCallback {}
 
@@ -316,6 +317,24 @@ impl OwnedCallback {
         Self {
             raw: ptr.cast::<c_void>(),
             drop_fn: drop_boxed::<T>,
+        }
+    }
+
+    /// Wraps one reference count previously given out via `Arc::into_raw`.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must originate from `Arc::into_raw` for type `T`, and that count must not be
+    /// released elsewhere.
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn from_raw_arc<T: Send + Sync + 'static>(ptr: *const T) -> Self {
+        unsafe fn release_count<T>(p: *mut c_void) {
+            // SAFETY: `p` came from `Arc::into_raw` for `T`, and its count is released once.
+            unsafe { Arc::decrement_strong_count(p.cast::<T>().cast_const()) };
+        }
+        Self {
+            raw: ptr.cast_mut().cast::<c_void>(),
+            drop_fn: release_count::<T>,
         }
     }
 }

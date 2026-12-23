@@ -51,7 +51,14 @@ impl FablexPlugin for HelloNativePlugin {
 export_fablex_plugin!(HelloNativePlugin);
 ```
 
-The lifecycle callbacks are `on_register(host)`, `on_world_pre_init()`, `on_world_ready()`, `on_tick(dt_seconds)` and `on_unload()`; each one you leave out does nothing. If the mod also has Lua scripts, they start after `on_register`. Starting, reloading or stopping them leaves the plugin's event subscriptions, hooks, pipeline handlers and leases in place. The [Rust tutorial](/tutorials/first-rust-mod/) builds a complete plugin, with config, co-saves and tests, step by step.
+The lifecycle callbacks are `on_register(host)`, `on_world_pre_init()`, `on_world_ready()`, `on_tick(dt_seconds)` and `on_unload()`; each one you leave out does nothing. If the mod also has Lua scripts, they start after `on_register`. Starting, reloading or stopping them leaves the plugin's event subscriptions, hooks, pipeline handlers and leases in place.
+
+Two of them are easy to get wrong:
+
+- **Read save data in `on_world_ready`, not in `on_register`.** Plugins load before the main menu, when no save is loaded, so `cosave` has nothing yet. `on_world_ready` runs after each save the player loads.
+- **`on_unload` does not run when the player closes the game.** It runs only when FableExt unloads the plugin while the process goes on, as at the end of a `fablex run` session. Save data as you go.
+
+The [Rust tutorial](/tutorials/first-rust-mod/) builds a complete plugin, with config, co-saves and tests, step by step.
 
 ## Option B: C++17 with `sdk-types/fablex.hpp`
 
@@ -126,7 +133,7 @@ FABLEX_EXPORT FablexStatus fablex_plugin_entry(
 
 The RPG domain vtables (`query_domain`) are parked: the host returns `NULL` for every domain, so do not build on them. See [RPG domains](/reference/rpg-domains/).
 
-> **Errors and crashes (`FX-E406`, `FX-E405`):** Every call from `fablex-stage` into your DLL runs inside a C `__try`/`__except` shim. A `FablexStatus::Err*` return is logged (`FX-E406`) and counts as a strike against your mod, the same as a Lua error: repeated strikes suspend your plugin's callbacks for a while, then quarantine them for the session, and the DLL stays loaded (see [Strikes, suspension and quarantine](/cookbook/tier2-lua-scripting/#strikes-suspension-and-quarantine)). A hardware fault (`STATUS_ACCESS_VIOLATION`) is never swallowed: it is attributed to your `mod_id` (`FX-E405`) and the game crashes. FableExt then writes a `crash_report_<timestamp>.zip`, which includes a `crash.dmp` only if the optional `fablex-crashwatch.exe` is installed. If the game's own handler catches the fault and keeps running, the blame is dropped (`FX-W405`).
+> **Errors and crashes (`FX-E406`, `FX-E405`):** Every call from `fablex-stage` into your DLL runs inside a C `__try`/`__except` shim. A `FablexStatus::Err*` return is logged (`FX-E406`) and counts as a strike against your mod, the same as a Lua error: repeated strikes suspend your plugin's callbacks for a while, then quarantine them for the session, and the DLL stays loaded (see [Strikes, suspension and quarantine](/cookbook/tier2-lua-scripting/#strikes-suspension-and-quarantine)). While a plugin is suspended, or its mod is off for the loaded save (`FX-E409`), it also gets no events, and tasks from `run_on_frame_thread` wait until it runs again. The Rust SDK and `fablex.hpp` write the text of a panic or exception to the log, also when it happens in an event handler or another callback that returns no status. A hardware fault (`STATUS_ACCESS_VIOLATION`) is never swallowed: it is attributed to your `mod_id` (`FX-E405`) and the game crashes. FableExt then writes a `crash_report_<timestamp>.zip`, which includes a `crash.dmp` only if the optional `fablex-crashwatch.exe` is installed. If the game's own handler catches the fault and keeps running, the blame is dropped (`FX-W405`).
 
 ## Helper DLLs and Runtime Linkage
 

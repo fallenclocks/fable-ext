@@ -550,7 +550,8 @@ fn tiny_frame_budget_delivers_everything_late_and_in_order() {
     }
     assert!(frames > 1, "a tiny budget spreads delivery over frames");
     let got = w.eval("order", "return got");
-    assert_eq!(got, json!((1..=12).collect::<Vec<u64>>()));
+    let in_order: Vec<String> = (1..=12).map(|id| id.to_string()).collect();
+    assert_eq!(got, json!(in_order));
 }
 
 #[test]
@@ -860,4 +861,36 @@ fn deferred_actor_events_resume_only_for_unattempted_listeners() {
     for id in ["busy", "healthy"] {
         assert_eq!(w.eval(id, "return {first, second}"), json!(["ab", "ab"]));
     }
+}
+
+/// An integer means a session handle, so an ID given as a number would name the wrong actor when
+/// a script passes it back.
+#[test]
+fn persistent_ids_are_strings_that_scripts_can_pass_back() {
+    let w = World::new();
+    let dir = tempfile::tempdir().unwrap();
+    let m = write_mod(
+        dir.path(),
+        "ids",
+        Some(
+            r#"fablex.events.on("actor.model_ready", { templates = { "guard" } }, function(ev)
+                 EV = ev
+               end)"#,
+        ),
+        &[],
+    );
+    w.host.load_resolved_mods(&[m], None);
+    let h = w.actors().spawn(MockActorSpec::template("guard"));
+    w.frame();
+    w.frame();
+    let got = w.eval(
+        "ids",
+        r#"local facts = fablex.actors.get(EV.id)
+           return { type(EV.id), type(facts.id), type(facts.persistent_id), facts.handle,
+                    EV.id == facts.persistent_id, fablex.cosave.actor(EV.id).id == EV.id }"#,
+    );
+    assert_eq!(
+        got,
+        json!(["string", "string", "string", h.to_raw(), true, true])
+    );
 }

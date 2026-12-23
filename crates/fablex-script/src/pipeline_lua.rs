@@ -296,7 +296,7 @@ pub(crate) fn build_pipeline_function(
                     let token = vm.register_lua_callback(func)?;
                     let weak_inner = Arc::downgrade(&vm);
                     let host_dispatch = Arc::clone(&host);
-                    let cb = PipelineCallback::Add(Arc::new(move |ctx| {
+                    let cb = PipelineCallback::Add(Arc::new(move |ctx, _| {
                         host_dispatch
                             .invoke_mod_callback(&weak_inner, |v| {
                                 let Some(f) = v.lookup_lua_callback(token) else {
@@ -335,7 +335,7 @@ pub(crate) fn build_pipeline_function(
                     let token = vm.register_lua_callback(func)?;
                     let weak_inner = Arc::downgrade(&vm);
                     let host_dispatch = Arc::clone(&host);
-                    let cb = PipelineCallback::Multiply(Arc::new(move |ctx| {
+                    let cb = PipelineCallback::Multiply(Arc::new(move |ctx, _| {
                         host_dispatch
                             .invoke_mod_callback(&weak_inner, |v| {
                                 let Some(f) = v.lookup_lua_callback(token) else {
@@ -393,7 +393,7 @@ pub(crate) fn build_pipeline_function(
                     let cb = PipelineCallback::Override {
                         priority,
                         weak,
-                        cb: Arc::new(move |ctx| {
+                        cb: Arc::new(move |ctx, _| {
                             host_dispatch
                                 .invoke_mod_callback(&weak_inner, |v| {
                                     let Some(f) = v.lookup_lua_callback(token) else {
@@ -439,7 +439,7 @@ pub(crate) fn build_pipeline_function(
                     let token = vm.register_lua_callback(func)?;
                     let weak_inner = Arc::downgrade(&vm);
                     let host_dispatch = Arc::clone(&host);
-                    let cb = PipelineCallback::Clamp(Arc::new(move |ctx| {
+                    let cb = PipelineCallback::Clamp(Arc::new(move |ctx, _| {
                         host_dispatch
                             .invoke_mod_callback(&weak_inner, |v| {
                                 let Some(f) = v.lookup_lua_callback(token) else {
@@ -483,7 +483,7 @@ pub(crate) fn build_pipeline_function(
                     let token = vm.register_lua_callback(func)?;
                     let weak_inner = Arc::downgrade(&vm);
                     let host_dispatch = Arc::clone(&host);
-                    let cb = PipelineCallback::Validate(Arc::new(move |ctx| {
+                    let cb = PipelineCallback::Validate(Arc::new(move |ctx, _| {
                         host_dispatch
                             .invoke_mod_callback(&weak_inner, |v| {
                                 let Some(f) = v.lookup_lua_callback(token) else {

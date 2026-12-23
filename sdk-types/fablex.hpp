@@ -14,7 +14,8 @@
 //   - Every call checks that the running FableExt has that function (an older FableExt has a
 //     shorter table), so a missing one fails cleanly instead of crashing.
 //   - std::string_view in, std::string / std::optional out. No exceptions cross into
-//     FableExt: callbacks that throw return FablexStatus_ErrInternal.
+//     FableExt: what a callback throws is written to the log, and callbacks that return a
+//     status return FablexStatus_ErrInternal.
 //
 // Minimal plugin:
 //
@@ -33,6 +34,8 @@
 
 #include "fablex_sdk.h"
 
+#include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -48,8 +51,12 @@
 
 #if defined(_WIN32)
 #define FABLEX_EXPORT extern "C" __declspec(dllexport)
+#define FABLEX_LOCAL
 #else
 #define FABLEX_EXPORT extern "C" __attribute__((visibility("default")))
+/// Keeps a function's static variables to this library. Without it, two plugins whose classes
+/// have the same name would share them on Linux.
+#define FABLEX_LOCAL __attribute__((visibility("hidden")))
 #endif
 
 namespace fablex {
@@ -71,6 +78,276 @@ inline std::string_view view(FablexStr s) noexcept {
   ((api) != nullptr &&                                                                   \
    (api)->struct_size >= offsetof(FablexHostApi, field) + sizeof((api)->field) &&        \
    (api)->field != nullptr)
+
+// Implementation details of the classes below. Not for direct use.
+namespace detail {
+
+using EndFn = FablexStatus (*)(void*, FablexStr, uint64_t);
+
+/// Ends the registration `id` of a guard. FableExt allows that on the frame thread only, so on
+/// any other thread it happens at the start of the next frame.
+inline void end_registration(const FablexHostApi* api, const std::string& mod_id, EndFn end,
+                             uint64_t id) noexcept {
+  if (end(api->host_ctx, str(mod_id), id) != FablexStatus_ErrConflict ||
+      !FABLEX_HOST_HAS(api, run_on_frame_thread)) {
+    return;
+  }
+  struct Task {
+    const FablexHostApi* api;
+    std::string mod_id;
+    EndFn end;
+    uint64_t id;
+  };
+  try {
+    auto task = std::make_unique<Task>(Task{api, mod_id, end, id});
+    const FablexFrameTaskFn run = [](void* data) {
+      const std::unique_ptr<Task> t(static_cast<Task*>(data));
+      (void)t->end(t->api->host_ctx, str(t->mod_id), t->id);
+    };
+    if (api->run_on_frame_thread(api->host_ctx, str(mod_id), run, task.get()) ==
+        FablexStatus_Ok) {
+      (void)task.release();
+    }
+  } catch (...) {
+    // Out of memory: FableExt ends the registration when the plugin unloads.
+  }
+}
+
+/// Runs a handler for FableExt and logs what it throws, because an exception must not cross into
+/// FableExt and would otherwise go unseen.
+class CallbackSite {
+ public:
+  CallbackSite(const FablexHostApi* api, std::string_view mod_id, std::string what)
+      : api_(api), mod_id_(mod_id), what_(std::move(what)) {}
+
+  /// False when `body` threw.
+  template <typename Body>
+  bool run(Body&& body) noexcept {
+    try {
+      body();
+      return true;
+    } catch (const std::exception& e) {
+      report(e.what());
+    } catch (...) {
+      report("not a std::exception");
+    }
+    return false;
+  }
+
+ private:
+  void report(const char* thrown) noexcept {
+    // A handler that throws each frame would fill the log: the 1st to 3rd time, then the 4th,
+    // 8th, 16th and so on.
+    const uint32_t count = ++failures_;
+    if ((count > 3 && (count & (count - 1)) != 0) || !FABLEX_HOST_HAS(api_, log)) return;
+    try {
+      std::string message = what_ + " threw an exception: " + thrown;
+      if (count > 3) message += " (" + std::to_string(count) + " times so far)";
+      (void)api_->log(api_->host_ctx, str(mod_id_), FablexLogLevel_Error, str(message));
+    } catch (...) {
+    }
+  }
+
+  const FablexHostApi* api_;
+  std::string mod_id_;
+  std::string what_;
+  std::atomic<uint32_t> failures_{0};
+};
+
+/// Finds one value in TOML text. Reads only what `Host::config_value` needs.
+class TomlFinder {
+ public:
+  explicit TomlFinder(std::string_view text) noexcept : text_(text) {}
+
+  /// The value of `key` or `section.key`: a string without its quotes and escapes, anything else
+  /// as written.
+  std::optional<std::string> find(std::string_view want) {
+    std::string section;
+    bool in_table_array = false;  // `[[...]]` has many values for one key
+    while (skip_to_item()) {
+      if (take('[')) {
+        in_table_array = take('[');
+        section = key(']');
+        skip_line();
+        continue;
+      }
+      const std::string name = key('=');
+      if (!take('=')) {
+        skip_line();
+        continue;
+      }
+      std::string found = value();
+      if (!in_table_array && (section.empty() ? name : section + "." + name) == want) {
+        return found;
+      }
+    }
+    return std::nullopt;
+  }
+
+ private:
+  bool more() const noexcept { return at_ < text_.size(); }
+  char peek() const noexcept { return more() ? text_[at_] : '\0'; }
+  bool take(char c) noexcept {
+    if (!more() || text_[at_] != c) return false;
+    ++at_;
+    return true;
+  }
+  static bool blank(char c) noexcept { return c == ' ' || c == '\t' || c == '\r'; }
+  void skip_blanks() noexcept {
+    while (more() && blank(peek())) ++at_;
+  }
+  void skip_line() noexcept {
+    while (more() && peek() != '\n') ++at_;
+  }
+  bool skip_to_item() noexcept {
+    while (more()) {
+      if (peek() == '#') {
+        skip_line();
+      } else if (blank(peek()) || peek() == '\n') {
+        ++at_;
+      } else {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// A key such as `a."b c".d`, up to `stop` or the end of the line.
+  std::string key(char stop) {
+    std::string out;
+    while (more() && peek() != stop && peek() != '\n') {
+      if (peek() == '"' || peek() == '\'') {
+        out += quoted();
+      } else {
+        if (!blank(peek())) out += peek();
+        ++at_;
+      }
+    }
+    return out;
+  }
+
+  std::string value() {
+    skip_blanks();
+    if (peek() == '"' || peek() == '\'') {
+      std::string out = quoted();
+      skip_line();
+      return out;
+    }
+    const size_t from = at_;
+    size_t to = at_;
+    for (int depth = 0; more() && (depth > 0 || peek() != '\n');) {
+      const char c = peek();
+      if (c == '#') {
+        skip_line();
+      } else if (c == '"' || c == '\'') {
+        (void)quoted();
+        to = at_;
+      } else {
+        if (c == '[' || c == '{') ++depth;
+        if (c == ']' || c == '}') --depth;
+        ++at_;
+        if (!blank(c) && c != '\n') to = at_;
+      }
+    }
+    return std::string(text_.substr(from, to - from));
+  }
+
+  /// A string in any of TOML's four forms. The cursor is on its first quote.
+  std::string quoted() {
+    const char quote = peek();
+    const std::string fence(3, quote);
+    const bool block = text_.substr(at_, 3) == fence;
+    at_ += block ? 3 : 1;
+    if (block) {
+      if (text_.substr(at_, 2) == "\r\n") ++at_;
+      (void)take('\n');
+    }
+    std::string out;
+    while (more()) {
+      if (block && text_.substr(at_, 3) == fence) {
+        // Up to two quotes may stand right before the closing three.
+        while (text_.substr(at_ + 1, 3) == fence) {
+          out += quote;
+          ++at_;
+        }
+        at_ += 3;
+        break;
+      }
+      if (!block && (take(quote) || peek() == '\n')) break;
+      if (quote == '"' && take('\\')) {
+        escape(out);
+      } else {
+        out += peek();
+        ++at_;
+      }
+    }
+    return out;
+  }
+
+  void escape(std::string& out) {
+    const char c = peek();
+    if (more()) ++at_;
+    switch (c) {
+      case 'b': out += '\b'; break;
+      case 't': out += '\t'; break;
+      case 'n': out += '\n'; break;
+      case 'f': out += '\f'; break;
+      case 'r': out += '\r'; break;
+      case 'e': out += '\x1b'; break;
+      case 'x': utf8(out, hex(2)); break;
+      case 'u': utf8(out, hex(4)); break;
+      case 'U': utf8(out, hex(8)); break;
+      case ' ':
+      case '\t':
+      case '\r':
+      case '\n':
+        // A backslash at the end of a line joins it with the next text.
+        while (more() && (blank(peek()) || peek() == '\n')) ++at_;
+        break;
+      default: out += c; break;
+    }
+  }
+
+  uint32_t hex(int digits) noexcept {
+    uint32_t code = 0;
+    for (; digits > 0 && more(); --digits, ++at_) {
+      const char c = peek();
+      const int digit = c >= '0' && c <= '9'   ? c - '0'
+                        : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                        : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                                               : -1;
+      if (digit < 0) break;
+      code = code * 16 + static_cast<uint32_t>(digit);
+    }
+    return code;
+  }
+
+  static void utf8(std::string& out, uint32_t code) {
+    const auto tail = [&](int shift) {
+      out += static_cast<char>(0x80 | ((code >> shift) & 0x3F));
+    };
+    if (code < 0x80) {
+      out += static_cast<char>(code);
+    } else if (code < 0x800) {
+      out += static_cast<char>(0xC0 | (code >> 6));
+      tail(0);
+    } else if (code < 0x10000) {
+      out += static_cast<char>(0xE0 | (code >> 12));
+      tail(6);
+      tail(0);
+    } else {
+      out += static_cast<char>(0xF0 | ((code >> 18) & 0x07));
+      tail(12);
+      tail(6);
+      tail(0);
+    }
+  }
+
+  std::string_view text_;
+  size_t at_ = 0;
+};
+
+}  // namespace detail
 
 /// Resolved field offset and `FABLEX_VALUE_*` scalar type code from `Host::resolve_field_offset`.
 struct FieldOffset {
@@ -102,12 +379,12 @@ struct HookInfo {
 
 /// Parameters for `Host::lease_acquire`.
 struct LeaseSpec {
-  std::string_view kind;
+  std::string_view kind = {};
   uint64_t actor_id = 0;
-  std::string_view key;
+  std::string_view key = {};
   uint32_t priority = 1;  // 0 = low, 1 = normal, 2 = high
-  std::string_view tag;
-  std::string_view intent;
+  std::string_view tag = {};
+  std::string_view intent = {};
 };
 
 /// Keyboard and mouse this frame, from `Host::input`. `state` has positions, movement and the
@@ -186,7 +463,7 @@ class EventSubscriptionGuard {
 
   void reset() noexcept {
     if (api_ != nullptr && handle_ != 0 && FABLEX_HOST_HAS(api_, unsubscribe_event)) {
-      (void)api_->unsubscribe_event(api_->host_ctx, str(mod_id_), handle_);
+      detail::end_registration(api_, mod_id_, api_->unsubscribe_event, handle_);
     }
     api_ = nullptr;
     handle_ = 0;
@@ -239,7 +516,7 @@ class HookGuard {
 
   void reset() noexcept {
     if (api_ != nullptr && info_.handle != 0 && FABLEX_HOST_HAS(api_, hook_remove)) {
-      (void)api_->hook_remove(api_->host_ctx, str(mod_id_), info_.handle);
+      detail::end_registration(api_, mod_id_, api_->hook_remove, info_.handle);
     }
     api_ = nullptr;
     info_ = HookInfo{};
@@ -291,7 +568,7 @@ class LeaseGuard {
 
   void reset() noexcept {
     if (api_ != nullptr && token_ != 0 && FABLEX_HOST_HAS(api_, lease_release)) {
-      (void)api_->lease_release(api_->host_ctx, str(mod_id_), token_);
+      detail::end_registration(api_, mod_id_, api_->lease_release, token_);
     }
     api_ = nullptr;
     token_ = 0;
@@ -343,7 +620,7 @@ class PipelineGuard {
 
   void reset() noexcept {
     if (api_ != nullptr && handle_ != 0 && FABLEX_HOST_HAS(api_, pipeline_remove)) {
-      (void)api_->pipeline_remove(api_->host_ctx, str(mod_id_), handle_);
+      detail::end_registration(api_, mod_id_, api_->pipeline_remove, handle_);
     }
     api_ = nullptr;
     handle_ = 0;
@@ -391,7 +668,8 @@ class Host {
   FablexStatus subscribe(std::string_view topic, EventHandler handler,
                          FablexCallbackHandle* out_handle = nullptr) {
     if (!FABLEX_HOST_HAS(api_, subscribe_event)) return FablexStatus_ErrNotFound;
-    handlers_.push_back(std::make_unique<EventHandler>(std::move(handler)));
+    handlers_.push_back(std::make_unique<EventSlot>(
+        api_, mod_id_, "the handler for event '" + std::string(topic) + "'", std::move(handler)));
     FablexCallbackHandle handle{};
     const FablexStatus st =
         api_->subscribe_event(api_->host_ctx, str(mod_id_), str(topic), &Host::on_event,
@@ -424,12 +702,11 @@ class Host {
   /// Safe to call from detour or background worker threads.
   FablexStatus run_on_frame_thread(std::function<void()> task) const {
     if (!FABLEX_HOST_HAS(api_, run_on_frame_thread)) return FablexStatus_ErrNotFound;
-    auto* boxed = new std::function<void()>(std::move(task));
+    auto slot = std::make_unique<FrameTaskSlot>(api_, mod_id_, "a task for the frame thread",
+                                                std::move(task));
     const FablexStatus st = api_->run_on_frame_thread(api_->host_ctx, str(mod_id_),
-                                                      &Host::on_frame_task, boxed);
-    if (st != FablexStatus_Ok) {
-      delete boxed;
-    }
+                                                      &Host::on_frame_task, slot.get());
+    if (st == FablexStatus_Ok) (void)slot.release();  // on_frame_task frees it
     return st;
   }
 
@@ -450,15 +727,20 @@ class Host {
   std::optional<std::string> config_value(std::string_view key) const {
     const auto text = config_toml();
     if (!text) return std::nullopt;
-    return detail_find_key(*text, key);
+    return detail::TomlFinder(*text).find(key);
   }
 
+  /// A whole number, also when it is written as `2.0`.
   long long config_int(std::string_view key, long long fallback) const {
     const auto v = config_value(key);
     if (!v || v->empty()) return fallback;
     char* end = nullptr;
     const long long n = std::strtoll(v->c_str(), &end, 10);
-    return (end != nullptr && *end == '\0') ? n : fallback;
+    if (*end == '\0') return n;
+    const double d = std::strtod(v->c_str(), &end);
+    // Doubles above 2^53 no longer hold every whole number.
+    const bool whole = *end == '\0' && std::fabs(d) <= 9007199254740992.0 && std::floor(d) == d;
+    return whole ? static_cast<long long>(d) : fallback;
   }
 
   double config_float(std::string_view key, double fallback) const {
@@ -613,8 +895,8 @@ class Host {
   FablexStatus provide_interface(std::string_view name, std::string_view version,
                                  InterfaceHandler handler, const void* raw_vtable = nullptr) {
     if (!FABLEX_HOST_HAS(api_, provide_interface)) return FablexStatus_ErrNotFound;
-    auto slot = std::make_unique<InterfaceSlot>();
-    slot->handler = std::move(handler);
+    auto slot = std::make_unique<InterfaceSlot>(
+        api_, mod_id_, "the handler of interface '" + std::string(name) + "'", std::move(handler));
     const FablexStatus st = api_->provide_interface(api_->host_ctx, str(mod_id_), str(name),
                                                     str(version), &Host::on_interface_invoke,
                                                     slot.get(), raw_vtable);
@@ -655,11 +937,13 @@ class Host {
       if (out_status != nullptr) *out_status = FablexStatus_ErrNotFound;
       return std::nullopt;
     }
-    std::unique_ptr<LeaseReleaseHandler> slot;
+    std::unique_ptr<LeaseSlot> slot;
     FablexLeaseReleasedFn cb = nullptr;
     void* ud = nullptr;
     if (on_release) {
-      slot = std::make_unique<LeaseReleaseHandler>(std::move(on_release));
+      slot = std::make_unique<LeaseSlot>(
+          api_, mod_id_, "on_release of the '" + std::string(spec.kind) + "' lease",
+          std::move(on_release));
       cb = &Host::on_lease_released;
       ud = slot.get();
     }
@@ -792,8 +1076,8 @@ class Host {
                                             PipelineHandler handler, int32_t priority = 0,
                                             uint32_t flags = 0) {
     if (!FABLEX_HOST_HAS(api_, pipeline_register)) return std::nullopt;
-    auto slot = std::make_unique<PipelineSlot>();
-    slot->handler = std::move(handler);
+    auto slot = std::make_unique<PipelineSlot>(
+        api_, mod_id_, "the handler for pipeline '" + std::string(seam) + "'", std::move(handler));
     uint64_t handle = 0;
     const FablexStatus st =
         api_->pipeline_register(api_->host_ctx, str(mod_id_), str(seam), phase, priority, flags,
@@ -920,68 +1204,7 @@ class Host {
   /// Gives the game its input back.
   FablexStatus release_input() const { return capture_input(0); }
 
-  // Implementation detail, public only so it can be tested.
-  static std::optional<std::string> detail_find_top_level(std::string_view text,
-                                                          std::string_view key) {
-    return detail_find_key(text, key);
-  }
-
-  // Finds either a top-level `key = value` or a dotted `section.key` inside `[section]`.
-  static std::optional<std::string> detail_find_key(std::string_view text,
-                                                    std::string_view key) {
-    std::string_view want_section;
-    std::string_view want_leaf = key;
-    const size_t dot = key.rfind('.');
-    if (dot != std::string_view::npos) {
-      want_section = key.substr(0, dot);
-      want_leaf = key.substr(dot + 1);
-    }
-    std::string_view current_section;
-    size_t pos = 0;
-    while (pos <= text.size()) {
-      size_t eol = text.find('\n', pos);
-      if (eol == std::string_view::npos) eol = text.size();
-      std::string_view line = trim(text.substr(pos, eol - pos));
-      pos = eol + 1;
-      if (line.empty() || line.front() == '#') continue;
-      if (line.front() == '[') {
-        if (line.size() >= 2 && line[1] == '[') {
-          // Array of tables (`[[...]]`): not a plain scalar section.
-          current_section = "\x01";
-          continue;
-        }
-        const size_t close = line.find(']');
-        if (close == std::string_view::npos) continue;
-        current_section = trim(line.substr(1, close - 1));
-        continue;
-      }
-      if (current_section != want_section) continue;
-      const size_t eq = line.find('=');
-      if (eq == std::string_view::npos || trim(line.substr(0, eq)) != want_leaf) continue;
-      std::string_view value = trim(line.substr(eq + 1));
-      if (!value.empty() && (value.front() == '"' || value.front() == '\'')) {
-        const char q = value.front();
-        const size_t close = value.find(q, 1);
-        return std::string(value.substr(1, close == std::string_view::npos ? value.npos
-                                                                            : close - 1));
-      }
-      const size_t hash = value.find('#');
-      return std::string(trim(value.substr(0, hash)));
-    }
-    return std::nullopt;
-  }
-
  private:
-  static std::string_view trim(std::string_view s) {
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r')) {
-      s.remove_prefix(1);
-    }
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) {
-      s.remove_suffix(1);
-    }
-    return s;
-  }
-
   template <typename Call>
   static std::optional<std::string> read_buffer(Call call) {
     std::string out(256, '\0');
@@ -999,52 +1222,55 @@ class Host {
     return std::nullopt;
   }
 
-  struct PipelineSlot {
-    PipelineHandler handler;
+  template <typename Handler>
+  struct Slot : detail::CallbackSite {
+    Slot(const FablexHostApi* api, std::string_view mod_id, std::string what, Handler fn)
+        : CallbackSite(api, mod_id, std::move(what)), handler(std::move(fn)) {}
+    Handler handler;
+  };
+  using EventSlot = Slot<EventHandler>;
+  using FrameTaskSlot = Slot<std::function<void()>>;
+  using LeaseSlot = Slot<LeaseReleaseHandler>;
+
+  struct PipelineSlot : Slot<PipelineHandler> {
+    using Slot::Slot;
     std::string last_veto;
   };
 
-  struct InterfaceSlot {
-    InterfaceHandler handler;
+  struct InterfaceSlot : Slot<InterfaceHandler> {
+    using Slot::Slot;
     std::string cached_key;
     std::string cached_result;
     bool has_cache = false;
   };
 
   static void on_event(void* user_data, FablexStr topic, FablexStr json) {
-    try {
-      (*static_cast<EventHandler*>(user_data))(view(topic), view(json));
-    } catch (...) {
-      // Never let an exception cross into FableExt.
-    }
+    auto* slot = static_cast<EventSlot*>(user_data);
+    slot->run([&] { slot->handler(view(topic), view(json)); });
   }
 
   static void on_frame_task(void* user_data) {
     if (user_data == nullptr) return;
-    std::unique_ptr<std::function<void()>> task(static_cast<std::function<void()>*>(user_data));
-    try {
-      if (*task) (*task)();
-    } catch (...) {
-      // Never let an exception cross into FableExt.
-    }
+    const std::unique_ptr<FrameTaskSlot> slot(static_cast<FrameTaskSlot*>(user_data));
+    slot->run([&] {
+      if (slot->handler) slot->handler();
+    });
   }
 
   static void on_lease_released(void* user_data, uint64_t token, FablexStr event_json) {
     if (user_data == nullptr) return;
-    try {
-      (*static_cast<LeaseReleaseHandler*>(user_data))(token, view(event_json));
-    } catch (...) {
-      // Never let an exception cross into FableExt.
-    }
+    auto* slot = static_cast<LeaseSlot*>(user_data);
+    slot->run([&] { slot->handler(token, view(event_json)); });
   }
 
   static FablexStatus on_interface_invoke(void* invoke_ctx, FablexStr method, FablexStr args_json,
                                           uint8_t* out_buf, size_t buf_cap, size_t* out_len) {
     if (invoke_ctx == nullptr || out_len == nullptr) return FablexStatus_ErrInvalidArg;
     auto* slot = static_cast<InterfaceSlot*>(invoke_ctx);
-    try {
-      const std::string_view m = view(method);
-      const std::string_view a = view(args_json);
+    const std::string_view m = view(method);
+    const std::string_view a = view(args_json);
+    FablexStatus status = FablexStatus_ErrInternal;
+    const bool ok = slot->run([&] {
       std::string key;
       key.reserve(m.size() + 1 + a.size());
       key.append(m);
@@ -1054,7 +1280,8 @@ class Host {
         auto res = slot->handler(m, a);
         if (!res.has_value()) {
           slot->has_cache = false;
-          return FablexStatus_ErrNotFound;
+          status = FablexStatus_ErrNotFound;
+          return;
         }
         slot->cached_key = std::move(key);
         slot->cached_result = std::move(*res);
@@ -1062,17 +1289,17 @@ class Host {
       }
       *out_len = slot->cached_result.size();
       if (out_buf == nullptr || buf_cap < slot->cached_result.size()) {
-        return FablexStatus_ErrBufferTooSmall;
+        status = FablexStatus_ErrBufferTooSmall;
+        return;
       }
       if (!slot->cached_result.empty()) {
         std::memcpy(out_buf, slot->cached_result.data(), slot->cached_result.size());
       }
       slot->has_cache = false;
-      return FablexStatus_Ok;
-    } catch (...) {
-      slot->has_cache = false;
-      return FablexStatus_ErrInternal;
-    }
+      status = FablexStatus_Ok;
+    });
+    if (!ok) slot->has_cache = false;
+    return status;
   }
 
   static void on_pipeline(void* user_data, FablexStr seam, double base_value, double final_value,
@@ -1080,25 +1307,27 @@ class Host {
     if (user_data == nullptr || out == nullptr) return;
     *out = FablexPipelineOutput{};
     auto* slot = static_cast<PipelineSlot*>(user_data);
-    try {
+    const bool ok = slot->run([&] {
       PipelineEval eval(view(seam), base_value, final_value, view(context_json), out,
                         &slot->last_veto);
       slot->handler(eval);
-    } catch (...) {
-      // Never let an exception cross into FableExt; drop partial contributions on throw.
-      *out = FablexPipelineOutput{};
-    }
+    });
+    if (!ok) *out = FablexPipelineOutput{};  // drop what it had contributed before it threw
   }
 
   const FablexHostApi* api_ = nullptr;
   std::string_view mod_id_;
-  std::vector<std::unique_ptr<EventHandler>> handlers_;
+  std::vector<std::unique_ptr<EventSlot>> handlers_;
   std::vector<std::unique_ptr<PipelineSlot>> pipeline_handlers_;
   std::vector<std::unique_ptr<InterfaceSlot>> interface_handlers_;
-  std::vector<std::unique_ptr<LeaseReleaseHandler>> lease_handlers_;
+  std::vector<std::unique_ptr<LeaseSlot>> lease_handlers_;
 };
 
 /// Base class for a plugin. Override what you need; FABLEX_PLUGIN wires it up.
+///
+/// FableExt makes one object of your class. When it unloads the plugin, it calls on_unload and
+/// then destroys the object, while the host still works, so guards can be members. When the
+/// player closes the game, neither happens: save anything that matters before that.
 class Plugin {
  public:
   virtual ~Plugin() = default;
@@ -1108,6 +1337,7 @@ class Plugin {
   virtual void on_world_ready() {}
   /// Every frame, with the frame time in seconds.
   virtual void on_tick(float /*dt_seconds*/) {}
+  /// Before FableExt unloads the plugin. Not called when the player closes the game.
   virtual void on_unload() {}
 
   Host& host() noexcept { return host_; }
@@ -1121,9 +1351,16 @@ class Plugin {
 /// Glue behind FABLEX_PLUGIN. Not for direct use.
 template <typename T>
 struct Entry {
-  static T& instance() {
-    static T plugin;
+  /// The plugin object, from `entry` until `on_unload`. A pointer, so that nothing destroys the
+  /// object when the process ends, when FableExt may be gone already.
+  FABLEX_LOCAL static T*& instance() {
+    static T* plugin = nullptr;
     return plugin;
+  }
+
+  static void destroy() noexcept {
+    delete instance();
+    instance() = nullptr;
   }
 
   template <typename F>
@@ -1142,18 +1379,19 @@ struct Entry {
   /// FableExt only sees a failed status, so the plugin logs what was thrown.
   static void log_exception(const char* what) noexcept {
     try {
-      const Host& host = static_cast<Plugin&>(instance()).host_;
-      if (host.valid()) host.error(std::string("uncaught C++ exception: ") + what);
+      if (host().valid()) host().error(std::string("uncaught C++ exception: ") + what);
     } catch (...) {
     }
   }
 
   static FablexStatus on_register(void* ctx, const FablexHostApi* api) {
     auto* p = static_cast<T*>(ctx);
-    return guard([&] {
+    const FablexStatus status = guard([&] {
       static_cast<Plugin*>(p)->host_ = Host(api, mod_id());
       p->on_register(static_cast<Plugin*>(p)->host_);
     });
+    if (status != FablexStatus_Ok) destroy();  // FableExt drops the plugin without on_unload
+    return status;
   }
   static FablexStatus on_world_pre_init(void* ctx) {
     return guard([&] { static_cast<T*>(ctx)->on_world_pre_init(); });
@@ -1165,36 +1403,45 @@ struct Entry {
     return guard([&] { static_cast<T*>(ctx)->on_tick(dt); });
   }
   static FablexStatus on_unload(void* ctx) {
-    return guard([&] {
-      auto* p = static_cast<T*>(ctx);
-      p->on_unload();
-      static_cast<Plugin*>(p)->host_ = Host();
-    });
+    const FablexStatus status = guard([&] { static_cast<T*>(ctx)->on_unload(); });
+    destroy();
+    return status;
   }
 
-  static std::string_view& mod_id() {
+  FABLEX_LOCAL static std::string_view& mod_id() {
     static std::string_view id;
     return id;
   }
 
-  static FablexStatus entry(const FablexHostApi* host, FablexPluginVTable* out,
+  /// For errors only: works before `on_register` too.
+  FABLEX_LOCAL static Host& host() {
+    static Host log_host;
+    return log_host;
+  }
+
+  static FablexStatus entry(const FablexHostApi* host_api, FablexPluginVTable* out,
                             std::string_view id) noexcept {
-    if (host == nullptr || out == nullptr) return FablexStatus_ErrInvalidArg;
-    // Validate struct_size and ABI compatibility BEFORE calling instance() so static plugin
-    // constructors never execute against an incompatible host. While ABI major is 0, every
+    if (host_api == nullptr || out == nullptr) return FablexStatus_ErrInvalidArg;
+    // Validate struct_size and ABI compatibility BEFORE making the plugin object, so its
+    // constructor never executes against an incompatible host. While ABI major is 0, every
     // minor version is breaking and must match exactly; for major >= 1, host minor >= plugin minor.
-    const bool minor_ok = (FABLEX_ABI_MAJOR == 0) ? (host->abi_minor == FABLEX_ABI_MINOR)
-                                                  : (host->abi_minor >= FABLEX_ABI_MINOR);
-    if (host->struct_size < offsetof(FablexHostApi, log) + sizeof(host->log) ||
-        host->abi_major != FABLEX_ABI_MAJOR || !minor_ok) {
+    const bool minor_ok = (FABLEX_ABI_MAJOR == 0) ? (host_api->abi_minor == FABLEX_ABI_MINOR)
+                                                  : (host_api->abi_minor >= FABLEX_ABI_MINOR);
+    if (host_api->struct_size < offsetof(FablexHostApi, log) + sizeof(host_api->log) ||
+        host_api->abi_major != FABLEX_ABI_MAJOR || !minor_ok) {
       return FablexStatus_ErrAbiMismatch;
     }
     mod_id() = id;
+    host() = Host(host_api, id);
+    if (instance() == nullptr) {
+      const FablexStatus made = guard([] { instance() = new T(); });
+      if (made != FablexStatus_Ok) return made;
+    }
     *out = FablexPluginVTable{};
     out->struct_size = sizeof(FablexPluginVTable);
     out->abi_major = FABLEX_ABI_MAJOR;
     out->abi_minor = FABLEX_ABI_MINOR;
-    out->plugin_ctx = &instance();
+    out->plugin_ctx = instance();
     out->mod_id = str(id);
     out->on_register = &Entry::on_register;
     out->on_world_pre_init = &Entry::on_world_pre_init;

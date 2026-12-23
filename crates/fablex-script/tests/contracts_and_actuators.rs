@@ -496,3 +496,44 @@ fn f75_unavailable_costs_no_strike_and_pure_phase_or_suspended_refuses() {
     assert_eq!(susp.status, ActuatorStatus::Refused);
     assert_eq!(susp.reason, Some(ActuatorRefusalReason::Suspended));
 }
+
+/// Handlers that only compute an answer cannot change the game through any other call either.
+#[test]
+fn a_pure_phase_refuses_every_call_that_changes_something() {
+    let host = ScriptHost::with_mock_bridge();
+    host.load_inline_mod(
+        "pure_mod",
+        "scripts/main.lua",
+        r#"
+            REFUSED = {}
+            local calls = {
+                write_field = function() fablex.addr.write_field(1, "character.health", 1) end,
+                morph_set = function() fablex.morphs.set("7", "pure_mod:tall", 1) end,
+                morph_clear = function() fablex.morphs.clear("7") end,
+                body_assign = function() fablex.bodies.assign("7", "pure_mod:big") end,
+                body_clear = function() fablex.bodies.clear("7") end,
+                lease = function() fablex.leases.acquire{ kind = "camera" } end,
+                emit = function() fablex.events.emit("pure_mod.x", {}) end,
+                cosave = function() fablex.cosave.set("x", 1) end,
+            }
+            fablex.pipeline("economy.price"):add(function()
+                for name, call in pairs(calls) do
+                    local ok, e = pcall(call)
+                    REFUSED[name] = not ok and tostring(e):find("pure pipeline phase", 1, true) ~= nil
+                end
+                return 0
+            end)
+        "#,
+        None,
+        None,
+    )
+    .unwrap();
+    let _ = host.evaluate_pipeline("economy.price", 1.0, &HookContext::new(HookPoint::Tick));
+    assert_eq!(
+        eval(&host, "pure_mod", "return REFUSED"),
+        json!({
+            "write_field": true, "morph_set": true, "morph_clear": true, "body_assign": true,
+            "body_clear": true, "lease": true, "emit": true, "cosave": true
+        })
+    );
+}

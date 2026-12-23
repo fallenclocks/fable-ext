@@ -131,12 +131,15 @@ pub struct PipelineTraceEntry {
     pub chain: String,
 }
 
-/// Callback signature for a `Validate` phase handler.
-pub type ValidateFn = Arc<dyn Fn(&HookContext) -> ValidateDecision + Send + Sync>;
-/// Callback signature for a `BaseOverride`, `Additive`, or `Multiplicative` phase handler.
-pub type NumberFn = Arc<dyn Fn(&HookContext) -> Option<f64> + Send + Sync>;
-/// Callback signature for a `Clamp` phase handler returning `(min, max)`.
-pub type ClampFn = Arc<dyn Fn(&HookContext) -> Option<(Option<f64>, Option<f64>)> + Send + Sync>;
+/// Callback signature for a `Validate` phase handler. The number is the seam's base value.
+pub type ValidateFn = Arc<dyn Fn(&HookContext, f64) -> ValidateDecision + Send + Sync>;
+/// Callback signature for a `BaseOverride`, `Additive`, or `Multiplicative` phase handler. The
+/// number is the seam's base value.
+pub type NumberFn = Arc<dyn Fn(&HookContext, f64) -> Option<f64> + Send + Sync>;
+/// Callback signature for a `Clamp` phase handler returning `(min, max)`. The number is the seam's
+/// base value.
+pub type ClampFn =
+    Arc<dyn Fn(&HookContext, f64) -> Option<(Option<f64>, Option<f64>)> + Send + Sync>;
 /// Callback signature for a `PostCommit` observer handler.
 pub type PostCommitFn = Arc<dyn Fn(&HookContext, &PipelineOutcome) + Send + Sync>;
 
@@ -207,6 +210,25 @@ impl fmt::Debug for PipelineCallback {
             Self::Constant(op) => f.debug_tuple("Constant").field(op).finish(),
         }
     }
+}
+
+/// What of a mod is suspended. The parts are kept apart because each has its own reasons: a save
+/// can switch the whole mod off while one side is also suspended for its errors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Suspension {
+    whole_mod: bool,
+    lua: bool,
+    native: bool,
+}
+
+fn is_suspended(suspended: &BTreeMap<String, Suspension>, entry: &PipelineEntry) -> bool {
+    suspended.get(entry.mod_id.as_ref()).is_some_and(|s| {
+        s.whole_mod
+            || match entry.side {
+                ModSide::Lua => s.lua,
+                ModSide::Native => s.native,
+            }
+    })
 }
 
 #[derive(Clone)]
@@ -321,7 +343,7 @@ pub struct PipelineRegistry {
     next_trace_seq: AtomicU64,
     table: ArcSwap<SeamTable>,
     specs: ArcSwap<BTreeMap<String, SeamSpec>>,
-    suspended: ArcSwap<BTreeSet<String>>,
+    suspended: ArcSwap<BTreeMap<String, Suspension>>,
     pinned_winners: ArcSwap<BTreeMap<String, Arc<str>>>,
     traced_seams: ArcSwap<BTreeSet<String>>,
     dev_mode: AtomicBool,
@@ -360,7 +382,7 @@ impl PipelineRegistry {
             next_trace_seq: AtomicU64::new(1),
             table: ArcSwap::from_pointee(BTreeMap::new()),
             specs: ArcSwap::from_pointee(specs),
-            suspended: ArcSwap::from_pointee(BTreeSet::new()),
+            suspended: ArcSwap::from_pointee(BTreeMap::new()),
             pinned_winners: ArcSwap::from_pointee(BTreeMap::new()),
             traced_seams: ArcSwap::from_pointee(BTreeSet::new()),
             dev_mode: AtomicBool::new(false),
@@ -461,13 +483,26 @@ impl PipelineRegistry {
         self.pinned_winners.store(Arc::new(converted));
     }
 
-    /// Marks `mod_id` as suspended (handlers and constants skipped without detaching) or resumed.
+    /// Marks all of `mod_id` as suspended (handlers and constants skipped without detaching) or
+    /// resumed. A side that [`Self::set_side_suspended`] has suspended stays suspended.
     pub fn set_mod_suspended(&self, mod_id: &str, suspended: bool) {
+        self.update_suspension(mod_id, |s| s.whole_mod = suspended);
+    }
+
+    /// Like [`Self::set_mod_suspended`] for the entries that one part of `mod_id` registered.
+    pub fn set_side_suspended(&self, mod_id: &str, side: ModSide, suspended: bool) {
+        self.update_suspension(mod_id, |s| match side {
+            ModSide::Lua => s.lua = suspended,
+            ModSide::Native => s.native = suspended,
+        });
+    }
+
+    fn update_suspension(&self, mod_id: &str, change: impl Fn(&mut Suspension)) {
         self.suspended.rcu(|current| {
             let mut next = (**current).clone();
-            if suspended {
-                next.insert(mod_id.to_owned());
-            } else {
+            let entry = next.entry(mod_id.to_owned()).or_default();
+            change(entry);
+            if *entry == Suspension::default() {
                 next.remove(mod_id);
             }
             next
@@ -694,7 +729,7 @@ impl PipelineRegistry {
                     if entry.phase != Phase::Validate {
                         continue;
                     }
-                    if suspended.contains(entry.mod_id.as_ref()) {
+                    if is_suspended(&suspended, entry) {
                         continue;
                     }
                     if let PipelineCallback::Validate(cb) = &entry.callback {
@@ -709,7 +744,7 @@ impl PipelineRegistry {
                                 arg: entry.phase as u64,
                             },
                         );
-                        if let ValidateDecision::Veto(reason) = cb(ctx) {
+                        if let ValidateDecision::Veto(reason) = cb(ctx, base) {
                             vetoed = Some((entry.mod_id.to_string(), reason));
                             break;
                         }
@@ -723,7 +758,7 @@ impl PipelineRegistry {
                     if matches!(entry.phase, Phase::Validate | Phase::PostCommit) {
                         continue;
                     }
-                    if suspended.contains(entry.mod_id.as_ref()) {
+                    if is_suspended(&suspended, entry) {
                         continue;
                     }
                     let op = match &entry.callback {
@@ -740,7 +775,7 @@ impl PipelineRegistry {
                                     arg: entry.phase as u64,
                                 },
                             );
-                            cb(ctx).map(|value| Op::Override {
+                            cb(ctx, base).map(|value| Op::Override {
                                 value,
                                 priority: *priority,
                                 weak: *weak,
@@ -758,7 +793,7 @@ impl PipelineRegistry {
                                     arg: entry.phase as u64,
                                 },
                             );
-                            cb(ctx).map(Op::Add)
+                            cb(ctx, base).map(Op::Add)
                         }
                         PipelineCallback::Multiply(cb) => {
                             let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
@@ -772,7 +807,7 @@ impl PipelineRegistry {
                                     arg: entry.phase as u64,
                                 },
                             );
-                            cb(ctx).map(Op::Multiply)
+                            cb(ctx, base).map(Op::Multiply)
                         }
                         PipelineCallback::Clamp(cb) => {
                             let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
@@ -786,7 +821,7 @@ impl PipelineRegistry {
                                     arg: entry.phase as u64,
                                 },
                             );
-                            cb(ctx).map(|(min, max)| Op::Clamp { min, max })
+                            cb(ctx, base).map(|(min, max)| Op::Clamp { min, max })
                         }
                         PipelineCallback::Validate(_) | PipelineCallback::PostCommit(_) => None,
                     };
@@ -914,7 +949,7 @@ impl PipelineRegistry {
             if entry.phase != Phase::PostCommit {
                 continue;
             }
-            if suspended.contains(entry.mod_id.as_ref()) {
+            if is_suspended(&suspended, entry) {
                 continue;
             }
             if let PipelineCallback::PostCommit(cb) = &entry.callback {
@@ -998,6 +1033,7 @@ impl PipelineRegistry {
     ///
     /// Returns the number of detached entries.
     pub fn detach_mod(&self, mod_id: &str) -> usize {
+        self.update_suspension(mod_id, |s| *s = Suspension::default());
         self.detach_owned(mod_id, |_| true)
     }
 
@@ -1005,6 +1041,7 @@ impl PipelineRegistry {
     ///
     /// Returns the number of detached entries.
     pub fn detach_side(&self, mod_id: &str, side: ModSide) -> usize {
+        self.set_side_suspended(mod_id, side, false);
         self.detach_owned(mod_id, |e| e.side == side)
     }
 
@@ -1015,7 +1052,6 @@ impl PipelineRegistry {
             removed = n;
             next
         });
-        self.set_mod_suspended(mod_id, false);
         removed
     }
 
@@ -1070,13 +1106,13 @@ mod tests {
         reg.register(
             "mod_a",
             "economy.price",
-            PipelineCallback::Multiply(Arc::new(|_| Some(1.2))),
+            PipelineCallback::Multiply(Arc::new(|_, _| Some(1.2))),
         )
         .unwrap();
         reg.register(
             "mod_b",
             "economy.price",
-            PipelineCallback::Add(Arc::new(|_| Some(10.0))),
+            PipelineCallback::Add(Arc::new(|_, _| Some(10.0))),
         )
         .unwrap();
         reg.register_constant(
@@ -1121,7 +1157,7 @@ mod tests {
         reg.register(
             "mod_a",
             "economy.price",
-            PipelineCallback::Add(Arc::new(move |_| {
+            PipelineCallback::Add(Arc::new(move |_, _| {
                 if ensure_not_in_pure_phase("actuator.give_item").is_err() {
                     refused_clone.store(true, Ordering::Relaxed);
                 }
@@ -1221,7 +1257,7 @@ mod tests {
             .register(
                 "mod_a",
                 "economy.job_reward",
-                PipelineCallback::Validate(Arc::new(|_| ValidateDecision::Allow)),
+                PipelineCallback::Validate(Arc::new(|_, _| ValidateDecision::Allow)),
             )
             .unwrap_err();
         assert!(matches!(err, PipelineError::NotVetoable { .. }));
@@ -1232,7 +1268,7 @@ mod tests {
         reg.register(
             "mod_a",
             "economy.price",
-            PipelineCallback::Validate(Arc::new(|_| {
+            PipelineCallback::Validate(Arc::new(|_, _| {
                 assert!(is_in_pure_phase());
                 ValidateDecision::Veto("The shop is closed".to_owned())
             })),
@@ -1269,7 +1305,7 @@ mod tests {
         reg.register(
             "bad_mod",
             "economy.price",
-            PipelineCallback::Add(Arc::new(|_| Some(f64::INFINITY))),
+            PipelineCallback::Add(Arc::new(|_, _| Some(f64::INFINITY))),
         )
         .unwrap();
         reg.register_constant("good_mod", "economy.price", Op::Add(5.0))
@@ -1292,7 +1328,7 @@ mod tests {
         reg.register(
             "mod_reent",
             "economy.price",
-            PipelineCallback::Add(Arc::new(move |c| {
+            PipelineCallback::Add(Arc::new(move |c, _| {
                 let inner = reg_clone.evaluate("economy.price", 99.0, c);
                 *inner_clone.lock().unwrap() = Some((inner.value, inner.reentrant));
                 Some(5.0)
@@ -1359,6 +1395,48 @@ mod tests {
 
         assert_eq!(reg.detach_mod("mod_b"), 1);
         assert_eq!(reg.total_count(), 0);
+    }
+
+    #[test]
+    fn each_side_of_a_mod_is_suspended_on_its_own() {
+        let reg = PipelineRegistry::new();
+        for (side, delta) in [(ModSide::Lua, 1.0), (ModSide::Native, 10.0)] {
+            reg.register_from(
+                side,
+                "mod_a",
+                "economy.price",
+                PipelineCallback::Constant(Op::Add(delta)),
+            )
+            .unwrap();
+        }
+        let value = || reg.evaluate("economy.price", 0.0, &ctx()).value;
+        assert_eq!(value(), 11.0);
+
+        reg.set_side_suspended("mod_a", ModSide::Native, true);
+        assert_eq!(value(), 1.0, "the scripts are healthy");
+        reg.set_mod_suspended("mod_a", true);
+        assert_eq!(value(), 0.0);
+        reg.set_side_suspended("mod_a", ModSide::Native, false);
+        assert_eq!(value(), 0.0, "the whole mod is still off");
+        reg.set_side_suspended("mod_a", ModSide::Lua, true);
+        reg.set_mod_suspended("mod_a", false);
+        assert_eq!(value(), 10.0, "the scripts are still suspended");
+        reg.detach_side("mod_a", ModSide::Native);
+        assert_eq!(value(), 0.0, "cleaning up the plugin resumes nothing");
+        reg.set_side_suspended("mod_a", ModSide::Lua, false);
+        assert_eq!(value(), 1.0);
+    }
+
+    #[test]
+    fn handlers_get_the_base_value() {
+        let reg = PipelineRegistry::new();
+        reg.register(
+            "mod_a",
+            "economy.price",
+            PipelineCallback::Add(Arc::new(|_, base| Some(base * 2.0))),
+        )
+        .unwrap();
+        assert_eq!(reg.evaluate("economy.price", 5.0, &ctx()).value, 15.0);
     }
 
     #[test]

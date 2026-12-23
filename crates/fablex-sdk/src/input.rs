@@ -317,7 +317,8 @@ impl HostApi<'_> {
     /// Keeps `devices` from the game until the next call; each call replaces the one before.
     /// Returns `false` when input is not available here (see [`Self::input`]).
     ///
-    /// The host gives the input back when the plugin is suspended, quarantined or unloaded.
+    /// The host gives the input back when the plugin is suspended, quarantined, unloaded
+    /// or off for the loaded save.
     ///
     /// # Errors
     /// `ErrConflict` off the frame thread.

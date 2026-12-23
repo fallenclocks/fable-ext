@@ -22,14 +22,16 @@
 //! ```
 
 use core::ffi::c_void;
+use core::mem::ManuallyDrop;
 use std::sync::Arc;
 
 use fablex_abi::{FablexStatus, FablexStr};
 use serde_json::Value as JsonValue;
 
 use crate::error::SdkError;
-use crate::ffi::{catch_void_ffi_panic, read_host_bytes, retain_callback, OwnedCallback};
+use crate::ffi::{read_host_bytes, retain_callback, OwnedCallback};
 use crate::host::HostApi;
+use crate::link::{CallbackSite, HostLink};
 
 /// Lease priority. Higher takes a lease from lower; equal is refused.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -121,17 +123,29 @@ pub struct LeaseEvent {
     pub json: JsonValue,
 }
 
-type ReleaseFn = Box<dyn Fn(&LeaseEvent) + Send + Sync>;
+type LeaseReleaseFn = unsafe extern "C" fn(*mut c_void, FablexStr, u64) -> FablexStatus;
+
+/// The `on_release` closure. The guard (or the cleanup sink) holds one count for the host, and
+/// each call holds its own, so a guard dropped inside its own `on_release` does not free the
+/// closure that is running.
+struct ReleaseCallback {
+    site: CallbackSite,
+    func: Box<dyn Fn(&LeaseEvent) + Send + Sync>,
+}
 
 #[allow(unsafe_code)]
 unsafe extern "C" fn release_trampoline(user_data: *mut c_void, token: u64, json: FablexStr) {
-    catch_void_ffi_panic(|| {
-        if user_data.is_null() {
-            return;
-        }
-        // SAFETY: `user_data` is the `ReleaseFn` box owned by the guard (or the cleanup sink),
-        // alive while the host may call it.
-        let f = unsafe { &*user_data.cast::<ReleaseFn>() };
+    if user_data.is_null() {
+        return;
+    }
+    let ptr = user_data.cast::<ReleaseCallback>().cast_const();
+    // SAFETY: `ptr` came from `Arc::into_raw`, and the host's count is alive while the host may
+    // call this, so taking a second count for this call is sound.
+    let callback = unsafe {
+        Arc::increment_strong_count(ptr);
+        Arc::from_raw(ptr)
+    };
+    callback.site.run(|| {
         // SAFETY: the host passes valid UTF-8 alive for this call.
         let text = unsafe { json.as_str() }.unwrap_or("{}");
         let json: JsonValue = serde_json::from_str(text).unwrap_or(JsonValue::Null);
@@ -140,7 +154,7 @@ unsafe extern "C" fn release_trampoline(user_data: *mut c_void, token: u64, json
             .and_then(JsonValue::as_str)
             .unwrap_or_default()
             .to_owned();
-        f(&LeaseEvent {
+        (callback.func)(&LeaseEvent {
             token,
             reason,
             json,
@@ -148,25 +162,25 @@ unsafe extern "C" fn release_trampoline(user_data: *mut c_void, token: u64, json
     });
 }
 
-/// A held lease. Dropping it releases the lease (if still held) and frees the callback.
+/// A held lease. Dropping it releases the lease (if still held) and frees the callback. Dropped
+/// on another thread, the lease ends on the next frame.
 pub struct LeaseGuard {
-    host_ctx: *mut c_void,
-    lease_release: Option<unsafe extern "C" fn(*mut c_void, FablexStr, u64) -> FablexStatus>,
-    mod_id: Arc<str>,
+    link: HostLink,
+    lease_release: LeaseReleaseFn,
     token: u64,
     callback: Option<OwnedCallback>,
     sink: Option<*const std::sync::Mutex<Vec<OwnedCallback>>>,
 }
 
-// SAFETY: the host API is a table of host functions the host keeps alive until `on_unload`
-// returns; the callback box is `Send + Sync`.
+// SAFETY: the callback is `Send + Sync`, and the sink behind the pointer is a `Mutex` that lives
+// until the plugin unloads.
 #[allow(unsafe_code)]
 unsafe impl Send for LeaseGuard {}
 
 impl std::fmt::Debug for LeaseGuard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LeaseGuard")
-            .field("mod_id", &self.mod_id)
+            .field("mod_id", &self.link.mod_id)
             .field("token", &self.token)
             .finish_non_exhaustive()
     }
@@ -182,11 +196,10 @@ impl LeaseGuard {
     /// Releases now. `Ok(false)` when it had already ended (preempted, save load...).
     ///
     /// # Errors
-    /// [`SdkError::HostStatus`] for anything but "not held".
+    /// [`SdkError::HostStatus`] for anything but "not held". `ErrConflict` means that this is not
+    /// the frame thread: the lease then ends on the next frame.
     pub fn release(mut self) -> Result<bool, SdkError> {
-        let r = self.release_inner();
-        self.callback.take();
-        r
+        self.release_inner()
     }
 
     /// Keeps the lease past this guard: it lasts until [`HostApi::lease_release`] with
@@ -203,34 +216,47 @@ impl LeaseGuard {
         core::mem::take(&mut self.token)
     }
 
-    #[allow(unsafe_code)]
     fn release_inner(&mut self) -> Result<bool, SdkError> {
-        if self.token == 0 {
-            return Ok(false);
-        }
         let token = core::mem::take(&mut self.token);
-        let Some(f) = self.lease_release else {
+        if token == 0 {
             return Ok(false);
-        };
-        // SAFETY: validated host vtable function pointer and `host_ctx` live until unload.
-        let status = unsafe { f(self.host_ctx, FablexStr::from_str(&self.mod_id), token) };
-        match status {
-            FablexStatus::Ok => Ok(true),
-            FablexStatus::ErrNotFound => Ok(false),
-            s => Err(SdkError::HostStatus {
-                operation: "lease_release",
-                status: s,
-                code: s.as_i32(),
-            }),
         }
+        let release = self.lease_release;
+        let released = release_lease(&self.link, release, token);
+        // The host can call the callback for as long as it has the lease, so the closure is freed
+        // only once the lease is gone. If that never happens it stays in memory.
+        let callback = ManuallyDrop::new(self.callback.take());
+        if released.is_ok() {
+            drop(ManuallyDrop::into_inner(callback));
+        } else {
+            let link = self.link.clone();
+            let _ = self.link.run_on_frame_thread(Box::new(move || {
+                if release_lease(&link, release, token).is_ok() {
+                    drop(ManuallyDrop::into_inner(callback));
+                }
+            }));
+        }
+        released
     }
 }
 
 impl Drop for LeaseGuard {
     fn drop(&mut self) {
         let _ = self.release_inner();
-        // The host forgets the callback once the lease is gone, so the box can go now.
-        self.callback.take();
+    }
+}
+
+#[allow(unsafe_code)]
+fn release_lease(link: &HostLink, release: LeaseReleaseFn, token: u64) -> Result<bool, SdkError> {
+    // SAFETY: validated host vtable function pointer and `host_ctx` live until unload.
+    match unsafe { release(link.host_ctx, FablexStr::from_str(&link.mod_id), token) } {
+        FablexStatus::Ok => Ok(true),
+        FablexStatus::ErrNotFound => Ok(false),
+        s => Err(SdkError::HostStatus {
+            operation: "lease_release",
+            status: s,
+            code: s.as_i32(),
+        }),
     }
 }
 
@@ -262,12 +288,23 @@ impl HostApi<'_> {
             .raw()
             .lease_acquire
             .ok_or_else(|| missing("lease_acquire"))?;
+        let lease_release = self
+            .raw()
+            .lease_release
+            .ok_or_else(|| missing("lease_release"))?;
         let mod_id = self.mod_id().unwrap_or("");
-        let cb_box: Option<*mut ReleaseFn> =
-            on_release.map(|cb| Box::into_raw(Box::new(Box::new(cb) as ReleaseFn)));
+        let callback = on_release.map(|cb| {
+            Arc::into_raw(Arc::new(ReleaseCallback {
+                site: CallbackSite::new(
+                    self.link(),
+                    format!("the on_release handler of lease '{}'", spec.kind),
+                ),
+                func: Box::new(cb),
+            }))
+        });
         let mut token = 0u64;
-        // SAFETY: validated host vtable; strings live for the call; the callback box stays
-        // alive while the lease can call it (owned by the guard below).
+        // SAFETY: validated host vtable; strings live for the call; the callback stays alive
+        // while the lease can call it (its count is owned by the guard below).
         let status = unsafe {
             f(
                 self.raw().host_ctx,
@@ -278,18 +315,17 @@ impl HostApi<'_> {
                 spec.priority as u32,
                 FablexStr::from_str(spec.tag),
                 FablexStr::from_str(spec.intent),
-                cb_box.map(|_| release_trampoline as _),
-                cb_box.map_or(core::ptr::null_mut(), |p| p.cast::<c_void>()),
+                callback.map(|_| release_trampoline as _),
+                callback.map_or(core::ptr::null_mut(), |p| p.cast_mut().cast::<c_void>()),
                 &mut token,
             )
         };
-        // SAFETY: each box came from `Box::into_raw` and is dropped exactly once.
-        let callback = cb_box.map(|p| unsafe { OwnedCallback::from_raw_box(p) });
+        // SAFETY: the count came from `Arc::into_raw` and is dropped exactly once.
+        let callback = callback.map(|p| unsafe { OwnedCallback::from_raw_arc(p) });
         match status {
             FablexStatus::Ok => Ok(LeaseGuard {
-                host_ctx: self.raw().host_ctx,
-                lease_release: self.raw().lease_release,
-                mod_id: Arc::from(mod_id),
+                link: self.link(),
+                lease_release,
                 token,
                 callback,
                 sink: self.cleanup_sink().map(|s| s as *const _),
@@ -366,28 +402,11 @@ impl HostApi<'_> {
     ///
     /// # Errors
     /// `ErrPermissionDenied` for another mod's token.
-    #[allow(unsafe_code)]
     pub fn lease_release(&self, token: u64) -> Result<bool, SdkError> {
         let f = self
             .raw()
             .lease_release
             .ok_or_else(|| missing("lease_release"))?;
-        // SAFETY: validated host vtable; the string lives for the call.
-        let status = unsafe {
-            f(
-                self.raw().host_ctx,
-                FablexStr::from_str(self.mod_id().unwrap_or("")),
-                token,
-            )
-        };
-        match status {
-            FablexStatus::Ok => Ok(true),
-            FablexStatus::ErrNotFound => Ok(false),
-            s => Err(SdkError::HostStatus {
-                operation: "lease_release",
-                status: s,
-                code: s.as_i32(),
-            }),
-        }
+        release_lease(&self.link(), f, token)
     }
 }

@@ -67,6 +67,9 @@ pub(crate) unsafe extern "C" fn host_morph_set(
             Ok(v) => v,
             Err(s) => return s,
         };
+        if let Err(s) = ctx.interop_state.check_may_change() {
+            return s;
+        }
         if flags & !(FABLEX_MORPH_LINEAR | FABLEX_MORPH_NO_SAVE) != 0 {
             return FablexStatus::ErrInvalidArg;
         }
@@ -171,6 +174,9 @@ pub(crate) unsafe extern "C" fn host_morph_clear(
             Ok(v) => v,
             Err(s) => return s,
         };
+        if let Err(s) = ctx.interop_state.check_may_change() {
+            return s;
+        }
         let channel = (!c.is_empty()).then_some(c.as_str());
         if ctx.interop_state.save_disabled(&m) {
             if channel.is_some_and(|c| ctx.morphs.registry().get(c).is_none()) {

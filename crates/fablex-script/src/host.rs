@@ -342,9 +342,7 @@ impl ScriptHost {
             std::mem::replace(&mut *guard, mods.clone())
         };
         for mod_id in prev.difference(&mods) {
-            if self.shared.is_supervisor_running(mod_id) {
-                self.shared.pipelines.set_mod_suspended(mod_id, false);
-            }
+            self.shared.pipelines.set_mod_suspended(mod_id, false);
         }
         for mod_id in mods.difference(&prev) {
             self.shared.pipelines.set_mod_suspended(mod_id, true);
@@ -1296,9 +1294,9 @@ impl ScriptHost {
                     arg: frame_no,
                 },
             );
-            if !self.shared.is_save_disabled(&mod_id) {
-                self.shared.pipelines.set_mod_suspended(&mod_id, false);
-            }
+            self.shared
+                .pipelines
+                .set_side_suspended(&mod_id, ModSide::Lua, false);
             report.events.push(FrameEvent::ModResumed { mod_id });
         }
         let order = self
@@ -1924,7 +1922,9 @@ impl ScriptHost {
             .unwrap_or_else(|e| e.into_inner())
             .mods
             .remove(mod_id);
-        self.shared.pipelines.set_mod_suspended(mod_id, false);
+        self.shared
+            .pipelines
+            .set_side_suspended(mod_id, ModSide::Lua, false);
         let old = self
             .vms
             .write()

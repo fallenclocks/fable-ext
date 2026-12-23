@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 
 use fablex_abi::{FablexBytes, FablexInterfaceInvokeFn, FablexStatus, FablexStr};
-use fablex_script::{InteropError, InteropInvoker, ProviderKind};
+use fablex_script::{InteropError, InteropInvoker, ProviderKind, SupervisorState};
 use fablex_sdk::CoSaveError;
 use serde_json::Value as JsonValue;
 use tracing::warn;
@@ -40,10 +40,43 @@ pub(crate) struct QueuedFrameTask {
     pub user_data: usize,
 }
 
+/// Tells whether a mod's native code may be called now. The host's callbacks into a plugin keep a
+/// copy, because they can run while the plugin is suspended or its mod is off for this save.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct NativeGate {
+    /// Worst supervisor state per mod, see [`crate::NativePluginManager::supervisor_states_handle`].
+    states: Arc<Mutex<BTreeMap<String, SupervisorState>>>,
+    save_policy: Option<std::sync::Weak<fablex_script::ScriptHost>>,
+}
+
+impl NativeGate {
+    pub(crate) fn states(&self) -> Arc<Mutex<BTreeMap<String, SupervisorState>>> {
+        Arc::clone(&self.states)
+    }
+
+    pub(crate) fn save_disabled(&self, mod_id: &str) -> bool {
+        self.save_policy.as_ref().is_some_and(|policy| {
+            policy
+                .upgrade()
+                .is_none_or(|host| host.is_save_disabled(mod_id))
+        })
+    }
+
+    pub(crate) fn may_run(&self, mod_id: &str) -> bool {
+        let running = self
+            .states
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(mod_id)
+            .is_none_or(|state| *state == SupervisorState::Running);
+        running && !self.save_disabled(mod_id)
+    }
+}
+
 /// Per-context interop and thread-affinity state for native plugins.
 #[derive(Debug, Default)]
 pub struct NativeInteropState {
-    save_policy: Option<std::sync::Weak<fablex_script::ScriptHost>>,
+    gate: NativeGate,
     /// Optional explicit content registry override (tests without a `ScriptHost`).
     content_override: Mutex<Option<Arc<fablex_scene::ContentRegistry>>>,
     /// Active frame/callback thread allowed to invoke non-thread-safe `FablexHostApi` calls.
@@ -51,9 +84,8 @@ pub struct NativeInteropState {
     /// The mod whose `fablex_plugin_entry` / `on_register` is running (`provide_interface`
     /// is allowed only then).
     pub(crate) loading_mod: Mutex<Option<String>>,
-    /// Per caller mod: the last `call_interface` result that did not fit the caller's buffer,
-    /// keyed by `(name, req, method, args)`, so the retry returns it without running the
-    /// provider again.
+    /// Per caller mod: the last answer that did not fit the caller's buffer, keyed by the whole
+    /// call, see [`Self::answer_once`]. Emptied each frame.
     pending: Mutex<BTreeMap<String, (String, Vec<u8>)>>,
     /// Tasks enqueued from any thread via `run_on_frame_thread`, drained on the frame thread.
     frame_tasks: Mutex<VecDeque<QueuedFrameTask>>,
@@ -66,9 +98,57 @@ pub struct NativeInteropState {
 impl NativeInteropState {
     pub(crate) fn with_save_policy(host: &Arc<fablex_script::ScriptHost>) -> Self {
         Self {
-            save_policy: Some(Arc::downgrade(host)),
+            gate: NativeGate {
+                save_policy: Some(Arc::downgrade(host)),
+                ..NativeGate::default()
+            },
             ..Self::default()
         }
+    }
+
+    pub(crate) fn gate(&self) -> &NativeGate {
+        &self.gate
+    }
+
+    /// Copies the answer of `run` into the caller's buffer. When it does not fit, the same call
+    /// (`key`) with a larger buffer gets the answer that is already there. A plugin often asks for
+    /// the size first, and that must not give the player an item twice.
+    ///
+    /// # Safety
+    /// `out_buf` and `out_len` are null or valid as in [`copy_bytes_two_call`].
+    pub(crate) unsafe fn answer_once(
+        &self,
+        caller: &str,
+        key: String,
+        out_buf: *mut u8,
+        buf_cap: usize,
+        out_len: *mut usize,
+        run: impl FnOnce() -> Result<Vec<u8>, FablexStatus>,
+    ) -> FablexStatus {
+        let kept = self.pending().remove(caller);
+        let bytes = match kept {
+            // Again too small a buffer is not that second call, but the same request made anew.
+            Some((k, bytes)) if k == key && !out_buf.is_null() && buf_cap >= bytes.len() => bytes,
+            _ => match run() {
+                Ok(bytes) => bytes,
+                Err(status) => return status,
+            },
+        };
+        // SAFETY: the caller's promise.
+        let status = unsafe { copy_bytes_two_call(&bytes, out_buf, buf_cap, out_len) };
+        if status == FablexStatus::ErrBufferTooSmall {
+            self.pending().insert(caller.to_owned(), (key, bytes));
+        }
+        status
+    }
+
+    /// Drops answers nobody came back for.
+    pub(crate) fn forget_pending(&self) {
+        self.pending().clear();
+    }
+
+    fn pending(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (String, Vec<u8>)>> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Sets an explicit content registry when no [`fablex_script::ScriptHost`] is attached.
@@ -95,7 +175,8 @@ impl NativeInteropState {
         {
             return Some(explicit);
         }
-        self.save_policy
+        self.gate
+            .save_policy
             .as_ref()
             .and_then(std::sync::Weak::upgrade)
             .and_then(|host| host.content())
@@ -119,7 +200,10 @@ impl NativeInteropState {
             return FablexStatus::ErrPermissionDenied;
         }
         let mut q = self.frame_tasks.lock().unwrap_or_else(|e| e.into_inner());
-        if q.len() >= MAX_QUEUED_FRAME_TASKS {
+        // Counted per mod, so the tasks kept for a suspended mod do not use up another's room.
+        if q.len() >= MAX_QUEUED_FRAME_TASKS
+            && q.iter().filter(|task| task.mod_id == mod_id).count() >= MAX_QUEUED_FRAME_TASKS
+        {
             return FablexStatus::ErrQuotaExceeded;
         }
         q.push_back(QueuedFrameTask {
@@ -131,9 +215,15 @@ impl NativeInteropState {
         FablexStatus::Ok
     }
 
-    pub(crate) fn drain_frame_tasks(&self) -> Vec<QueuedFrameTask> {
+    /// Takes the tasks that may run now. Those of a mod that is suspended or off for this save
+    /// stay queued until it runs again.
+    pub(crate) fn take_frame_tasks(&self) -> Vec<QueuedFrameTask> {
         let mut q = self.frame_tasks.lock().unwrap_or_else(|e| e.into_inner());
-        q.drain(..).collect()
+        let (ready, waiting): (Vec<_>, Vec<_>) = q
+            .drain(..)
+            .partition(|task| self.gate.may_run(&task.mod_id));
+        q.extend(waiting);
+        ready
     }
 
     pub(crate) fn block_and_drop_frame_tasks(&self, mod_id: &str) {
@@ -146,11 +236,7 @@ impl NativeInteropState {
     }
 
     pub(crate) fn save_disabled(&self, mod_id: &str) -> bool {
-        self.save_policy.as_ref().is_some_and(|policy| {
-            policy
-                .upgrade()
-                .is_none_or(|host| host.is_save_disabled(mod_id))
-        })
+        self.gate.save_disabled(mod_id)
     }
 
     /// Records the current OS thread as the active frame/callback owner.
@@ -166,6 +252,16 @@ impl NativeInteropState {
             if owner != std::thread::current().id() {
                 return Err(FablexStatus::ErrConflict);
             }
+        }
+        Ok(())
+    }
+
+    /// [`Self::check_frame_thread`] for a call that changes something. A pipeline handler before
+    /// `PostCommit` and a contract handler may only work out their answer, as in Lua.
+    pub(crate) fn check_may_change(&self) -> Result<(), FablexStatus> {
+        self.check_frame_thread()?;
+        if fablex_bridge_api::is_in_pure_phase() {
+            return Err(FablexStatus::ErrPermissionDenied);
         }
         Ok(())
     }
@@ -200,6 +296,7 @@ fn native_invoker(
     owner: String,
     mod_id_c: CString,
     timings: NativeTimings,
+    gate: NativeGate,
     full: String,
     func: unsafe extern "C" fn(
         *mut c_void,
@@ -211,7 +308,25 @@ fn native_invoker(
     ) -> FablexStatus,
     ctx: usize,
 ) -> InteropInvoker {
+    let failed = {
+        let (owner, full) = (owner.clone(), full.clone());
+        move |method: &str, message: String| {
+            warn!(
+                code = "FX-W111",
+                mod_id = %owner,
+                "interface '{full}' method '{method}' failed for a caller: {message}"
+            );
+            InteropError::Handler {
+                name: full.clone(),
+                method: method.to_owned(),
+                message,
+            }
+        }
+    };
     Arc::new(move |method: &str, args: &JsonValue| {
+        if !gate.may_run(&owner) {
+            return Err(InteropError::ProviderUnavailable(full.clone()));
+        }
         let args_text = args.to_string();
         let mut cap = FIRST_RESULT_BUFFER;
         for _ in 0..2 {
@@ -247,10 +362,8 @@ fn native_invoker(
                     if buf.is_empty() {
                         return Ok(JsonValue::Null);
                     }
-                    return serde_json::from_slice(&buf).map_err(|e| InteropError::Handler {
-                        name: full.clone(),
-                        method: method.to_owned(),
-                        message: format!("provider returned invalid JSON: {e}"),
+                    return serde_json::from_slice(&buf).map_err(|e| {
+                        failed(method, format!("provider returned invalid JSON: {e}"))
                     });
                 }
                 FablexStatus::ErrBufferTooSmall if out_len > cap && out_len <= MAX_RESULT_BYTES => {
@@ -263,19 +376,14 @@ fn native_invoker(
                     })
                 }
                 other => {
-                    return Err(InteropError::Handler {
-                        name: full.clone(),
-                        method: method.to_owned(),
-                        message: format!("native provider returned {other}"),
-                    })
+                    return Err(failed(method, format!("native provider returned {other}")));
                 }
             }
         }
-        Err(InteropError::Handler {
-            name: full.clone(),
-            method: method.to_owned(),
-            message: "native provider kept asking for a larger buffer".to_owned(),
-        })
+        Err(failed(
+            method,
+            "native provider kept asking for a larger buffer".to_owned(),
+        ))
     })
 }
 
@@ -327,6 +435,7 @@ pub(crate) unsafe extern "C" fn host_provide_interface(
             mod_str.to_owned(),
             mod_id_c,
             ctx.interop_state.timings(),
+            ctx.interop_state.gate().clone(),
             full,
             func,
             invoke_ctx as usize,
@@ -401,47 +510,23 @@ pub(crate) unsafe extern "C" fn host_call_interface(
         ) else {
             return FablexStatus::ErrInvalidArg;
         };
-        let key = format!("{name_str}\u{0}{req}\u{0}{method_str}\u{0}{args_str}");
-        let cached = {
-            let mut pending = ctx
-                .interop_state
-                .pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            match pending.remove(caller) {
-                Some((k, bytes)) if k == key => Some(bytes),
-                _ => None,
-            }
+        let key = format!("call\u{0}{name_str}\u{0}{req}\u{0}{method_str}\u{0}{args_str}");
+        let run = || {
+            let args: JsonValue = if args_str.trim().is_empty() {
+                JsonValue::Null
+            } else {
+                serde_json::from_str(args_str).map_err(|_| FablexStatus::ErrInvalidArg)?
+            };
+            ctx.interop
+                .call(caller, name_str, Some(req), method_str, &args)
+                .map(|value| value.to_string().into_bytes())
+                .map_err(|e| status_for(&e))
         };
-        let bytes = match cached {
-            Some(b) => b,
-            None => {
-                let args: JsonValue = if args_str.trim().is_empty() {
-                    JsonValue::Null
-                } else {
-                    match serde_json::from_str(args_str) {
-                        Ok(v) => v,
-                        Err(_) => return FablexStatus::ErrInvalidArg,
-                    }
-                };
-                match ctx
-                    .interop
-                    .call(caller, name_str, Some(req), method_str, &args)
-                {
-                    Ok(v) => v.to_string().into_bytes(),
-                    Err(e) => return status_for(&e),
-                }
-            }
-        };
-        let status = unsafe { copy_bytes_two_call(&bytes, out_buf, buf_cap, out_len) };
-        if status == FablexStatus::ErrBufferTooSmall {
+        // SAFETY: the caller's buffers, as the ABI requires.
+        unsafe {
             ctx.interop_state
-                .pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(caller.to_owned(), (key, bytes));
+                .answer_once(caller, key, out_buf, buf_cap, out_len, run)
         }
-        status
     })
 }
 
@@ -537,7 +622,7 @@ pub(crate) unsafe extern "C" fn host_cosave_actor_set(
         let Some(ctx) = (unsafe { ctx_ref(host_ctx) }) else {
             return FablexStatus::ErrInvalidArg;
         };
-        if let Err(st) = ctx.interop_state.check_frame_thread() {
+        if let Err(st) = ctx.interop_state.check_may_change() {
             return st;
         }
         let (Ok(mod_str), Ok(key_str), Ok(bytes)) = (
@@ -572,7 +657,7 @@ pub(crate) unsafe extern "C" fn host_cosave_actor_delete(
         let Some(ctx) = (unsafe { ctx_ref(host_ctx) }) else {
             return FablexStatus::ErrInvalidArg;
         };
-        if let Err(st) = ctx.interop_state.check_frame_thread() {
+        if let Err(st) = ctx.interop_state.check_may_change() {
             return st;
         }
         let (Ok(mod_str), Ok(key_str)) = (unsafe { mod_id.as_str() }, unsafe { key.as_str() })

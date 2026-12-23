@@ -37,6 +37,7 @@ pub mod input;
 pub mod interop;
 pub mod keybind;
 pub mod leases;
+mod link;
 pub mod morphs;
 pub mod pairing;
 pub mod pipelines;

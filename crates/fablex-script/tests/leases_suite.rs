@@ -155,6 +155,10 @@ fn bad_requests_raise_and_kinds_are_namespaced() {
             "unknown lease kind",
         ),
         (
+            r#"fablex.leases.acquire{ kind = "mod_a:ride", prioritty = "high" }"#,
+            "unknown field 'prioritty' (use kind, actor, key, priority",
+        ),
+        (
             r#"fablex.leases.register_kind("mod_b:x")"#,
             "belongs to mod 'mod_b'",
         ),
@@ -167,10 +171,14 @@ fn bad_requests_raise_and_kinds_are_namespaced() {
         let text = got[1].as_str().unwrap();
         assert!(text.contains(needle), "{code}: {text}");
     }
+    let available = r#"return { fablex.leases.available("camera"),
+        fablex.leases.available("mod_a:ride"), fablex.leases.available("nope") }"#;
+    assert_eq!(w.eval("mod_b", available), json!([true, false, false]));
     assert_eq!(
         w.eval("mod_a", r#"return fablex.leases.register_kind("ride")"#),
         json!("mod_a:ride")
     );
+    assert_eq!(w.eval("mod_b", available), json!([true, true, false]));
     assert_eq!(
         w.eval(
             "mod_b",

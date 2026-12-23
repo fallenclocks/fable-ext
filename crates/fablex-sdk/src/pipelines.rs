@@ -17,6 +17,7 @@ use fablex_abi::{
 use crate::error::SdkError;
 use crate::ffi::{retain_callback, OwnedCallback};
 use crate::host::HostApi;
+use crate::link::{CallbackSite, HostLink};
 
 /// Value pipeline phase (`0..=5`, matching the native ABI).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -87,6 +88,7 @@ fn status_err(operation: &'static str, s: FablexStatus) -> SdkError {
 }
 
 struct CallbackBox {
+    site: CallbackSite,
     func: Box<dyn Fn(PipelineEval<'_>) -> PipelineDecision + Send + Sync>,
 }
 
@@ -102,9 +104,9 @@ unsafe extern "C" fn trampoline(
     if user_data.is_null() || out.is_null() {
         return;
     }
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // SAFETY: `user_data` was allocated via `Box::into_raw` by `pipeline_register`.
-        let cb = unsafe { &*user_data.cast::<CallbackBox>() };
+    // SAFETY: `user_data` was allocated via `Box::into_raw` by `pipeline_register`.
+    let cb = unsafe { &*user_data.cast::<CallbackBox>() };
+    let res = cb.site.run(|| {
         let seam_s = unsafe { seam.as_str() }.unwrap_or("");
         let ctx_s = unsafe { context_json.as_str() }.unwrap_or("{}");
         let decision = (cb.func)(PipelineEval {
@@ -114,10 +116,8 @@ unsafe extern "C" fn trampoline(
             context_json: ctx_s,
         });
         let mut wire = FablexPipelineOutput::empty();
-        // Keep owned veto text alive until the host finishes copying it? Wait: `out` is read
-        // by the host immediately after this trampoline returns, so a stack-allocated String
-        // would dangle! Use a thread-local buffer for veto_reason so the FablexStr stays
-        // valid until the next callback on this thread.
+        // The host reads `out` after this trampoline returns, so the veto text lives in a
+        // thread-local buffer: it stays valid until the next callback on this thread.
         thread_local! {
             static LAST_VETO: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
         }
@@ -151,8 +151,8 @@ unsafe extern "C" fn trampoline(
         }
         // SAFETY: `out` was checked non-null and points to caller-owned storage.
         unsafe { *out = wire };
-    }));
-    if res.is_err() {
+    });
+    if res.is_none() {
         // SAFETY: panic caught; return empty output so no UB crosses FFI.
         unsafe { *out = FablexPipelineOutput::empty() };
     }
@@ -188,6 +188,10 @@ impl HostApi<'_> {
             .pipeline_register
             .ok_or_else(|| missing("pipeline_register"))?;
         let boxed = Box::into_raw(Box::new(CallbackBox {
+            site: CallbackSite::new(
+                self.link(),
+                format!("the {phase:?} handler for pipeline '{seam}'"),
+            ),
             func: Box::new(callback),
         }));
         let flags = if weak { FABLEX_PIPELINE_FLAG_WEAK } else { 0 };
@@ -340,9 +344,8 @@ impl HostApi<'_> {
 
     fn guard_for(&self, handle: NativePipelineHandle) -> NativePipelineGuard {
         NativePipelineGuard {
-            host_ctx: self.raw().host_ctx,
+            link: self.link(),
             pipeline_remove: self.raw().pipeline_remove,
-            mod_id: std::sync::Arc::from(self.mod_id().unwrap_or("")),
             handle,
             armed: true,
         }
@@ -411,24 +414,19 @@ impl HostApi<'_> {
 
 /// RAII handle for a registered pipeline handler or constant.
 ///
-/// Dropping this guard removes the handler/constant from the host via `pipeline_remove`.
+/// Dropping this guard removes the handler/constant from the host via `pipeline_remove`. Dropped
+/// on another thread, that happens on the next frame.
 pub struct NativePipelineGuard {
-    host_ctx: *mut c_void,
+    link: HostLink,
     pipeline_remove: Option<unsafe extern "C" fn(*mut c_void, FablexStr, u64) -> FablexStatus>,
-    mod_id: std::sync::Arc<str>,
     handle: NativePipelineHandle,
     armed: bool,
 }
 
-// SAFETY: Host context and function pointer remain valid until plugin unload; off-thread drop
-// fails closed via the host's thread-affinity check without UB.
-#[allow(unsafe_code)]
-unsafe impl Send for NativePipelineGuard {}
-
 impl std::fmt::Debug for NativePipelineGuard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NativePipelineGuard")
-            .field("mod_id", &self.mod_id)
+            .field("mod_id", &self.link.mod_id)
             .field("handle", &self.handle)
             .field("armed", &self.armed)
             .finish()
@@ -457,14 +455,11 @@ impl Drop for NativePipelineGuard {
             return;
         }
         if let Some(f) = self.pipeline_remove {
-            // SAFETY: Validated host pointer and function pointer retained until plugin unload.
-            let _ = unsafe {
-                f(
-                    self.host_ctx,
-                    FablexStr::from_str(&self.mod_id),
-                    self.handle.0,
-                )
-            };
+            let handle = self.handle.0;
+            self.link.release_on_frame_thread(move |link| {
+                // SAFETY: Validated host pointer and function pointer retained until plugin unload.
+                unsafe { f(link.host_ctx, FablexStr::from_str(&link.mod_id), handle) }
+            });
         }
     }
 }

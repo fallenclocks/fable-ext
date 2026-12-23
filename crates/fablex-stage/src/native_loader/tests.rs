@@ -1162,3 +1162,411 @@ mod plugin_and_scripts_tests {
         set_active(None);
     }
 }
+
+/// Calls from a plugin into FableExt, and when FableExt may call the plugin.
+#[cfg(test)]
+mod plugin_calls_tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use fablex_abi::{FablexHostApi, FablexPluginVTable, FablexStatus, FablexStr};
+    use fablex_bridge_api::{
+        ActuatorOutcome, HookContext, HookPoint, MockEngineBridge, OverlayUiRegistry,
+        PersistenceClass,
+    };
+    use fablex_script::interop::GatherRule;
+    use fablex_script::{InteropError, ProviderKind, ScriptHost, ScriptHostOptions};
+    use fablex_sdk::{
+        CoSaveStore, HostApi, InputDevices, LeaseEvent, LeaseSpec, MorphOptions, PipelineDecision,
+        PipelinePhase,
+    };
+    use serde_json::json;
+
+    use super::{NativeHostContext, NativePluginManager};
+
+    const MOD: &str = "editor";
+
+    struct Fixture {
+        scripts: Arc<ScriptHost>,
+        mgr: NativePluginManager,
+        /// Times the actuator ran.
+        actuated: Arc<AtomicUsize>,
+        overlay: Arc<OverlayUiRegistry>,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let cosave = Arc::new(Mutex::new(CoSaveStore::new()));
+            let scripts = Arc::new(ScriptHost::new(ScriptHostOptions {
+                engine_bridge: Arc::new(MockEngineBridge::new()),
+                multiplexer: Arc::new(fablex_scene::CallbackMultiplexer::new()),
+                cosave: Arc::clone(&cosave),
+                config_override_dir: None,
+            }));
+            let actuated = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&actuated);
+            let overlay = Arc::new(OverlayUiRegistry::default());
+            let mgr = NativePluginManager::new(NativeHostContext {
+                event_bus: Arc::clone(scripts.event_bus()),
+                cosave,
+                merged_configs: Arc::new(Mutex::new(BTreeMap::new())),
+                domain_available: [false; 6],
+                interop: Arc::clone(scripts.interop()),
+                leases: Arc::clone(scripts.leases()),
+                morphs: crate::native_morphs::test_morph_host(),
+                pipelines: Arc::clone(scripts.pipelines()),
+                interop_state: crate::native_interop::NativeInteropState::with_save_policy(
+                    &scripts,
+                ),
+                pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+                actuator: Some(Arc::new(move |_, name, _| {
+                    let nth = count.fetch_add(1, Ordering::SeqCst) + 1;
+                    ActuatorOutcome::unavailable(
+                        PersistenceClass::Ephemeral,
+                        format!("{name} {nth}"),
+                    )
+                })),
+                overlay: Arc::clone(&overlay),
+            });
+            Self {
+                scripts,
+                mgr,
+                actuated,
+                overlay,
+            }
+        }
+
+        #[allow(unsafe_code)]
+        fn api(&self) -> HostApi<'_> {
+            // SAFETY: the manager owns the host table and outlives the borrow.
+            unsafe { HostApi::from_raw(self.mgr.host_api_for_tests()) }
+                .unwrap()
+                .with_mod_id(MOD)
+                .unwrap()
+        }
+    }
+
+    /// `actuate` with a buffer of `cap` bytes: the status, and the text or the size it needs.
+    #[allow(unsafe_code)]
+    fn actuate(api: &FablexHostApi, args: &str, cap: usize) -> (FablexStatus, usize, String) {
+        let mut buf = vec![0u8; cap];
+        let mut len = 0usize;
+        let out = if cap == 0 {
+            core::ptr::null_mut()
+        } else {
+            buf.as_mut_ptr()
+        };
+        let s = FablexStr::from_str;
+        // SAFETY: valid strings and an output buffer of `cap` bytes.
+        let status = unsafe {
+            (api.actuate.unwrap())(
+                api.host_ctx,
+                s(MOD),
+                s("AdjustGold"),
+                s(args),
+                out,
+                cap,
+                &mut len,
+            )
+        };
+        buf.truncate(if status == FablexStatus::Ok { len } else { 0 });
+        (status, len, String::from_utf8(buf).unwrap())
+    }
+
+    /// Asking for the size of the answer first must not give the player the gold twice.
+    #[test]
+    fn an_actuator_runs_once_for_a_size_query_and_its_read() {
+        let f = Fixture::new();
+        f.api().actuate("AdjustGold", r#"{"amount":100}"#).unwrap();
+        assert_eq!(f.actuated.load(Ordering::SeqCst), 1);
+        f.api().actuate("AdjustGold", r#"{"amount":100}"#).unwrap();
+        assert_eq!(f.actuated.load(Ordering::SeqCst), 2, "a second real call");
+
+        let api = f.mgr.host_api_for_tests();
+        // A guessed buffer that is too small, then one of the size it asked for.
+        let (status, need, _) = actuate(api, "{}", 8);
+        assert_eq!(status, FablexStatus::ErrBufferTooSmall);
+        let (status, _, text) = actuate(api, "{}", need);
+        assert_eq!(status, FablexStatus::Ok);
+        assert!(text.contains("AdjustGold 3"), "{text}");
+        assert_eq!(f.actuated.load(Ordering::SeqCst), 3);
+
+        // Other arguments are another call, even with a kept answer waiting.
+        assert_eq!(actuate(api, "{}", 0).0, FablexStatus::ErrBufferTooSmall);
+        let (_, _, text) = actuate(api, r#"{"amount":1}"#, 4096);
+        assert!(text.contains("AdjustGold 5"), "{text}");
+
+        // An answer nobody read is gone in the next frame.
+        assert_eq!(actuate(api, "{}", 0).0, FablexStatus::ErrBufferTooSmall);
+        f.mgr.tick_all(0.016);
+        let (_, _, text) = actuate(api, "{}", 4096);
+        assert!(text.contains("AdjustGold 7"), "{text}");
+    }
+
+    #[test]
+    fn a_contract_question_asks_each_provider_once() {
+        let f = Fixture::new();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&asked);
+        f.scripts
+            .interop()
+            .provide_contract(
+                "shop",
+                "shop:discount",
+                Some(GatherRule::Sum),
+                ProviderKind::Lua,
+                Arc::new(move |_| Ok(json!(count.fetch_add(1, Ordering::SeqCst) + 1))),
+            )
+            .unwrap();
+        for nth in 1..=3 {
+            let answer = f.api().contract_ask_json("shop:discount", "{}", None);
+            assert_eq!(answer.unwrap().parse::<f64>().unwrap(), f64::from(nth));
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn an_empty_cosave_value_reads_back_as_empty() {
+        let f = Fixture::new();
+        let api = f.api();
+        let cosave = api.cosave().unwrap();
+        cosave.set("note", b"").unwrap();
+        assert_eq!(cosave.get("note").unwrap(), Some(Vec::new()));
+        assert_eq!(cosave.get("other").unwrap(), None);
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn emit_refuses_what_lua_would_refuse() {
+        let f = Fixture::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        f.api()
+            .subscribe_event("*", move |topic, json| {
+                log.lock().unwrap().push(format!("{topic} {json}"));
+            })
+            .unwrap();
+        let api = f.mgr.host_api_for_tests();
+        let emit = |topic: &str, payload: &str| {
+            let s = FablexStr::from_str;
+            // SAFETY: valid strings.
+            unsafe { (api.emit_event.unwrap())(api.host_ctx, s(MOD), s(topic), s(payload)) }
+        };
+        // Only the game reports about actors.
+        assert_eq!(
+            emit("actor.died", r#"{"handle":1}"#),
+            FablexStatus::ErrPermissionDenied
+        );
+        assert_eq!(
+            emit("editor.note", "{not json"),
+            FablexStatus::ErrInvalidArg
+        );
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(emit("editor.note", r#"{"a":1}"#), FablexStatus::Ok);
+        assert_eq!(emit("editor.note", ""), FablexStatus::Ok);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [r#"editor.note {"a":1}"#, "editor.note null"]
+        );
+    }
+
+    /// A pipeline handler only computes a number, so its other calls may not change anything.
+    #[test]
+    fn a_pure_phase_refuses_calls_that_change_something() {
+        let f = Fixture::new();
+        let refused = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&refused);
+        let kept = f.api().keep().unwrap();
+        f.api()
+            .pipeline_register(
+                "economy.price",
+                PipelinePhase::Additive,
+                0,
+                false,
+                move |_| {
+                    let api = kept.api().unwrap();
+                    let cosave = api.cosave().unwrap();
+                    let failures = [
+                        api.emit_event("editor.x", &json!({})).is_err(),
+                        cosave.set("x", b"1").is_err(),
+                        cosave.actor(7).unwrap().set("x", b"1").is_err(),
+                        api.morph_set(7, "editor:tall", 1.0, MorphOptions::default())
+                            .is_err(),
+                        api.lease_acquire(&LeaseSpec::world("camera"), None::<fn(&LeaseEvent)>)
+                            .is_err(),
+                        cosave.get("x").is_err(),
+                    ];
+                    log.lock().unwrap().extend(failures);
+                    PipelineDecision::Value(1.0)
+                },
+            )
+            .unwrap();
+        let _ = f.scripts.pipelines().evaluate(
+            "economy.price",
+            0.0,
+            &HookContext::new(HookPoint::Tick),
+        );
+        assert_eq!(
+            *refused.lock().unwrap(),
+            [true, true, true, true, true, false],
+            "reading is fine"
+        );
+        assert!(f.scripts.leases().all().is_empty());
+    }
+
+    static TICKS: AtomicUsize = AtomicUsize::new(0);
+    static TICK_FAILS: AtomicUsize = AtomicUsize::new(0);
+
+    #[allow(unsafe_code)]
+    unsafe extern "C" fn tick(_ctx: *mut c_void, _dt: f32) -> FablexStatus {
+        TICKS.fetch_add(1, Ordering::SeqCst);
+        if TICK_FAILS.load(Ordering::SeqCst) != 0 {
+            FablexStatus::ErrInternal
+        } else {
+            FablexStatus::Ok
+        }
+    }
+
+    #[allow(unsafe_code)]
+    unsafe extern "C" fn answer_one(
+        _ctx: *mut c_void,
+        _method: FablexStr,
+        _args_json: FablexStr,
+        out_buf: *mut u8,
+        buf_cap: usize,
+        out_len: *mut usize,
+    ) -> FablexStatus {
+        // SAFETY: the host's buffer.
+        unsafe { super::copy_bytes_two_call(b"1", out_buf, buf_cap, out_len) }
+    }
+
+    /// While a plugin is suspended for its errors, or its mod is off for the loaded save, none of
+    /// its code runs. Afterwards everything works again, and no frame task is lost.
+    #[test]
+    #[allow(unsafe_code)]
+    fn no_plugin_code_runs_while_the_plugin_is_off() {
+        let _runtime_guard = crate::RUNTIME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        TICKS.store(0, Ordering::SeqCst);
+        TICK_FAILS.store(0, Ordering::SeqCst);
+        let mut f = Fixture::new();
+        f.mgr
+            .set_supervisor_policy(fablex_script::SupervisorPolicy {
+                window_frames: 600,
+                strikes_to_suspend: 3,
+                suspend_frames: 10,
+                max_suspensions: 5,
+                forgive_frames: 36_000,
+            });
+        f.mgr.set_loading(Some(MOD));
+        let api = *f.mgr.host_api_for_tests();
+        let s = FablexStr::from_str;
+        // SAFETY: valid strings, and a callback that lives as long as the process.
+        let provided = unsafe {
+            (api.provide_interface.unwrap())(
+                api.host_ctx,
+                s(MOD),
+                s("api"),
+                s("1.0.0"),
+                Some(answer_one),
+                core::ptr::null_mut(),
+                core::ptr::null(),
+            )
+        };
+        assert_eq!(provided, FablexStatus::Ok);
+        f.mgr.set_loading(None);
+        let mut vtable = FablexPluginVTable::empty();
+        vtable.on_tick = Some(tick);
+        f.mgr.register_in_memory_plugin_for_tests(MOD, vtable);
+
+        let events = Arc::new(AtomicUsize::new(0));
+        let tasks = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&events);
+        f.api()
+            .subscribe_event("editor.ping", move |_, _| {
+                count.fetch_add(1, Ordering::SeqCst);
+            })
+            .unwrap();
+        f.api()
+            .pipeline_register("economy.price", PipelinePhase::Additive, 0, false, |_| {
+                PipelineDecision::Value(1.0)
+            })
+            .unwrap();
+
+        // Everything a plugin can be called for, except its tick.
+        let use_plugin = |f: &Fixture| {
+            let count = Arc::clone(&tasks);
+            f.api()
+                .run_on_frame_thread(move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+                .unwrap();
+            f.scripts
+                .event_bus()
+                .emit("editor.ping", &json!({}))
+                .unwrap();
+            let price = f
+                .scripts
+                .pipelines()
+                .evaluate("economy.price", 0.0, &HookContext::new(HookPoint::Tick))
+                .value;
+            let answer = f
+                .scripts
+                .interop()
+                .call("shop", "editor/api", None, "get", &json!(null));
+            (price, answer)
+        };
+        let counts = || {
+            (
+                TICKS.load(Ordering::SeqCst),
+                events.load(Ordering::SeqCst),
+                tasks.load(Ordering::SeqCst),
+            )
+        };
+
+        let (price, answer) = use_plugin(&f);
+        f.mgr.tick_all_at_frame(1, 0.016);
+        assert_eq!((price, answer.unwrap()), (1.0, json!(1)));
+        assert_eq!(counts(), (1, 1, 1));
+
+        // Three failures suspend it from frame 4 to 14.
+        TICK_FAILS.store(1, Ordering::SeqCst);
+        for frame in 2..=4 {
+            f.mgr.tick_all_at_frame(frame, 0.016);
+        }
+        TICK_FAILS.store(0, Ordering::SeqCst);
+        let (price, answer) = use_plugin(&f);
+        f.mgr.tick_all_at_frame(5, 0.016);
+        assert_eq!(price, 0.0);
+        assert!(matches!(answer, Err(InteropError::ProviderUnavailable(_))));
+        assert_eq!(counts(), (4, 1, 1));
+        f.mgr.tick_all_at_frame(14, 0.016);
+        f.mgr.tick_all_at_frame(15, 0.016);
+        assert_eq!(counts(), (6, 1, 2), "the task had waited");
+
+        // The save does not fit this version of the mod.
+        f.overlay.plugin_input().set_available(true);
+        f.overlay.begin_input_frame();
+        f.api().capture_input(InputDevices::KEYBOARD).unwrap();
+        assert!(f.overlay.effective_capture().keyboard);
+        f.scripts
+            .set_save_disabled_mods(BTreeSet::from([MOD.to_owned()]));
+        let (price, answer) = use_plugin(&f);
+        f.mgr.tick_all_at_frame(16, 0.016);
+        f.mgr.fire_world_ready();
+        assert!(!f.overlay.effective_capture().keyboard, "given back");
+        assert_eq!(price, 0.0);
+        assert!(matches!(answer, Err(InteropError::ProviderUnavailable(_))));
+        assert_eq!(counts(), (6, 1, 2));
+
+        // Another save.
+        f.scripts.set_save_disabled_mods(BTreeSet::new());
+        let (price, answer) = use_plugin(&f);
+        f.mgr.tick_all_at_frame(17, 0.016);
+        assert_eq!((price, answer.unwrap()), (1.0, json!(1)));
+        assert_eq!(counts(), (7, 2, 4));
+    }
+}

@@ -625,9 +625,9 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                 let scoped = guard
                     .scoped(&mod_id)
                     .map_err(|e| LuaError::RuntimeError(format!("cosave.get error: {e}")))?;
-                scoped
-                    .get_json::<JsonValue>(&key)
-                    .map_err(|e| LuaError::RuntimeError(format!("cosave.get error: {e}")))?
+                scoped.get_json::<JsonValue>(&key).map_err(|e| {
+                    LuaError::RuntimeError(format!("cosave.get error: {}", unreadable(&key, e)))
+                })?
             };
             match val_opt {
                 Some(v) => exact_json_to_lua(lua_ref, &v),
@@ -789,6 +789,16 @@ fn actor_id_from_lua(v: &Value) -> LuaResult<u64> {
     Ok(id)
 }
 
+/// Scripts write JSON, so a value that is not JSON comes from the mod's native plugin.
+fn unreadable(key: &str, e: fablex_sdk::CoSaveError) -> String {
+    match e {
+        fablex_sdk::CoSaveError::Json { source } => format!(
+            "the value of '{key}' is not JSON ({source}); a native plugin must save it as JSON text for scripts to read it"
+        ),
+        other => other.to_string(),
+    }
+}
+
 fn cosave_err(op: &str, e: impl std::fmt::Display) -> LuaError {
     LuaError::RuntimeError(format!("cosave.actor {op}: {e}"))
 }
@@ -816,7 +826,8 @@ fn build_actor_cosave_table(
                     .scoped(&m)
                     .and_then(|s| s.actor(actor))
                     .map_err(|e| cosave_err("get", e))?;
-                view.get_json(&key).map_err(|e| cosave_err("get", e))?
+                view.get_json(&key)
+                    .map_err(|e| cosave_err("get", unreadable(&key, e)))?
             };
             match val {
                 Some(v) => exact_json_to_lua(lua_ref, &v),
@@ -1820,7 +1831,13 @@ fn sync_lua_table_back_to_hook_context(tbl: &Table, ctx: &mut HookContext) -> Lu
                 Value::Integer(i) => HookValue::Int(i),
                 Value::Number(n) => HookValue::Float(n),
                 Value::String(s) => HookValue::String(s.to_string_lossy()),
-                Value::Nil => continue,
+                // A position, as `hook_context_to_lua` writes it.
+                Value::Table(t) if t.raw_len() == 3 => {
+                    match (t.raw_get(1), t.raw_get(2), t.raw_get(3)) {
+                        (Ok(x), Ok(y), Ok(z)) => HookValue::Vec3([x, y, z]),
+                        _ => continue,
+                    }
+                }
                 _ => continue,
             };
             updated.insert(k, hv);
@@ -2191,6 +2208,7 @@ fn build_addr_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<
     tbl.raw_set(
         "write_field",
         lua.create_function(move |_, (object, id, value): (i64, String, Value)| {
+            ensure_not_in_pure_phase("fablex.addr.write_field").map_err(LuaError::RuntimeError)?;
             let Some(vm_ref) = weak_vm.upgrade() else {
                 return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
             };

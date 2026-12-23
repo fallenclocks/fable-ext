@@ -868,6 +868,12 @@ typedef struct FablexInputEvent {
  * may be called from any thread. All other `FablexHostApi` functions MUST be called on the active
  * frame/callback thread; off-thread calls are rejected with [`FablexStatus::ErrConflict`]. Use
  * `run_on_frame_thread` to marshal work from detour or worker threads onto the frame thread.
+ *
+ * # Pipeline handlers
+ *
+ * A pipeline handler in any phase but `PostCommit` only works out a value. Inside one,
+ * `emit_event`, co-save writes, `morph_set`, `morph_clear` and `lease_acquire` return
+ * [`FablexStatus::ErrPermissionDenied`], and `actuate` answers `refused`.
  */
 typedef struct FablexHostApi {
   /**
@@ -895,6 +901,9 @@ typedef struct FablexHostApi {
                       struct FablexStr msg);
   /**
    * Publishes a JSON-serialized event onto the inter-mod event bus.
+   *
+   * The payload must be JSON text, or empty for `null`; anything else is `ErrInvalidArg`.
+   * `actor.*` topics come from the game only and return `ErrPermissionDenied`.
    */
   FablexStatus (*emit_event)(void *host_ctx,
                              struct FablexStr mod_id,
@@ -911,6 +920,8 @@ typedef struct FablexHostApi {
                                   FablexCallbackHandle *out_handle);
   /**
    * Reads a mod-namespaced value from the active co-save.
+   *
+   * The player's save is loaded after `on_register`, so read in `on_world_ready` or later.
    *
    * Uses two-call buffer sizing: if `buf_cap` is insufficient, writes the required
    * byte length to `*out_len` and returns `FablexStatus::ErrBufferTooSmall`.
@@ -1214,6 +1225,8 @@ typedef struct FablexHostApi {
    *
    * Writes the UTF-8 JSON `ActuatorOutcome` (`status`, `persistence`, optional `reason`,
    * `detail`, `result`) into `out_buf` using the two-call buffer convention of `cosave_get`.
+   * The actuator runs once: repeating the call in the same frame with the same arguments and
+   * a large enough buffer reads the outcome that did not fit.
    * Purely additive: check `struct_size` before calling.
    */
   FablexStatus (*actuate)(void *host_ctx,
@@ -1276,6 +1289,7 @@ typedef struct FablexHostApi {
    *
    * `query_json` may be empty (treated as `null`). `default_gather` may be empty or one of
    * `any`, `all`, `sum`, `min`, `max`, `list`, `first`. Must be called on the frame thread.
+   * As with `actuate`, the second of the two calls does not ask the providers again.
    * Purely additive: check `struct_size` before calling.
    */
   FablexStatus (*contract_ask)(void *host_ctx,
@@ -1328,8 +1342,9 @@ typedef struct FablexHostApi {
    *
    * Key and button releases still reach the game. FableExt's own keys (console, settings)
    * keep working. The host gives the input back by itself when the plugin is suspended,
-   * quarantined or unloaded, and for as long as no frames arrive for 3 seconds. Several mods
-   * may capture at once and all of them see the input: take the `input` lease to agree on one.
+   * quarantined, unloaded or off for the loaded save, and for as long as no frames arrive for
+   * 3 seconds. Several mods may capture at once and all of them see the input: take the
+   * `input` lease to agree on one.
    *
    * `FablexStatus::ErrDomainUnavailable` as for `input_state` (never for `0`).
    * `FablexStatus::ErrInvalidArg`: an unknown bit. Frame thread only. Purely additive: check
@@ -1375,7 +1390,7 @@ typedef struct FablexPluginVTable {
    */
   FablexStatus (*on_world_pre_init)(void *plugin_ctx);
   /**
-   * Invoked once the game world is active and ready.
+   * Invoked when a game world is active and ready: once for each save the player loads.
    */
   FablexStatus (*on_world_ready)(void *plugin_ctx);
   /**
@@ -1383,7 +1398,8 @@ typedef struct FablexPluginVTable {
    */
   FablexStatus (*on_tick)(void *plugin_ctx, float dt_seconds);
   /**
-   * Invoked during shutdown or rollback to release plugin state cleanly.
+   * Invoked before the host unloads the plugin. Not invoked when the player closes the game,
+   * so save anything that matters before that.
    */
   FablexStatus (*on_unload)(void *plugin_ctx);
 } FablexPluginVTable;

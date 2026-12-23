@@ -15,18 +15,24 @@ use crate::config::validate_mod_id;
 use crate::error::SdkError;
 use crate::ffi::{catch_ffi_panic, OwnedCallback};
 use crate::host::HostApi;
+use crate::link::{panic_text, remember_panics, HostLink};
 
 /// Safe Rust trait implemented by Tier 3 native FableExt plugins.
 ///
 /// Export the implementing type via [`crate::export_fablex_plugin!`]. Every lifecycle
 /// callback is invoked behind a `std::panic::catch_unwind` FFI barrier so Rust panics
 /// never unwind across `extern "C"`.
+///
+/// An `Err` or a panic is written to FableExt's log with its text and counts as one failure. The
+/// plugin keeps running until the host suspends it for failing repeatedly.
 pub trait FablexPlugin: Send + 'static {
     /// Returns the plugin's canonical lowercase `mod_id` matching `manifest.json`.
     fn mod_id(&self) -> &str;
 
     /// Invoked immediately after plugin entry so the plugin may inspect config,
     /// query `0.x-experimental` domains, and subscribe to events or domain hooks.
+    ///
+    /// No save is loaded yet, so read co-save data in [`Self::on_world_ready`] instead.
     fn on_register(&mut self, host: &HostApi<'_>) -> Result<(), SdkError> {
         let _ = host;
         Ok(())
@@ -37,7 +43,8 @@ pub trait FablexPlugin: Send + 'static {
         Ok(())
     }
 
-    /// Invoked once the game world is active and ready.
+    /// Invoked when a game world is active and ready: once for each save the player loads. The
+    /// co-save has that save's data.
     fn on_world_ready(&mut self) -> Result<(), SdkError> {
         Ok(())
     }
@@ -48,7 +55,8 @@ pub trait FablexPlugin: Send + 'static {
         Ok(())
     }
 
-    /// Invoked during shutdown or rollback prior to dropping the plugin instance.
+    /// Invoked before the host unloads the plugin and drops this instance. Not invoked when the
+    /// player closes the game, so save anything that matters before that.
     fn on_unload(&mut self) -> Result<(), SdkError> {
         Ok(())
     }
@@ -58,6 +66,7 @@ struct PluginSlot {
     /// Reference-counted immutable heap string backing `FablexPluginVTable::mod_id`
     /// for the slot lifetime (avoids `Box<str>` unique/noalias aliasing retags).
     mod_id: Arc<str>,
+    link: HostLink,
     plugin: Mutex<Option<Box<dyn FablexPlugin>>>,
     /// Separate mutex so registering subscriptions inside `on_register` never deadlocks.
     subscriptions: Mutex<Vec<OwnedCallback>>,
@@ -130,10 +139,12 @@ fn lookup_slot(ctx: *mut c_void) -> Result<(usize, Arc<PluginSlot>), FablexStatu
         .ok_or(FablexStatus::ErrNotFound)
 }
 
-#[allow(unsafe_code)]
-unsafe extern "C" fn trampoline_on_register(
+/// Runs lifecycle callback `name` of the plugin behind `plugin_ctx`. The host sees only the status,
+/// so the error or panic text goes to the log from here.
+fn run_lifecycle(
     plugin_ctx: *mut c_void,
-    host: *const FablexHostApi,
+    name: &str,
+    call: impl FnOnce(&PluginSlot, &mut dyn FablexPlugin) -> Result<(), SdkError>,
 ) -> FablexStatus {
     catch_ffi_panic(|| {
         let (id, slot) = match lookup_slot(plugin_ctx) {
@@ -142,94 +153,67 @@ unsafe extern "C" fn trampoline_on_register(
         };
         let _active_guard = ActivePluginGuard::enter(id);
         let mut guard = match slot.plugin.try_lock() {
-            Ok(g) => g,
+            Ok(guard) => guard,
             Err(TryLockError::WouldBlock) => return FablexStatus::ErrConflict,
-            Err(TryLockError::Poisoned(_)) => return FablexStatus::ErrInternal,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
         };
         let Some(plugin) = guard.as_mut() else {
             return FablexStatus::ErrNotFound;
         };
+        report_outcome(&slot, name, || call(&slot, plugin.as_mut()))
+    })
+}
 
+fn report_outcome(
+    slot: &PluginSlot,
+    name: &str,
+    call: impl FnOnce() -> Result<(), SdkError>,
+) -> FablexStatus {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)) {
+        Ok(Ok(())) => FablexStatus::Ok,
+        Ok(Err(err)) => {
+            slot.link.log_error(&format!("{name} failed: {err}"));
+            err.to_status()
+        }
+        Err(panic) => {
+            slot.link
+                .log_error(&format!("{name} panicked: {}", panic_text(&*panic)));
+            FablexStatus::ErrInternal
+        }
+    }
+}
+
+#[allow(unsafe_code)]
+unsafe extern "C" fn trampoline_on_register(
+    plugin_ctx: *mut c_void,
+    host: *const FablexHostApi,
+) -> FablexStatus {
+    run_lifecycle(plugin_ctx, "on_register", |slot, plugin| {
         // SAFETY: Host passes a `FablexHostApi` pointer valid for the duration of `on_register`;
         // `HostApi::from_raw_for_mod` validates null, alignment, `struct_size`, and ABI versions first.
-        let safe_host = match unsafe { HostApi::from_raw_for_mod(host, &slot.mod_id) } {
-            Ok(h) => h.with_cleanup_sink(&slot.subscriptions),
-            Err(err) => return err.to_status(),
-        };
-
-        match plugin.on_register(&safe_host) {
-            Ok(()) => FablexStatus::Ok,
-            Err(err) => err.to_status(),
-        }
+        let host = unsafe { HostApi::from_raw_for_mod(host, &slot.mod_id) }?;
+        plugin.on_register(&host.with_cleanup_sink(&slot.subscriptions))
     })
 }
 
 #[allow(unsafe_code)]
 unsafe extern "C" fn trampoline_on_world_pre_init(plugin_ctx: *mut c_void) -> FablexStatus {
-    catch_ffi_panic(|| {
-        let (id, slot) = match lookup_slot(plugin_ctx) {
-            Ok(found) => found,
-            Err(status) => return status,
-        };
-        let _active_guard = ActivePluginGuard::enter(id);
-        let mut guard = match slot.plugin.try_lock() {
-            Ok(g) => g,
-            Err(TryLockError::WouldBlock) => return FablexStatus::ErrConflict,
-            Err(TryLockError::Poisoned(_)) => return FablexStatus::ErrInternal,
-        };
-        let Some(plugin) = guard.as_mut() else {
-            return FablexStatus::ErrNotFound;
-        };
-        match plugin.on_world_pre_init() {
-            Ok(()) => FablexStatus::Ok,
-            Err(err) => err.to_status(),
-        }
+    run_lifecycle(plugin_ctx, "on_world_pre_init", |_, plugin| {
+        plugin.on_world_pre_init()
     })
 }
 
 #[allow(unsafe_code)]
 unsafe extern "C" fn trampoline_on_world_ready(plugin_ctx: *mut c_void) -> FablexStatus {
-    catch_ffi_panic(|| {
-        let (id, slot) = match lookup_slot(plugin_ctx) {
-            Ok(found) => found,
-            Err(status) => return status,
-        };
-        let _active_guard = ActivePluginGuard::enter(id);
-        let mut guard = match slot.plugin.try_lock() {
-            Ok(g) => g,
-            Err(TryLockError::WouldBlock) => return FablexStatus::ErrConflict,
-            Err(TryLockError::Poisoned(_)) => return FablexStatus::ErrInternal,
-        };
-        let Some(plugin) = guard.as_mut() else {
-            return FablexStatus::ErrNotFound;
-        };
-        match plugin.on_world_ready() {
-            Ok(()) => FablexStatus::Ok,
-            Err(err) => err.to_status(),
-        }
+    run_lifecycle(plugin_ctx, "on_world_ready", |_, plugin| {
+        plugin.on_world_ready()
     })
 }
 
 #[allow(unsafe_code)]
 unsafe extern "C" fn trampoline_on_tick(plugin_ctx: *mut c_void, dt_seconds: f32) -> FablexStatus {
-    catch_ffi_panic(|| {
-        let (id, slot) = match lookup_slot(plugin_ctx) {
-            Ok(found) => found,
-            Err(status) => return status,
-        };
-        let _active_guard = ActivePluginGuard::enter(id);
-        let mut guard = match slot.plugin.try_lock() {
-            Ok(g) => g,
-            Err(TryLockError::WouldBlock) => return FablexStatus::ErrConflict,
-            Err(TryLockError::Poisoned(_)) => return FablexStatus::ErrInternal,
-        };
-        let Some(plugin) = guard.as_mut() else {
-            return FablexStatus::ErrNotFound;
-        };
-        match plugin.on_tick(dt_seconds) {
-            Ok(()) => FablexStatus::Ok,
-            Err(err) => err.to_status(),
-        }
+    run_lifecycle(plugin_ctx, "on_tick", |_, plugin| {
+        plugin.on_tick(dt_seconds)
     })
 }
 
@@ -269,10 +253,7 @@ unsafe extern "C" fn trampoline_on_unload(plugin_ctx: *mut c_void) -> FablexStat
         let mut final_status = FablexStatus::Ok;
 
         if let Some(mut plugin) = plugin_box {
-            let unload_status = catch_ffi_panic(|| match plugin.on_unload() {
-                Ok(()) => FablexStatus::Ok,
-                Err(err) => err.to_status(),
-            });
+            let unload_status = report_outcome(&slot, "on_unload", || plugin.on_unload());
             if unload_status.is_err() {
                 final_status = unload_status;
             }
@@ -320,9 +301,10 @@ where
 {
     catch_ffi_panic(|| {
         // SAFETY: `HostApi::from_raw` validates null, alignment, offset-0 `struct_size`, and ABI.
-        if let Err(err) = unsafe { HostApi::from_raw(host) } {
-            return err.to_status();
-        }
+        let safe_host = match unsafe { HostApi::from_raw(host) } {
+            Ok(host) => host,
+            Err(err) => return err.to_status(),
+        };
         if out_vtable.is_null() {
             return FablexStatus::ErrInvalidArg;
         }
@@ -330,6 +312,7 @@ where
             return FablexStatus::ErrInvalidArg;
         }
 
+        remember_panics();
         let plugin = ctor();
         let mod_id_str = plugin.mod_id();
         if validate_mod_id(mod_id_str).is_err() {
@@ -342,6 +325,7 @@ where
         };
 
         let slot = Arc::new(PluginSlot {
+            link: HostLink::new(safe_host.raw(), &mod_id),
             mod_id,
             plugin: Mutex::new(Some(Box::new(plugin))),
             subscriptions: Mutex::new(Vec::new()),

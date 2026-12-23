@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use fablex_bridge_api::{ActorFacts, ActorHandle, ActorWorld, PersistentActorId};
+use fablex_bridge_api::{
+    ensure_not_in_pure_phase, ActorFacts, ActorHandle, ActorWorld, PersistentActorId,
+};
 use fablex_character::BODY_SLUG;
 use mlua::{Error as LuaError, Lua, Result as LuaResult, Table, Value};
 use serde_json::{json, Value as JsonValue};
@@ -387,6 +389,7 @@ pub(crate) fn build_bodies_table(
     tbl.raw_set(
         "assign",
         lua.create_function(move |lua, (actor, package, opts): (Value, String, Option<Table>)| {
+            ensure_not_in_pure_phase("fablex.bodies.assign").map_err(err)?;
             let exclusive = match &opts {
                 Some(t) => t.raw_get::<Option<bool>>("exclusive")?.unwrap_or(false),
                 None => false,
@@ -453,6 +456,7 @@ pub(crate) fn build_bodies_table(
     tbl.raw_set(
         "clear",
         lua.create_function(move |_, actor: Value| {
+            ensure_not_in_pure_phase("fablex.bodies.clear").map_err(err)?;
             let world = h.engine_bridge.actor_world();
             let Some((handle, id)) = resolve(world, actor_ref(&actor, "bodies.clear")?) else {
                 return Ok(false);

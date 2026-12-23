@@ -99,7 +99,7 @@ pub(crate) unsafe extern "C" fn host_lease_acquire(
         let Some(ctx) = (unsafe { ctx_ref(host_ctx) }) else {
             return FablexStatus::ErrInvalidArg;
         };
-        if let Err(st) = ctx.interop_state.check_frame_thread() {
+        if let Err(st) = ctx.interop_state.check_may_change() {
             return st;
         }
         let (Ok(mod_str), Ok(kind), Ok(key), Ok(tag), Ok(intent)) = (

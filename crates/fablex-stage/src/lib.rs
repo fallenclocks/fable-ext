@@ -2470,7 +2470,7 @@ mod tests {
                 .register(
                     "crumb_mod",
                     "economy.price",
-                    fablex_scene::PipelineCallback::Add(Arc::new(|_| Some(5.0))),
+                    fablex_scene::PipelineCallback::Add(Arc::new(|_, _| Some(5.0))),
                 )
                 .unwrap();
             let out = pipelines.evaluate("economy.price", 10.0, &HookContext::new(HookPoint::Tick));

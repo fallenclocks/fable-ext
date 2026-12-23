@@ -225,6 +225,12 @@ pub type FablexFrameTaskFn = Option<unsafe extern "C" fn(user_data: *mut c_void)
 /// may be called from any thread. All other `FablexHostApi` functions MUST be called on the active
 /// frame/callback thread; off-thread calls are rejected with [`FablexStatus::ErrConflict`]. Use
 /// `run_on_frame_thread` to marshal work from detour or worker threads onto the frame thread.
+///
+/// # Pipeline handlers
+///
+/// A pipeline handler in any phase but `PostCommit` only works out a value. Inside one,
+/// `emit_event`, co-save writes, `morph_set`, `morph_clear` and `lease_acquire` return
+/// [`FablexStatus::ErrPermissionDenied`], and `actuate` answers `refused`.
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct FablexHostApi {
@@ -246,6 +252,9 @@ pub struct FablexHostApi {
         ) -> FablexStatus,
     >,
     /// Publishes a JSON-serialized event onto the inter-mod event bus.
+    ///
+    /// The payload must be JSON text, or empty for `null`; anything else is `ErrInvalidArg`.
+    /// `actor.*` topics come from the game only and return `ErrPermissionDenied`.
     pub emit_event: Option<
         unsafe extern "C" fn(
             host_ctx: *mut c_void,
@@ -266,6 +275,8 @@ pub struct FablexHostApi {
         ) -> FablexStatus,
     >,
     /// Reads a mod-namespaced value from the active co-save.
+    ///
+    /// The player's save is loaded after `on_register`, so read in `on_world_ready` or later.
     ///
     /// Uses two-call buffer sizing: if `buf_cap` is insufficient, writes the required
     /// byte length to `*out_len` and returns `FablexStatus::ErrBufferTooSmall`.
@@ -627,6 +638,8 @@ pub struct FablexHostApi {
     ///
     /// Writes the UTF-8 JSON `ActuatorOutcome` (`status`, `persistence`, optional `reason`,
     /// `detail`, `result`) into `out_buf` using the two-call buffer convention of `cosave_get`.
+    /// The actuator runs once: repeating the call in the same frame with the same arguments and
+    /// a large enough buffer reads the outcome that did not fit.
     /// Purely additive: check `struct_size` before calling.
     pub actuate: Option<
         unsafe extern "C" fn(
@@ -699,6 +712,7 @@ pub struct FablexHostApi {
     ///
     /// `query_json` may be empty (treated as `null`). `default_gather` may be empty or one of
     /// `any`, `all`, `sum`, `min`, `max`, `list`, `first`. Must be called on the frame thread.
+    /// As with `actuate`, the second of the two calls does not ask the providers again.
     /// Purely additive: check `struct_size` before calling.
     pub contract_ask: Option<
         unsafe extern "C" fn(
@@ -762,8 +776,9 @@ pub struct FablexHostApi {
     ///
     /// Key and button releases still reach the game. FableExt's own keys (console, settings)
     /// keep working. The host gives the input back by itself when the plugin is suspended,
-    /// quarantined or unloaded, and for as long as no frames arrive for 3 seconds. Several mods
-    /// may capture at once and all of them see the input: take the `input` lease to agree on one.
+    /// quarantined, unloaded or off for the loaded save, and for as long as no frames arrive for
+    /// 3 seconds. Several mods may capture at once and all of them see the input: take the
+    /// `input` lease to agree on one.
     ///
     /// `FablexStatus::ErrDomainUnavailable` as for `input_state` (never for `0`).
     /// `FablexStatus::ErrInvalidArg`: an unknown bit. Frame thread only. Purely additive: check
@@ -861,12 +876,13 @@ pub struct FablexPluginVTable {
     >,
     /// Invoked before world initialization completes.
     pub on_world_pre_init: Option<unsafe extern "C" fn(plugin_ctx: *mut c_void) -> FablexStatus>,
-    /// Invoked once the game world is active and ready.
+    /// Invoked when a game world is active and ready: once for each save the player loads.
     pub on_world_ready: Option<unsafe extern "C" fn(plugin_ctx: *mut c_void) -> FablexStatus>,
     /// Invoked once per frame tick with elapsed delta time in seconds.
     pub on_tick:
         Option<unsafe extern "C" fn(plugin_ctx: *mut c_void, dt_seconds: f32) -> FablexStatus>,
-    /// Invoked during shutdown or rollback to release plugin state cleanly.
+    /// Invoked before the host unloads the plugin. Not invoked when the player closes the game,
+    /// so save anything that matters before that.
     pub on_unload: Option<unsafe extern "C" fn(plugin_ctx: *mut c_void) -> FablexStatus>,
 }
 
