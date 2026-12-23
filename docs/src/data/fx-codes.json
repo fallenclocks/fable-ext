@@ -676,7 +676,7 @@
       "Disable the mod if it keeps happening.",
       "If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page."
     ],
-    "author_fix": "Fix the error at the file and line in the traceback. Three errors within 600 frames suspend the mod (FX-W430); repeated suspensions quarantine it. Hot reload starts it again with a clean record.",
+    "author_fix": "Fix the error at the file and line in the traceback; `local variables` shows the values there. Three errors within 600 frames suspend the mod (FX-W430); repeated suspensions quarantine it. Hot reload starts it again with a clean record.",
     "audience": "author"
   },
   {

@@ -18,6 +18,7 @@ use fablex_bridge_api::{
 };
 use mlua::{Error as LuaError, Lua, Result as LuaResult, Table, Value};
 
+use crate::crash_locals;
 use crate::runtime::{HostShared, ModVmHandle};
 
 /// Most windows one mod may create.
@@ -471,11 +472,15 @@ pub(crate) fn deliver_window_events(v: &ModVmHandle) -> LuaResult<()> {
                 continue;
             };
             match ev.value {
-                EventValue::Click => f.call::<()>(())?,
-                EventValue::Bool(b) => f.call::<()>(b)?,
-                EventValue::Number(n) => f.call::<()>(n)?,
-                EventValue::Combo(i, item) => f.call::<()>((i as i64 + 1, item))?,
-                EventValue::Text(text, submitted) => f.call::<()>((text, submitted))?,
+                EventValue::Click => crash_locals::call::<()>(&v.lua, &f, ())?,
+                EventValue::Bool(b) => crash_locals::call::<()>(&v.lua, &f, b)?,
+                EventValue::Number(n) => crash_locals::call::<()>(&v.lua, &f, n)?,
+                EventValue::Combo(i, item) => {
+                    crash_locals::call::<()>(&v.lua, &f, (i as i64 + 1, item))?
+                }
+                EventValue::Text(text, submitted) => {
+                    crash_locals::call::<()>(&v.lua, &f, (text, submitted))?
+                }
             }
         }
     }

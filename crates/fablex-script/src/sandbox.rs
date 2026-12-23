@@ -1,6 +1,7 @@
 //! Per-mod sandboxed Lua 5.4 VM setup, resource quotas (`FX-E402`), error
 //! attribution (`FX-E401`), `pcall`/coroutine isolation, and value serialization.
 
+use crate::crash_locals::CapturedLocals;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -97,6 +98,8 @@ pub(crate) struct QuotaState {
     task_at_limit: AtomicBool,
     /// The last table a script passed to `error`: its address text and its contents.
     last_error_table: std::sync::Mutex<Option<(String, String)>>,
+    /// The local variables at the last error.
+    last_locals: std::sync::Mutex<CapturedLocals>,
 }
 
 impl QuotaState {
@@ -131,6 +134,7 @@ impl QuotaState {
             task_thread: AtomicUsize::new(0),
             task_at_limit: AtomicBool::new(false),
             last_error_table: std::sync::Mutex::new(None),
+            last_locals: std::sync::Mutex::default(),
         }
     }
 
@@ -333,6 +337,28 @@ impl QuotaState {
     /// The latest task reached the per-tick limit.
     pub fn task_reached_limit(&self) -> bool {
         self.task_at_limit.load(Ordering::Acquire)
+    }
+
+    /// Keeps local variables of an error; [`Self::name_locals`] follows with its text. A script
+    /// over its limit gets no more work done for it, so then `read` does not run.
+    pub fn note_locals(&self, read: impl FnOnce() -> Vec<String>) {
+        if !self.is_tripped() {
+            let calls = read();
+            self.locals().note(calls);
+        }
+    }
+
+    pub fn name_locals(&self, error: String) {
+        self.locals().name(error);
+    }
+
+    fn locals(&self) -> std::sync::MutexGuard<'_, CapturedLocals> {
+        self.last_locals.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The local variables of `error` as lines for its report, else nothing.
+    pub fn locals_block(&self, error: &str) -> String {
+        self.locals().block_for(error).unwrap_or_default()
     }
 
     pub fn enter_call(&self) -> QuotaCallGuard<'_> {
@@ -694,6 +720,7 @@ pub(crate) fn create_sandboxed_lua(
         string_tbl.raw_set("dump", Value::Nil)?;
     }
 
+    crate::crash_locals::install(&lua, quota)?;
     install_readable_error(&lua, quota)?;
 
     // Install deterministic per-mod seeded `math.random` / `math.randomseed` (`F-77`).
@@ -1150,6 +1177,7 @@ pub(crate) fn classify_lua_error(
         return LuaExecOutcome::Quarantine { diagnostic: diag };
     }
 
+    let locals = readable_error(quota, &quota.locals_block(&err.to_string()));
     let (what, why) = match err {
         LuaError::CallbackError { traceback, cause } => (
             readable_error(
@@ -1157,7 +1185,7 @@ pub(crate) fn classify_lua_error(
                 &format!("Lua runtime error in mod '{mod_id}': {cause}"),
             ),
             format!(
-                "The call was stopped.\n{}",
+                "The call was stopped.\n{locals}{}",
                 readable_error(quota, traceback)
             ),
         ),
@@ -1169,7 +1197,7 @@ pub(crate) fn classify_lua_error(
         _ => match msg.split_once("\nstack traceback:") {
             Some((cause, trace)) => (
                 format!("Lua runtime error in mod '{mod_id}': {cause}"),
-                format!("The call was stopped.\nstack traceback:{trace}"),
+                format!("The call was stopped.\n{locals}stack traceback:{trace}"),
             ),
             None => (
                 format!("Lua runtime error in mod '{mod_id}': {msg}"),

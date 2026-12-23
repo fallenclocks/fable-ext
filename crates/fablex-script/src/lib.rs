@@ -20,6 +20,7 @@ mod character_lua;
 pub mod codegen;
 pub mod console;
 mod content_lua;
+mod crash_locals;
 pub mod deprecation;
 mod describe;
 pub mod events;
@@ -66,6 +67,7 @@ pub use callback_names::{scan_unused_callbacks, LIFECYCLE_CALLBACKS};
 pub use character::CharacterStats;
 pub use codegen::generate_luals_stubs;
 pub use console::{Console, ConsoleView, IdEntry, IdSource, IdStatus};
+pub use crash_locals::LOCALS_HEADER;
 pub use deprecation::{Deprecation, DEPRECATED_LUA_API};
 pub use events::{
     ActorFilter, ActorSubject, EventBus, EventEmitError, EventHandlerFn, MAX_EVENT_DISPATCH_DEPTH,

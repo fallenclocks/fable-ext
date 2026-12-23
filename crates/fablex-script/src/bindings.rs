@@ -15,6 +15,7 @@ use fablex_sdk::load_mod_config;
 use mlua::{Error as LuaError, Function, MultiValue, Result as LuaResult, Table, Value};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
+use crate::crash_locals;
 use crate::describe::describe_args;
 use crate::mod_config::{
     apply_config_change, flush_pending_writes, key_matches, replace_config, ConfigChangeSource,
@@ -107,7 +108,7 @@ fn install_scheduler_bindings(
                 .map_err(|e| LuaError::RuntimeError(format!("fablex.task: {e}")))?;
             // Created here rather than through the mod's `coroutine.create`, which the mod
             // can replace: the quota hook must be on every thread the host resumes.
-            let thread = lua.create_thread(func)?;
+            let thread = lua.create_thread(crash_locals::coroutine_body(lua, func)?)?;
             install_thread_quota_hook_on_thread(&thread, &vm.quota)?;
             let token = vm.register_lua_value(Value::Thread(thread))?;
             let now = host_task
@@ -555,7 +556,11 @@ fn build_config_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                     let field = |name: &str| {
                         json_to_lua(&v.lua, payload.get(name).unwrap_or(&JsonValue::Null))
                     };
-                    cb.call::<()>((key, field("value")?, field("old_value")?, field("source")?))
+                    crash_locals::call::<()>(
+                        &v.lua,
+                        &cb,
+                        (key, field("value")?, field("old_value")?, field("source")?),
+                    )
                 });
             });
             let sub_id = host_on
@@ -961,7 +966,7 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                 host_dispatch.invoke_mod_callback(&weak_inner, |v| {
                     let cb = callback.function(&v.lua)?;
                     let lua_payload = exact_json_to_lua(&v.lua, payload)?;
-                    cb.call::<()>((lua_payload, ev_topic))
+                    crash_locals::call::<()>(&v.lua, &cb, (lua_payload, ev_topic))
                 });
             });
             let sub_id = match filter {
@@ -1052,7 +1057,11 @@ fn build_hooks_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult
                         .invoke_mod_callback(&weak_inner, |v| {
                             let func_ref = callback.function(&v.lua)?;
                             let ctx_tbl = hook_context_to_lua(&v.lua, ctx)?;
-                            let result = func_ref.call::<Option<String>>(ctx_tbl.clone());
+                            let result = crash_locals::call::<Option<String>>(
+                                &v.lua,
+                                &func_ref,
+                                ctx_tbl.clone(),
+                            );
                             if !v.alive.load(std::sync::atomic::Ordering::Acquire) {
                                 return Ok(HookControl::Continue);
                             }
@@ -1314,7 +1323,7 @@ fn build_ui_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<T
                             MenuEventKind::Closed => "closed",
                         },
                     )?;
-                    f.call::<()>(ev_tbl)
+                    crash_locals::call::<()>(&v.lua, &f, ev_tbl)
                 });
             });
             let handle = with_ui(&host_cb, |ui| {
@@ -1362,7 +1371,7 @@ fn build_economy_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaRes
                             ev_tbl,
                             "fablex.domains.economy.on_price_calc is a read-only observer; use fablex.pipeline(\"economy.price\") to modify prices",
                         )?;
-                        let ctrl: Option<String> = f.call(readonly_ev)?;
+                        let ctrl: Option<String> = crash_locals::call(&v.lua, &f, readonly_ev)?;
                         Ok(parse_hook_control(ctrl.as_deref()))
                     })
                     .unwrap_or(HookControl::Continue)
@@ -1436,7 +1445,7 @@ fn build_npc_social_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> Lua
                         ev_tbl.raw_set("relation_kind", ev.relation_kind.as_str())?;
                         ev_tbl.raw_set("affinity_delta", ev.affinity_delta)?;
                         ev_tbl.raw_set("current_affinity", ev.current_affinity)?;
-                        let ctrl: Option<String> = f.call(ev_tbl.clone())?;
+                        let ctrl: Option<String> = crash_locals::call(&v.lua, &f, ev_tbl.clone())?;
                         if let Ok(delta) = ev_tbl.get::<f32>("affinity_delta") {
                             ev.affinity_delta = delta;
                         }
@@ -1515,7 +1524,7 @@ fn build_combat_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResu
                             ev_tbl,
                             "fablex.domains.combat.on_damage is a read-only observer; use fablex.pipeline(\"combat.damage\") to modify damage",
                         )?;
-                        let ctrl: Option<String> = f.call(readonly_ev)?;
+                        let ctrl: Option<String> = crash_locals::call(&v.lua, &f, readonly_ev)?;
                         Ok(parse_hook_control(ctrl.as_deref()))
                     })
                     .unwrap_or(HookControl::Continue)
@@ -1614,7 +1623,7 @@ fn build_world_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                         ev_tbl.raw_set("quest_id", ev.quest_id.as_str())?;
                         ev_tbl.raw_set("previous_stage", ev.previous_stage)?;
                         ev_tbl.raw_set("new_stage", ev.new_stage)?;
-                        let ctrl: Option<String> = f.call(ev_tbl)?;
+                        let ctrl: Option<String> = crash_locals::call(&v.lua, &f, ev_tbl)?;
                         Ok(parse_hook_control(ctrl.as_deref()))
                     })
                     .unwrap_or(HookControl::Continue)
@@ -1648,7 +1657,7 @@ fn build_world_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                         ev_tbl.raw_set("door_id", ev.door_id.as_str())?;
                         ev_tbl.raw_set("player", ev.player.0)?;
                         ev_tbl.raw_set("unlocked", ev.unlocked)?;
-                        let ctrl: Option<String> = f.call(ev_tbl.clone())?;
+                        let ctrl: Option<String> = crash_locals::call(&v.lua, &f, ev_tbl.clone())?;
                         if let Ok(unlocked) = ev_tbl.get::<bool>("unlocked") {
                             ev.unlocked = unlocked;
                         }

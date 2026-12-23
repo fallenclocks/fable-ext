@@ -52,7 +52,7 @@ language and copy its `AGENTS.md` and `CLAUDE.md` across, changing the mod id.
      "errors": ["FX-E401 [hero_boost] Lua syntax error in mod 'hero_boost': ..."],
      "problems": [{
        "mod_id": "hero_boost", "code": "FX-E401", "message": "Lua syntax error in mod 'hero_boost'",
-       "file": "scripts/init.lua", "line": 12, "traceback": [], "frame": 0
+       "file": "scripts/init.lua", "line": 12, "traceback": [], "locals": [], "frame": 0
      }],
      "warnings": [],
      "missing_expectations": [],
@@ -64,7 +64,8 @@ language and copy its `AGENTS.md` and `CLAUDE.md` across, changing the mod id.
    }
    ```
 
-   `problems` names the file, line and call stack of each script error. `warnings` holds likely
+   `problems` names the file, line and call stack of each script error. When a running function
+   fails, `locals` has its variables, such as `scripts/init.lua:5: target = { hp = 80 }, amount = nil`. `warnings` holds likely
    mistakes, such as a callback with the wrong name. Add `--save-reload` when the mod stores
    save data.
 

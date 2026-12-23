@@ -10,6 +10,7 @@ use std::sync::Arc;
 use mlua::{Error as LuaError, MultiValue, Result as LuaResult, Table, Value};
 use serde_json::Value as JsonValue;
 
+use crate::crash_locals;
 use crate::interop::{ContractInvoker, GatherRule, InteropError, InteropInvoker, ProviderKind};
 use crate::runtime::{HostShared, ModVmHandle};
 use crate::sandbox::{exact_json_to_lua, lua_to_exact_json, QuotaState};
@@ -118,7 +119,7 @@ pub(crate) fn build_interop_table(
                         return Ok(None);
                     };
                     let lua_args = exact_json_to_lua(&v.lua, args)?;
-                    let out: Value = f.call(lua_args)?;
+                    let out: Value = crash_locals::call(&v.lua, &f, lua_args)?;
                     lua_to_exact_json(&out).map(Some)
                 })
             });
@@ -313,7 +314,7 @@ pub(crate) fn build_contracts_table(
                         return Ok(None);
                     };
                     let lua_query = exact_json_to_lua(&v.lua, query)?;
-                    let out: Value = f.call(lua_query)?;
+                    let out: Value = crash_locals::call(&v.lua, &f, lua_query)?;
                     lua_to_exact_json(&out).map(Some)
                 });
                 if let Err(InteropError::Handler { ref message, .. }) = res {

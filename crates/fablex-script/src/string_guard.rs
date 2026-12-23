@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use mlua::{Error as LuaError, Function, Lua, MultiValue, Result as LuaResult, Table, Value};
 
+use crate::crash_locals;
 use crate::lua_pattern::{
     find_plain, no_specials, posrelat_i, Capture, Matcher, PatternError, StepBudget,
 };
@@ -313,7 +314,7 @@ fn add_value<B: StepBudget>(
         Repl::Function(f) => {
             let mut caps = Vec::new();
             push_captures(lua, m, src, Some((s, e)), quota, "gsub", &mut caps)?;
-            f.call::<MultiValue>(MultiValue::from_vec(caps))?
+            crash_locals::call::<MultiValue>(lua, f, MultiValue::from_vec(caps))?
                 .into_iter()
                 .next()
                 .unwrap_or(Value::Nil)

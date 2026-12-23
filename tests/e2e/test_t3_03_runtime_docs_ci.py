@@ -55,6 +55,7 @@ def test_t3_workspace_dag_isolates_core_from_win32_and_fablex_formats(
         "fablex-addrlib",
         "fablex-scene",
         "fablex-character",
+        "fablex-lua-debug",
         "fablex-script",
         "fablex-cli",
     )

@@ -20,6 +20,7 @@ use mlua::{Function, MultiValue, Value};
 use serde_json::Value as JsonValue;
 
 use crate::bindings::{install_fablex_bindings, load_effective_config_map};
+use crate::crash_locals;
 use crate::events::EventBus;
 use crate::frame::{
     Fault, FrameEvent, FrameReport, FrameSettings, ModFrameStats, SupervisorAction,
@@ -1014,12 +1015,17 @@ impl ScriptHost {
         vm.expire_callbacks();
         let _guard = vm.quota.enter_call();
         let full_chunk = format!("@{chunk_label}");
-        let eval_res: mlua::Result<Value> = vm
-            .lua
-            .load(source)
-            .set_name(&full_chunk)
-            .set_mode(ChunkMode::Text)
-            .eval();
+        let compile = |text: String| {
+            vm.lua
+                .load(text)
+                .set_name(&full_chunk)
+                .set_mode(ChunkMode::Text)
+                .into_function()
+        };
+        // An expression first, so `1 + 1` has a value.
+        let eval_res: mlua::Result<Value> = compile(format!("return {source}"))
+            .or_else(|_| compile(source.to_owned()))
+            .and_then(|script| crash_locals::call(&vm.lua, &script, ()));
 
         match eval_res {
             Ok(val) => {
@@ -1142,8 +1148,8 @@ impl ScriptHost {
                 let func_val: Value = v.lua.globals().get(func_name)?;
                 if let Value::Function(func) = func_val {
                     match arg {
-                        Some(x) => func.call::<()>(x)?,
-                        None => func.call::<()>(())?,
+                        Some(x) => crash_locals::call::<()>(&v.lua, &func, x)?,
+                        None => crash_locals::call::<()>(&v.lua, &func, ())?,
                     }
                 }
                 Ok(())
@@ -1735,7 +1741,7 @@ impl ScriptHost {
         let res = (|| -> mlua::Result<Value> {
             let func: Function = vm.lua.globals().get(func_name)?;
             let lua_arg = json_to_lua(&vm.lua, arg)?;
-            func.call::<Value>(lua_arg)
+            crash_locals::call::<Value>(&vm.lua, &func, lua_arg)
         })();
         match res {
             Ok(v) => {
@@ -1868,7 +1874,7 @@ impl ScriptHost {
         let weak_vm = Arc::downgrade(&vm);
         self.shared.invoke_mod_callback(&weak_vm, |v| {
             if let Value::Function(func) = v.lua.globals().get::<Value>(func_name)? {
-                func.call::<()>(())?;
+                crash_locals::call::<()>(&v.lua, &func, ())?;
             }
             Ok(())
         });
@@ -2110,7 +2116,7 @@ impl ScriptHost {
                 let tok = handler.token;
                 let ran = self.shared.invoke_mod_callback(&weak_vm, |v| {
                     if let Some(f) = v.lookup_lua_callback(tok) {
-                        f.call::<()>(kb_id)?;
+                        crash_locals::call::<()>(&v.lua, &f, kb_id)?;
                         Ok(true)
                     } else {
                         Ok(false)
@@ -2155,7 +2161,7 @@ impl ScriptHost {
             let tok = handler.token;
             let ran = self.shared.invoke_mod_callback(&weak_vm, |v| {
                 if let Some(f) = v.lookup_lua_callback(tok) {
-                    f.call::<()>(kb_id)?;
+                    crash_locals::call::<()>(&v.lua, &f, kb_id)?;
                     Ok(true)
                 } else {
                     Ok(false)
@@ -2504,7 +2510,7 @@ fn run_mod_frame(
     if let Value::Function(on_tick) = v.lua.globals().raw_get::<Value>("on_tick")? {
         v.quota.begin_scheduled_call()?;
         *tick_attempted = true;
-        let result = on_tick.call::<()>(dt);
+        let result = crash_locals::call::<()>(&v.lua, &on_tick, dt);
         if !v.alive.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -2539,7 +2545,7 @@ fn run_mod_frame(
         if !repeating {
             v.release_lua_value(token);
         }
-        func.call::<()>(())?;
+        crash_locals::call::<()>(&v.lua, &func, ())?;
         if !v.alive.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -2593,7 +2599,7 @@ fn run_mod_frame(
             Ok(values) => values,
             Err(err) => {
                 finish(v);
-                return Err(err);
+                return Err(crash_locals::coroutine_error(&v.lua, err));
             }
         };
         if !v.alive.load(Ordering::Acquire) {

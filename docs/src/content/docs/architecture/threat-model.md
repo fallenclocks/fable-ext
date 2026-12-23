@@ -63,6 +63,8 @@ The Lua functions for files, programs, debugging and loading DLLs are removed, a
 | Looks for a network library in each game DLL | [`test_runtime_dlls_have_no_network_dependencies`](https://github.com/fallenclocks/fable-ext/blob/main/tests/e2e/test_runtime_no_network.py) |
 | Adds a network library and expects that check to fail | [`test_a_network_dependency_is_caught`](https://github.com/fallenclocks/fable-ext/blob/main/tests/e2e/test_runtime_no_network.py) |
 
+FableExt itself opens Lua's `debug` library in each mod's Lua, to put local variables in error reports. The mod gets no reference to it ([test](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-script/src/crash_locals.rs)).
+
 **Where it stops:** a mod with `requires_ids` can call game functions, so it can get around the sandbox. Native mods never run in it. The network check knows a fixed list of common libraries.
 
 ### Memory writes never reach game code

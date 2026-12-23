@@ -6,6 +6,7 @@ use fablex_bridge_api::{is_valid_seam_id, HookContext, HookValue, Op};
 use fablex_scene::{PipelineCallback, PipelineHandle, PipelineOutcome, ValidateDecision};
 use mlua::{Error as LuaError, Function, Lua, MultiValue, Result as LuaResult, Table, Value};
 
+use crate::crash_locals;
 use crate::runtime::{DomainCallbackHandle, HostShared, ModVmHandle};
 
 fn vm_gone() -> LuaError {
@@ -302,7 +303,7 @@ pub(crate) fn build_pipeline_function(
                                     return Ok(None);
                                 };
                                 let ev = readonly_context_table(&v.lua, ctx)?;
-                                let ret: Value = f.call(ev)?;
+                                let ret: Value = crash_locals::call(&v.lua, &f, ev)?;
                                 validate_number_return(&host_dispatch, v, "fablex.pipeline:add", &ret)
                             })
                             .flatten()
@@ -341,7 +342,7 @@ pub(crate) fn build_pipeline_function(
                                     return Ok(None);
                                 };
                                 let ev = readonly_context_table(&v.lua, ctx)?;
-                                let ret: Value = f.call(ev)?;
+                                let ret: Value = crash_locals::call(&v.lua, &f, ev)?;
                                 validate_number_return(
                                     &host_dispatch,
                                     v,
@@ -399,7 +400,7 @@ pub(crate) fn build_pipeline_function(
                                         return Ok(None);
                                     };
                                     let ev = readonly_context_table(&v.lua, ctx)?;
-                                    let ret: Value = f.call(ev)?;
+                                    let ret: Value = crash_locals::call(&v.lua, &f, ev)?;
                                     validate_number_return(
                                         &host_dispatch,
                                         v,
@@ -445,7 +446,7 @@ pub(crate) fn build_pipeline_function(
                                     return Ok(None);
                                 };
                                 let ev = readonly_context_table(&v.lua, ctx)?;
-                                let ret: Value = f.call(ev)?;
+                                let ret: Value = crash_locals::call(&v.lua, &f, ev)?;
                                 validate_clamp_return(
                                     &host_dispatch,
                                     v,
@@ -489,7 +490,7 @@ pub(crate) fn build_pipeline_function(
                                     return Ok(ValidateDecision::Allow);
                                 };
                                 let ev = readonly_context_table(&v.lua, ctx)?;
-                                let ret: MultiValue = f.call(ev)?;
+                                let ret: MultiValue = crash_locals::call(&v.lua, &f, ev)?;
                                 let mut it = ret.into_iter();
                                 match it.next() {
                                     Some(Value::Boolean(false)) => {
@@ -538,7 +539,7 @@ pub(crate) fn build_pipeline_function(
                             };
                             let ev = readonly_context_table(&v.lua, ctx)?;
                             let res = outcome_to_lua(&v.lua, outcome)?;
-                            f.call::<()>((ev, res))
+                            crash_locals::call::<()>(&v.lua, &f, (ev, res))
                         });
                     }));
                     let handle = host
