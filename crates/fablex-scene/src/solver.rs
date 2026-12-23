@@ -175,7 +175,7 @@ pub(crate) fn discover_with_owners(
             continue;
         };
         // `_bin`, `_config`, `_runtime`, `_selftest`, ... belong to FableExt, and a mod id can
-        // never start with `_`. Release archives also ship a `licenses/` folder here.
+        // never start with `_`. Release archives also ship license folders here.
         let mf_path = entry_path.join("manifest.json");
         if dir_name.starts_with('.') || dir_name.starts_with('_') {
             continue;
@@ -190,7 +190,7 @@ pub(crate) fn discover_with_owners(
         }
 
         if !owners.has_manifest(&mf_path) {
-            if dir_name.eq_ignore_ascii_case("licenses") {
+            if is_license_folder(dir_name) {
                 continue;
             }
             let nested = nested_manifest_dir(&entry_path, owners);
@@ -250,6 +250,40 @@ pub(crate) fn discover_with_owners(
     }
 
     Ok(out)
+}
+
+/// `true` for the license folders FableExt's own downloads put in `FableExtMods/`: `licenses/`
+/// (runtime) and `licenses-diagnostics/` (diagnostics add-on). Without a `manifest.json` they
+/// are not mods.
+#[must_use]
+pub fn is_license_folder(name: &str) -> bool {
+    name.eq_ignore_ascii_case("licenses") || name.eq_ignore_ascii_case("licenses-diagnostics")
+}
+
+/// `FX-E101` for a second folder with the same `mod_id`, naming both folders so the player
+/// can tell which one to delete.
+fn duplicate_mod_diagnostic(first: &ModCandidate, second: &ModCandidate) -> Diagnostic {
+    let id = &second.manifest.mod_id;
+    let describe = |c: &ModCandidate| {
+        let folder = c
+            .mod_dir
+            .as_deref()
+            .and_then(Path::file_name)
+            .map_or_else(|| id.clone(), |n| n.to_string_lossy().into_owned());
+        format!("'{folder}' (version {})", c.manifest.version)
+    };
+    Diagnostic::new(
+        ErrorCode::FxE101,
+        Severity::Error,
+        format!(
+            "Mod '{id}' is installed twice: in folders {} and {}",
+            describe(first),
+            describe(second)
+        ),
+        vec![id.clone()],
+        format!("Both folders in FableExtMods/ declare mod_id '{id}', so neither copy is loaded."),
+        "Delete the older of the two folders from FableExtMods/ and keep the other.",
+    )
 }
 
 /// Optional load-order source supplied to [`LoadOrderSolver::solve`].
@@ -352,15 +386,8 @@ impl LoadOrderSolver {
                 diagnostics.push(diag);
                 continue;
             }
-            if by_id.contains_key(id) {
-                diagnostics.push(Diagnostic::new(
-                    ErrorCode::FxE101,
-                    Severity::Error,
-                    format!("Duplicate mod_id '{id}' detected across staged folders"),
-                    vec![id.clone()],
-                    format!("Multiple staged folders declare mod_id '{id}'."),
-                    "Keep only one active copy of each mod_id in FableExtMods/.",
-                ));
+            if let Some(first) = by_id.get(id) {
+                diagnostics.push(duplicate_mod_diagnostic(first, candidate));
                 continue;
             }
             by_id.insert(id.clone(), candidate.clone());
@@ -745,7 +772,9 @@ impl LoadOrderSolver {
                                     format!(
                                         "Mod '{id}' requires '{dep_id}' {req_str}, found {dep_ver}"
                                     ),
-                                    vec![id.clone(), dep_id.clone()],
+                                    // Only the mod that asks. Naming the library too would switch
+                                    // it off, and every other mod that uses it.
+                                    vec![id.clone()],
                                     format!(
                                         "Installed version {dep_ver} of '{dep_id}' does not satisfy requirement '{req_str}'."
                                     ),
@@ -774,7 +803,7 @@ impl LoadOrderSolver {
                                 format!(
                                     "Mod '{id}' has incompatible optional dependency '{opt_id}' (requires {req_str}, found {opt_ver})"
                                 ),
-                                vec![id.clone(), opt_id.clone()],
+                                vec![id.clone()],
                                 format!(
                                     "Optional dependency '{opt_id}' is active at version {opt_ver}, violating '{req_str}'."
                                 ),

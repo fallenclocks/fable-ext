@@ -511,10 +511,7 @@ pub(super) fn remount_without_disabled(
             ));
         }
     }
-    let _ = old_tx.rollback(
-        "remount without mods disabled in Stage 1",
-        rt.disabled_mods.iter().cloned(),
-    );
+    old_tx.undo();
     let mut tx = TransactionLog::new();
     let build_key = rt
         .identity

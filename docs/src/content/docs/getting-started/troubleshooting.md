@@ -23,12 +23,14 @@ Each line starts with `[ OK ]`, `[INFO]`, `[WARN]` or `[FAIL]`. Fix the `[FAIL]`
 | Store build | Microsoft Store / Game Pass installs, which FableExt does not support (`FX-E502`). |
 | Proxy DLL | FableExt's `version.dll` (or the `winhttp.dll` fallback) sits next to the game's `.exe`; another mod's `version.dll` in its place; both proxies installed at once; an empty file left by an antivirus. |
 | Runtime files | `FableExtMods/_bin/fablex_core.dll` exists and matches `SHA256SUMS.txt` from the same release (and, if the optional Diagnostics add-on is installed, `fablex-crashwatch.exe` and `fablex.exe` match `SHA256SUMS-diagnostics.txt`). |
-| Settings | `_config/fablex.toml` parses, the kill switch is off (`FX-E501`), `boot.allowed_exes` includes the game, test settings are off. |
+| Write access | FableExt can create files in its own folder. If it can't, it doesn't start and can't write a log. |
+| Settings | `_config/fablex.toml` parses (`FX-W005`) and isn't called `fablex.toml.txt`, the kill switch is off (`FX-E501`), `boot.allowed_exes` includes the game, test settings are off. |
 | Game version | Your game `.exe` is listed in FableExt's game-code table: the newer of `_bin/fablex-ids.bundled.json` (comes with FableExt) and `_bin/fablex-ids.json` (the separate ID table download). It says which one is in use, and names an older separate table that is being ignored. If your game is not listed, install the ID table for your game version or update FableExt (`FX-E302`, `FX-E304`). |
 | Other wrappers | ReShade, `dxgi.dll`, `dinput8.dll`, `.asi` loaders and anti-cheat files, which are fine but worth knowing about when the game crashes on start. |
-| Mod folders | Mods unpacked one folder too deep, mod files dropped straight into `FableExtMods`, or mods put in the game folder instead of `FableExtMods`. |
+| Mod folders | Mods unpacked one folder too deep, mods that are still a zip, two folders for the same mod, mod files dropped straight into `FableExtMods`, or mods put in the game folder instead of `FableExtMods`. |
 | Mod manager | Files Vortex says it deployed that are now gone, and Mod Organizer 2 mods that only exist when the game is started from MO2. |
-| Mods | The same checks as `fablex check`: missing requirements, conflicts, wrong game version, with plain-language help for each code. |
+| Load order | Installed mods that `fablex_load_order.json` doesn't list: the game skips them. |
+| Mods | The same checks as `fablex check`, without the mods you switched off: missing requirements, conflicts, wrong game version, with plain-language help for each code. |
 | Native mods | Lists the installed mods that ship DLLs and checks their PE64 import tables for missing helper DLLs or Visual C++ redistributable dependencies (`FX-E406`). Native mods run with full access to your PC, unlike Lua mods (see the [Player FAQ](/getting-started/faq/#are-native-mods-as-safe-as-lua-mods)). |
 | Co-saves | Saves that changed without their co-save, usually because Steam Cloud brought them from another PC (see the [Player FAQ](/getting-started/faq/#does-steam-cloud-sync-my-mod-data)). |
 | Boot status | Reads `_runtime/logs/proxy_boot.txt` and `_runtime/logs/last_boot.json`: detects when `version.dll` ran but `fablex_core.dll` failed to start (explaining Windows errors 126, 5, 225, 4551 in plain words) and reports when the automatic boot-loop guard skipped native plugins (`FX-W080`). |
@@ -45,9 +47,11 @@ FableExt has two separate safe modes so you can isolate overlay issues and mod c
 
 ### Asking for help
 
-No doctor handy, or helping someone else? Drop their `fablex.jsonl` or crash report on [Read a log](/getting-started/read-a-log/): it shows the same findings in your browser.
+No doctor handy, or helping someone else? Drop their `fablex.jsonl`, `proxy_boot.txt` or crash report on [Read a log](/getting-started/read-a-log/): it shows the same findings in your browser.
 
-Run `fablex doctor --json > doctor.json` (or copy the text from the window) and attach it, plus the newest `crash_report_*.zip` if there is one ([what is in it](/getting-started/faq/#what-is-in-a-crash-report)), to your bug report on the mod's Nexus page. Delete `crash.dmp` from the zip before you post it anywhere public. The report contains folder paths from your PC (which can include your Windows user name) and file hashes, but no game files.
+Attach `FableExtMods/_runtime/logs/fablex.jsonl`, plus the newest `crash_report_*.zip` if there is one ([what is in it](/getting-started/faq/#what-is-in-a-crash-report)), to your bug report on the mod's Nexus page. If the zip has a `crash.dmp`, delete it from the zip before you post it anywhere public.
+
+With the optional diagnostics add-on, double-click `FableExtMods/Create-Support-Bundle.cmd` instead. It puts the doctor's report, the logs and the last crash report in one zip in `FableExtMods/_runtime/`, without `crash.dmp` and with your Windows user name removed.
 
 ## Protect saves during recovery
 
@@ -63,13 +67,13 @@ Every FableExt message carries a code such as `FX-E304`. Run `fablex explain FX-
 
 <!-- BEGIN GENERATED: fablex explain --all --markdown -->
 
-### `FX-E101`: A mod's manifest.json is broken or missing
+### `FX-E101`: A mod is not installed correctly, or its manifest.json is broken
 
-FableExt could not read one mod's manifest.json, or the folder name does not match the mod's id. That mod is not loaded.
+FableExt could not read one mod's manifest.json, the folder name does not match the mod's id, or the mod is installed twice. That mod is not loaded.
 
-1. Make sure the mod is installed as FableExtMods/<mod_id>/manifest.json, not one folder deeper (a common unzip mistake). `fablex doctor` spots this.
+1. Make sure the mod is installed as FableExtMods/<mod_id>/manifest.json, not one folder deeper (a common unzip mistake), and that there is only one folder for it. If the message says the mod is installed twice, delete the older folder.
 2. Reinstall the mod with Vortex or MO2 instead of copying files by hand.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Validate with `fablex check`; keep `mod_id` equal to the folder name and `schema_version` at 1.
 
@@ -79,7 +83,7 @@ A mod lists a requirement that is not installed, is turned off, or is too old or
 
 1. Open the mod's Nexus page, check its Requirements tab, and install or update what it lists.
 2. Make sure the required mod is enabled in your mod manager.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Loosen or fix the SemVer range in `dependencies` if your mod really works with the installed version.
 
@@ -89,7 +93,7 @@ The mod says which Fable versions it supports, and yours is not one of them. It 
 
 1. Check the mod's Nexus page for an update for your game version.
 2. If you just updated the game, wait for the mod author to update it.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Test on the new build and widen `game_build_range`, or publish an update.
 
@@ -99,7 +103,7 @@ The listed mods have a circular "load after" or dependency rule, so FableExt can
 
 1. Disable one of the mods named in the message.
 2. Check those mods' Nexus pages for compatibility notes or patches.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Remove the circular `dependencies` / `load_after` edge between the listed mods.
 
@@ -109,7 +113,7 @@ The native plugin's C ABI version falls outside the range this FableExt build su
 
 1. If the message says to update FableExt, install the latest FableExt release.
 2. If the message says to update the mod, check the mod's Nexus page for a rebuild.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Only native plugin mods need `abi_version`; rebuild against a supported SDK ABI within the host's supported range.
 
@@ -119,7 +123,7 @@ The mod needs game features (such as characters or the UI) that FableExt has not
 
 1. Install the newest ID table for your game version (a separate download on FableExt's Nexus page), or update FableExt.
 2. Until then, disable the mod named in the message.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Mark domains you can live without as optional and check them at runtime with `query_domain`.
 
@@ -129,7 +133,7 @@ The mod uses an API published by another mod (a framework), and no enabled mod p
 
 1. Install or enable the framework mod named in the message.
 2. If it is installed, update it from its Nexus page; the message says which version is needed.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* List the interface in `requires_interfaces` only when the mod cannot work without it; otherwise check `fablex.interop.version` at runtime.
 
@@ -139,24 +143,24 @@ The mod needs a FableExt feature (a capability) that is not available on this ga
 
 1. Update FableExt; new features arrive through updates.
 2. Until then, disable the mod named in the message.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Move optional capabilities out of `required_capabilities` and test them with `fablex.has` at runtime.
 
-### `FX-E112`: The load order file is damaged
+### `FX-E112`: The load order file is damaged, or lists a mod that is not installed
 
-FableExtMods/fablex_load_order.json could not be read. FableExt falls back to its own order.
+FableExtMods/fablex_load_order.json does not fit the installed mods. If it lists a mod that is gone, only that entry is skipped. If the file cannot be read, no mod loads.
 
 1. Let your mod manager write it again: in MO2, change any mod's priority and back; in Vortex, deploy again.
 2. Or delete fablex_load_order.json; FableExt will order mods by their own rules.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 ### `FX-E113`: A mod's settings menu description is broken
 
 The mod's config.ui.toml has a mistake, so its settings do not show in the settings menu. The mod itself may still run.
 
 1. Check the mod's Nexus page for an update.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Fix `config.ui.toml` to match the settings schema; `fablex check` points at the line.
 
@@ -165,7 +169,7 @@ The mod's config.ui.toml has a mistake, so its settings do not show in the setti
 A setting in the mod's settings menu does not match its default values, so that setting is skipped.
 
 1. Check the mod's Nexus page for an update.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Align each setting's key, type, bounds or options with `config.defaults.toml`.
 
@@ -201,7 +205,7 @@ The mod's manifest.json contains a field added in a newer FableExt release. The 
 One of the mod's .patch.json files is invalid, so FableExt skipped the mod's patches.
 
 1. Check the mod's Nexus page for an update.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Validate against `patch.schema.json`; use keyed selectors such as `[@id='...']`, never positions like `[3]`.
 
@@ -210,7 +214,7 @@ One of the mod's .patch.json files is invalid, so FableExt skipped the mod's pat
 A mod's patch put, for example, text where the game expects a number. That change was skipped.
 
 1. Check the mod's Nexus page for an update; this often happens after a game update.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Match `value_type` and `value` to the attribute's real type; `fablex inspect --trace` shows it.
 
@@ -219,7 +223,7 @@ A mod's patch put, for example, text where the game expects a number. That chang
 A file in the mod's assets folder is damaged or not a real game file. It is not used.
 
 1. Download and reinstall the mod; the download may have been cut short.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Re-export the asset and verify it with `fablex inspect`.
 
@@ -237,7 +241,7 @@ Two mods each say they must be the only one changing a file or value. The one la
 
 1. Choose one of the two mods and disable the other.
 2. Look on both mods' Nexus pages for a compatibility patch.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Only mark a path `exclusive` when a merge truly cannot work.
 
@@ -247,7 +251,7 @@ A mod later in your load order replaces a whole game file, so an earlier mod's s
 
 1. Move the mod that replaces the whole file above (earlier than) the other mod in your load order.
 2. Or keep only one of them.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Ship a `.patch.json` instead of a whole-file override when you only change part of a file.
 
@@ -257,7 +261,7 @@ A mod tried to change something that is not there, often because the game was up
 
 1. Check the mod's Nexus page for an update.
 2. Try moving the mod in your load order.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Fix the selector, or set `"on_missing": "skip"` for optional compatibility patches.
 
@@ -266,7 +270,7 @@ A mod tried to change something that is not there, often because the game was up
 A mod's change would have hit several entries instead of one, so FableExt skipped it to be safe.
 
 1. Check the mod's Nexus page for an update.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Narrow the selector or set `"allow_multi_match": true` if that is intended.
 
@@ -285,7 +289,7 @@ A mod wants to change a game file that FableExt cannot find or read, so that cha
 
 1. Check the mod's Nexus page for an update, above all after a game update.
 2. If the page says the mod needs another mod, install that one too.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* The log line names the file and the reason. Check the target path against the game's files. FableExt can change `.bxml` and `.str` files that are loose or in a plain `.zip`; it cannot read encrypted files.
 
@@ -294,7 +298,7 @@ A mod wants to change a game file that FableExt cannot find or read, so that cha
 The game's file does not look the way this patch expects, often because the game was updated. FableExt skipped that patch. The rest of the mod still works.
 
 1. Check the mod's Nexus page for an update.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* The log line names the first operation that failed. Compare the selector and value with the game's current file, or set `"on_missing": "skip"` for optional operations.
 
@@ -303,7 +307,7 @@ The game's file does not look the way this patch expects, often because the game
 Parts of that mesh would follow the wrong bone or none, so it can stretch or stay behind when the character moves.
 
 1. Check the mod's Nexus page for an update, or disable the mod if the mesh looks wrong.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Rig to the target skeleton and remove extra vertex groups before export.
 
@@ -312,7 +316,7 @@ Parts of that mesh would follow the wrong bone or none, so it can stretch or sta
 Some vertices of a rigged mesh have no bone weight, so they stay in place or stretch when the character moves.
 
 1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Weight every vertex to at least one bone.
 
@@ -321,7 +325,7 @@ Some vertices of a rigged mesh have no bone weight, so they stay in place or str
 The game drops the extra bone influences, which bends parts of the mesh the wrong way.
 
 1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Limit influences per vertex and normalize the weights before export.
 
@@ -330,7 +334,7 @@ The game drops the extra bone influences, which bends parts of the mesh the wron
 Parts of the mesh may shrink or swell slightly when the character moves.
 
 1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Normalize all weights before export.
 
@@ -339,7 +343,7 @@ Parts of the mesh may shrink or swell slightly when the character moves.
 The model has no full-detail version, or skips a detail level, so it may vanish at some distances.
 
 1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Provide LOD 0 and every LOD in between.
 
@@ -348,7 +352,7 @@ The model has no full-detail version, or skips a detail level, so it may vanish 
 Its detail levels use different materials or bones, so it can pop or change look as you move away.
 
 1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Use the same materials and bones on every LOD.
 
@@ -357,7 +361,7 @@ Its detail levels use different materials or bones, so it can pop or change look
 The material's shader cannot read the mesh's vertex data, which shows as black or exploded geometry.
 
 1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Export with the layout the material expects, or bind a matching material.
 
@@ -366,7 +370,7 @@ The material's shader cannot read the mesh's vertex data, which shows as black o
 Textures on that mesh will look like one flat color.
 
 1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Unwrap the mesh or transfer UVs from the original before export.
 
@@ -375,7 +379,7 @@ Textures on that mesh will look like one flat color.
 Surface detail (normal maps) on that mesh will be lit wrongly.
 
 1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Export tangents.
 
@@ -384,7 +388,7 @@ Surface detail (normal maps) on that mesh will be lit wrongly.
 Outfits or parts made for that body type may show gaps or not follow the body.
 
 1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Start from the family's reference body and keep its bones and seam vertices.
 
@@ -393,7 +397,7 @@ Outfits or parts made for that body type may show gaps or not follow the body.
 Some triangles have no area. Usually harmless, but they can cause lighting glitches.
 
 1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Merge by distance and delete degenerate geometry.
 
@@ -402,7 +406,7 @@ Some triangles have no area. Usually harmless, but they can cause lighting glitc
 The mesh contains invalid numbers or indices; the game can crash or draw spikes across the screen.
 
 1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Re-export the mesh; apply transforms and clean it up.
 
@@ -411,7 +415,7 @@ The mesh contains invalid numbers or indices; the game can crash or draw spikes 
 The game may hide the mesh when it is still on screen.
 
 1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Recompute bounds on export.
 
@@ -420,7 +424,7 @@ The game may hide the mesh when it is still on screen.
 Two file paths differ only in capital letters. Windows treats them as one file, so which one wins is unpredictable.
 
 1. If something looks wrong, disable one of the two mods named in the message.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Spell the path exactly like the game's own file.
 
@@ -429,7 +433,7 @@ Two file paths differ only in capital letters. Windows treats them as one file, 
 The mesh is rigged to an extra bone that cannot be added to the skeleton, so parts of it would not move.
 
 1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Parent every extra bone to a bone of the target skeleton and use plain names; fablex declares it on build.
 
@@ -438,7 +442,7 @@ The mesh is rigged to an extra bone that cannot be added to the skeleton, so par
 The glTF file has something the mesh compiler cannot turn into a game mesh as it is.
 
 1. This only appears while building a mod. Ask the mod's author if you see it.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Follow the glTF conventions page (triangles, _LOD names, applied transforms, materials, shape keys named after morph channels).
 
@@ -447,7 +451,7 @@ The glTF file has something the mesh compiler cannot turn into a game mesh as it
 The mesh was built in FableExt's synthetic test layout, which exists only for testing the tools.
 
 1. Disable the mod and check its Nexus page for a fixed version.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Rebuild the mesh with a game layout (fablex mesh build without --layout synthetic-v1).
 
@@ -456,7 +460,7 @@ The mesh was built in FableExt's synthetic test layout, which exists only for te
 One of the mod's content/*.json files is broken or does not match the format. The items in it are skipped; the rest of the mod still loads.
 
 1. Check the mod's Nexus page for a fixed version.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Fix the file so it matches schemas/content.schema.json; `fablex check` shows the file and the problem.
 
@@ -465,7 +469,7 @@ One of the mod's content/*.json files is broken or does not match the format. Th
 New items must be named `<mod_id>:<name>` with the mod's own ID, and new files can only go in its own new_assets/ folder. The item or file at fault is skipped.
 
 1. Check the mod's Nexus page for a fixed version.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Write just the item name (core adds your mod_id), keep each name unique, and put new files in your own new_assets/. Use `extend` to add data to another mod's item.
 
@@ -475,7 +479,7 @@ A new item copies another item, uses a file, or extends an item that is not ther
 
 1. Install and enable the mods listed on the item mod's Nexus page as requirements.
 2. Run `fablex check` to see which item and which reference.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* List every mod whose items or files you use under dependencies, and check template IDs and asset paths.
 
@@ -503,14 +507,14 @@ This save was made on another PC, or before FableExt's list of new items was res
 
 1. Do not delete FableExtMods/_runtime/content_ids.json; it keeps new items stable between saves.
 2. If you moved saves from another PC, copy that PC's content_ids.json too.
-3. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
+3. If that does not help, report the problem to FableExt with FableExtMods/_runtime/logs/fablex.jsonl: https://fablex.dev/getting-started/help/
 
 ### `FX-E246`: A new item could not be created in the game
 
 The game refused a new item, or the item it copies does not exist in this game version. That item (and items that copy it) are missing; the rest of the mod works.
 
 1. Update the mod and FableExt; the game may have changed.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Check that the template is a base item `fablex.inventory.known_items()` lists, and read the reason in the log line.
 
@@ -540,7 +544,7 @@ More than one mod declares an override on the same pipeline seam, and either pri
 A mod attempted to register a strong override on a value pipeline without listing that seam in manifest.json `pipeline_overrides`. That registration was refused.
 
 1. Check the mod's Nexus page for an update.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Add the seam name to `pipeline_overrides` in manifest.json, or switch to `add`, `multiply`, or a weak override.
 
@@ -550,7 +554,7 @@ The game was probably updated and some game code moved. Mods that use that code 
 
 1. Install the newest ID table for your game version (a separate download on FableExt's Nexus page), or update FableExt.
 2. If you just updated the game, a new ID table may not be out yet. See https://fablex.dev/getting-started/game-updates/
-3. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
+3. If that does not help, report the problem to FableExt with FableExtMods/_runtime/logs/fablex.jsonl: https://fablex.dev/getting-started/help/
 
 *For the mod's author:* Nothing to do in your mod; the address library is updated centrally.
 
@@ -559,7 +563,7 @@ The game was probably updated and some game code moved. Mods that use that code 
 FableExt refuses to guess, so it did not use that piece of game code. Mods that need it may be switched off.
 
 1. Update FableExt to the latest release.
-2. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
+2. If that does not help, report the problem to FableExt with FableExtMods/_runtime/logs/fablex.jsonl: https://fablex.dev/getting-started/help/
 
 ### `FX-E304`: A mod was switched off because your game version is not supported yet
 
@@ -591,7 +595,7 @@ Windows reported that the GPU was removed or reset. This is usually a driver, ov
 1. Update your graphics driver and undo any GPU overclock.
 2. Turn off other overlays (ReShade, RivaTuner, Discord, frame generation tools) and try again.
 3. Turn off the FableExt overlay: `overlay_enabled = false` under `[ui]` in FableExtMods/_config/fablex.toml.
-4. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
+4. If that does not help, report the problem to FableExt with FableExtMods/_runtime/logs/fablex.jsonl: https://fablex.dev/getting-started/help/
 
 ### `FX-E401`: A Lua mod hit an error
 
@@ -599,7 +603,7 @@ A script mod hit an error, so FableExt skipped that one call. The game and other
 
 1. Check the mod's Nexus page for an update.
 2. Disable the mod if it keeps happening.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Fix the error at the file and line in the traceback. Three errors within 600 frames suspend the mod (FX-W430); repeated suspensions quarantine it. Hot reload starts it again with a clean record.
 
@@ -609,7 +613,7 @@ A script mod was using too much memory or slowing your game down too much, so Fa
 
 1. Check the mod's Nexus page for an update.
 2. Disable the mod if it keeps happening.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Spread work across frames with `fablex.task`, or raise `lua_limits` if the cost is justified.
 
@@ -619,7 +623,7 @@ Mods keep their own data in one `.fablex` file for each game save, in the folder
 
 1. Check that your disk has free space and that the FableExtMods folder is not read-only or blocked by antivirus or cloud sync.
 2. Move any existing `.fablex.corrupt` or `.fablex.unread` backup to a safe place before retrying. After archiving a blocked `.fablex.corrupt` backup, reload the affected slot so FableExt can move the corrupt file aside. FableExt skips writes if it cannot create a new backup. Check that the drive supports hard links.
-3. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
+3. If that does not help, report the problem to FableExt with FableExtMods/_runtime/logs/fablex.jsonl: https://fablex.dev/getting-started/help/
 
 ### `FX-E404`: A Lua mod uses an old FableExt function
 
@@ -645,7 +649,7 @@ A native (DLL) mod crashed. FableExt wrote a crash report that names the mod.
 A native (DLL) mod reported that something went wrong, and the game keeps running. `fablex check` and `fablex doctor` use the same code when a mod's DLL needs another DLL that is not installed: that mod's DLL then fails to load.
 
 1. Check the mod's Nexus page for an update, or for another file it says to install.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Look up the `FablexStatus` code in the log next to your `mod_id`. For a missing DLL, ship it in `plugins/` beside your plugin, or link it statically.
 
@@ -653,8 +657,8 @@ A native (DLL) mod reported that something went wrong, and the game keeps runnin
 
 FableExt turned off one mod (and mods that need it) because of another problem. The message lists the reason code; the other mods loaded normally.
 
-1. Run `fablex explain <code>` for each code listed in the message and follow its steps.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+1. Look up each code listed in the message on https://fablex.dev/getting-started/troubleshooting/ and follow its steps.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Fix the cause code listed with the disabled mod.
 
@@ -664,7 +668,7 @@ Something inside FableExt itself failed while the game started or ran, so FableE
 
 1. Restart the game.
 2. If it keeps happening, set `runtime = "fablex"` under `[core]` in FableExtMods/_config/fablex.toml to use FableExt's own runtime instead.
-3. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
+3. If that does not help, report the problem to FableExt with FableExtMods/_runtime/logs/fablex.jsonl: https://fablex.dev/getting-started/help/
 
 ### `FX-E409`: A save holds newer mod data than the installed version of that mod
 
@@ -694,7 +698,7 @@ FableExt only supports the Steam version of Fable. Store and Game Pass installs 
 FableExt is single-player only and never runs next to anti-cheat.
 
 1. Start the game in offline / single-player mode without anti-cheat.
-2. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
+2. If that does not help, report the problem to FableExt with FableExtMods/_runtime/logs/fablex.jsonl: https://fablex.dev/getting-started/help/
 
 ### `FX-W503`: Anti-cheat files are installed but not running
 
@@ -712,7 +716,7 @@ One of the mod's character files (character/tags.json, character/bodies.json or 
 
 1. Check the mod's Nexus page for an update.
 2. If the message names FableExtMods/_user/character_exclusions.json, fix or delete that file; nothing is excluded until it reads cleanly.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Validate the file against `schemas/character_tags.schema.json`, `schemas/character_bodies.schema.json` or `schemas/character_morphs.schema.json`; IDs you declare must be `<your mod_id>:<name>`.
 
@@ -722,7 +726,7 @@ A mod's character data names something no installed mod provides, or a file it d
 
 1. If the message names another mod's family or package, install that mod (it is usually listed as a requirement on the Nexus page).
 2. Otherwise reinstall the mod; a file may be missing from the download.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Ship every file a package lists, spell IDs exactly, and list the framework that declares your family in `dependencies`.
 
@@ -731,7 +735,7 @@ A mod's character data names something no installed mod provides, or a file it d
 A body package is skinned to bones its family does not declare, so outfits made for that family would not follow it. The package is left out.
 
 1. Check the mod's Nexus page for an update.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Skin the mesh only to the family's bones, or ask the family's author to add the bone; `fablex mesh check --family` shows which bones.
 
@@ -740,7 +744,7 @@ A body package is skinned to bones its family does not declare, so outfits made 
 An actor wears an outfit made for a different body family than the body a mod chose, so FableExt keeps the game's own body for that actor instead of showing a broken outfit.
 
 1. Nothing breaks. To get the modded body on that actor, use an outfit made for its body family, or a conversion from the outfit's Nexus page.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Declare the families your outfit really fits in `fits`, or pick packages of a family the outfit fits.
 
@@ -760,7 +764,7 @@ Two mods each say they must be the only one choosing these characters' bodies. O
 
 1. Choose one of the two mods and disable the other, or exclude the shared characters from one of them.
 2. Look on both mods' Nexus pages for a compatibility note.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Claim actors exclusively only when your mod cannot work alongside another; check `fablex.bodies.get` before assigning.
 
@@ -884,13 +888,20 @@ Mods that only support certain game versions cannot be checked, so they all load
 Scripts will not run. This usually means another overlay or graphics wrapper got in the way, or the game is not using DirectX 12.
 
 1. Turn off other overlays and graphics wrappers (ReShade, dxgi.dll / d3d12.dll mods) and try again.
-2. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
+2. If that does not help, report the problem to FableExt with FableExtMods/_runtime/logs/fablex.jsonl: https://fablex.dev/getting-started/help/
 
 ### `FX-W004`: The runtime setting was not used
 
 `[core] runtime` in FableExtMods/_config/fablex.toml has a value that isn't "fablex" or "sledgehammer". FableExt runs on the default ("sledgehammer"), and mods work as usual.
 
 1. Remove `runtime` under `[core]` in FableExtMods/_config/fablex.toml, or set it to "sledgehammer".
+
+### `FX-W005`: The settings file has a mistake, so your settings are not used
+
+FableExt could not read FableExtMods/_config/fablex.toml, so it runs with its default settings. Mods work as usual.
+
+1. Open FableExtMods/_config/fablex.toml in Notepad and fix the line named in the message. Text needs "quotes"; true, false and numbers don't.
+2. Not sure what is wrong? Rename the file; FableExt makes a new one with the default settings at the next start.
 
 ### `FX-W050`: The console hotkey setting is invalid
 
@@ -909,7 +920,7 @@ The key in `ui.explorer_hotkey` is not valid or is already used, so the default 
 FableExt could not verify a recovery marker or pending co-save, hook a save or load function, identify the save file, or capture mod data before another world loaded. An unknown load path pauses new mod saves until a load identifies the file. A failed inventory operation pauses new saves until a successful reload. An incomplete mod scan only defers cleanup of inactive owners. Repair the mod folder layout, permissions or links and restart to resume cleanup.
 
 1. For recovery or pending file warnings, use another slot and follow https://fablex.dev/getting-started/troubleshooting/#protect-saves-during-recovery
-2. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
+2. If that does not help, report the problem to FableExt with FableExtMods/_runtime/logs/fablex.jsonl: https://fablex.dev/getting-started/help/
 
 ### `FX-W070`: The game was updated and FableExt's ID table has not caught up
 
@@ -962,7 +973,7 @@ The API works, but other mods cannot list it as a requirement. Nothing changes f
 One mod asked another for something and the answering mod hit an error. Both keep running; the feature that asked may not work.
 
 1. If a feature stops working, update both mods named in the message.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Check the error in the log; validate arguments in your handlers and return clear errors.
 

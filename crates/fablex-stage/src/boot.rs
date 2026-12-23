@@ -41,6 +41,9 @@ pub enum UnpairedPolicy {
 /// (`#277`). Consumed and deleted on the very next launch.
 pub const SAFE_MODE_ONCE_FILE: &str = "safe_mode_once";
 
+/// The same with the ending Windows adds to new text files, and hides.
+pub const SAFE_MODE_ONCE_TXT_FILE: &str = "safe_mode_once.txt";
+
 /// Which host hook drives FableExt's per-frame ticks (`[boot] tick_source`, `#271`).
 ///
 /// Without the setting, `game.update` drives them when the ID table has it, else `Present`.
@@ -118,10 +121,10 @@ impl BootSafeMode {
 /// An empty marker file defaults to [`BootSafeMode::NoMods`].
 #[must_use]
 pub fn consume_safe_mode_once(mods_dir: &Path) -> Option<BootSafeMode> {
-    let path = mods_dir.join("_config").join(SAFE_MODE_ONCE_FILE);
-    if !path.is_file() {
-        return None;
-    }
+    let path = [SAFE_MODE_ONCE_FILE, SAFE_MODE_ONCE_TXT_FILE]
+        .iter()
+        .map(|name| mods_dir.join("_config").join(name))
+        .find(|path| path.is_file())?;
     let raw = fs::read_to_string(&path).unwrap_or_default();
     let _ = fs::remove_file(&path);
     Some(BootSafeMode::parse_str(&raw).unwrap_or(BootSafeMode::NoMods))
@@ -275,6 +278,23 @@ impl BootConfig {
         fs::read_to_string(mods_dir.join("_config").join("fablex.toml"))
             .map(|raw| Self::parse(&raw))
             .unwrap_or_default()
+    }
+
+    /// Why FableExt ignores `<mods_dir>/_config/fablex.toml`, in one line, or `None` when the
+    /// file is fine or missing (`FX-W005`).
+    #[must_use]
+    pub fn problem(mods_dir: &Path) -> Option<String> {
+        let raw = fs::read(mods_dir.join("_config").join("fablex.toml")).ok()?;
+        let Ok(text) = String::from_utf8(raw) else {
+            return Some("it is not saved as UTF-8 text".to_owned());
+        };
+        let err = toml::from_str::<toml::Value>(&text).err()?;
+        let line = err
+            .span()
+            .and_then(|span| text.get(..span.start))
+            .map_or(1, |before| before.matches('\n').count() + 1);
+        let why = err.message().lines().next().unwrap_or("cannot be read");
+        Some(format!("line {line} has a mistake ({why})"))
     }
 
     pub(crate) fn apply_cosave_limits(&self, store: &mut fablex_sdk::CoSaveStore) {
@@ -629,6 +649,35 @@ mod tests {
     // End-to-end Windows execution of `scripts/release/Start-FableExt-SafeMode.cmd` now
     // lives in `crates/fablex-cli/tests/doctor.rs` so it can stage the real `fablex.exe`
     // binary under `_bin/fablex.exe` (AUD-02 removed PowerShell from the `.cmd` launcher).
+
+    #[test]
+    fn a_marker_that_windows_named_txt_counts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("_config").join(SAFE_MODE_ONCE_TXT_FILE);
+        fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        fs::write(&marker, "").unwrap();
+        assert_eq!(
+            consume_safe_mode_once(tmp.path()),
+            Some(BootSafeMode::NoMods)
+        );
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn a_broken_settings_file_says_which_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("_config").join("fablex.toml");
+        assert_eq!(BootConfig::problem(tmp.path()), None);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "[ui]\noverlay_enabled = true\n").unwrap();
+        assert_eq!(BootConfig::problem(tmp.path()), None);
+        fs::write(&file, "[ui]\noverlay_enabled = yes\n").unwrap();
+        let why = BootConfig::problem(tmp.path()).unwrap();
+        assert!(why.contains("line 2"), "{why}");
+        fs::write(&file, b"\xff\xfe[\0u\0i\0]\0").unwrap();
+        let why = BootConfig::problem(tmp.path()).unwrap();
+        assert!(why.contains("UTF-8"), "{why}");
+    }
 
     #[test]
     fn parses_tick_source_with_auto_default() {

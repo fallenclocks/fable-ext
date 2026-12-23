@@ -7,9 +7,9 @@ description: Where to ask questions and report bugs, how decisions about FableEx
 
 | You want to... | Go to |
 | :--- | :--- |
-| Report a crash or a bug in FableExt | [GitHub Issues](https://github.com/fallenclocks/fable-ext/issues). Attach the report from `fablex doctor` and any `crash_report_*.zip` from `FableExtMods/_runtime/crash_reports/`, after deleting `crash.dmp` from the zip ([why](/getting-started/faq/#what-is-in-a-crash-report)). No GitHub account? Post on the Nexus **Posts** tab instead. |
+| Report a crash or a bug in FableExt | [GitHub Issues](https://github.com/fallenclocks/fable-ext/issues). Attach `FableExtMods/_runtime/logs/fablex.jsonl` and, if the game crashed, the newest `crash_report_*.zip` from `FableExtMods/_runtime/crash_reports/` ([what is in it](/getting-started/faq/#what-is-in-a-crash-report)). If the zip has a `crash.dmp`, delete it from the zip first. With the optional diagnostics add-on, double-click `FableExtMods/Create-Support-Bundle.cmd` instead: it collects all of this in one file and leaves `crash.dmp` out. No GitHub account? Post on the Nexus **Posts** tab instead. |
 | Ask how to install or use FableExt, or how to make a mod | The **Posts** tab on FableExt's Nexus Mods page. |
-| Find out what an `FX-` code means | [Troubleshooting](/getting-started/troubleshooting/), or run `fablex explain <code>`. |
+| Find out what an `FX-` code means | [Troubleshooting](/getting-started/troubleshooting/). |
 | See what a log or crash report says | [Read a log](/getting-started/read-a-log/): drop the file on the page. |
 | Report a problem with someone else's mod | That mod's own Nexus page. The crash report names the mod at fault. |
 | Report a security problem | GitHub's private vulnerability reporting on the repository (**Security** tab, **Report a vulnerability**). Please do not open a public issue. |

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { deflateRawSync } from 'node:zlib';
-import { formatPlainSummary, parseLines, summarizeFile, summarizeText } from '../src/lib/log-reader.mjs';
+import { formatPlainSummary, parseLines, readProxyBoot, summarizeFile, summarizeText } from '../src/lib/log-reader.mjs';
 
 const catalog = JSON.parse(readFileSync(new URL('../src/data/fx-codes.json', import.meta.url), 'utf8'));
 const line = (o) => JSON.stringify(o);
@@ -204,4 +204,17 @@ test('reads a fablex doctor bug bundle zip with doctor.json and latest_crash', a
   assert.equal(s.causalSuspects.length, 1);
   assert.equal(s.causalSuspects[0].mod_id, 'heavy_ai');
   assert.ok(s.problems.some((p) => p.code === 'FX-W411'));
+});
+
+test('explains proxy_boot.txt, the only file left when the core cannot load', () => {
+  const boot = (err, found, rc) =>
+    `ts_unix=1797980000 boot_path=worker load_err=${err} bootstrap_found=${found} bootstrap_rc=${rc} core_path=C:\\Games\\Fable\\FableExtMods\\_bin\\fablex_core.dll\n`;
+  const missing = summarizeText(boot(126, 0, 'none'), catalog);
+  assert.equal(missing.source, 'proxy');
+  assert.match(missing.stage, /error 126.*missing/);
+  assert.equal(missing.proxyOk, false);
+  assert.match(readProxyBoot(boot(4551, 0, 'none')).message, /Smart App Control/);
+  assert.match(readProxyBoot(boot(0, 1, 'running')).message, /closed or crashed/);
+  assert.equal(readProxyBoot(boot(0, 1, '0')).ok, true);
+  assert.equal(readProxyBoot('{"code":"FX-I001"}'), null);
 });

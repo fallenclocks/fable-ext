@@ -246,6 +246,16 @@ impl TransactionLog {
         self.steps.clear();
     }
 
+    /// Undoes all recorded steps in reverse order when nothing went wrong, such as when the game
+    /// closes. Logs nothing unless a step fails.
+    pub fn undo(mut self) {
+        let (_, cleanup_errors) = self.drain_lifo();
+        self.committed = true;
+        if !cleanup_errors.is_empty() {
+            tracing::warn!("cleanup did not finish: {}", cleanup_errors.join("; "));
+        }
+    }
+
     /// Executes all recorded steps in strict LIFO reverse order and emits `FX-E407`.
     #[must_use]
     pub fn rollback(

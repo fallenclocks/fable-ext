@@ -843,7 +843,7 @@ fn draw_status_page(
     ui.text_disabled(&format!(
         "{active} active, {disabled} disabled, {suspended} suspended, {quarantined} quarantined"
     ));
-    ui.same_line();
+    // On its own line: beside the counts it does not fit in a small window.
     if ui.small_button("Save Support Summary##export_support_summary") {
         match backend.export_support_summary() {
             Ok(path) => {
@@ -865,7 +865,7 @@ fn draw_status_page(
         ui.text_colored(if status.error { RED } else { GREEN }, &status.text);
     }
     if no_settings_pages {
-        ui.text_disabled("Mods add custom settings pages here by shipping a config.ui.toml file.");
+        ui.text_wrapped("Mods add custom settings pages here by shipping a config.ui.toml file.");
     }
     ui.separator();
 

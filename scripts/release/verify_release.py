@@ -591,6 +591,8 @@ def verify(folder: Path, tag: str | None) -> Report:
             else:
                 report.ok(f"{sbom_path.name}: CycloneDX {doc.get('specVersion')} SBOM ({len(doc['components'])} components)")
 
+    if "SHA256SUMS.txt" in sums:
+        report.fail("SHA256SUMS.txt lists itself, so `sha256sum -c` always fails")
     for listed in sums:
         if not (folder / listed).is_file():
             report.fail(f"SHA256SUMS.txt lists {listed}, which is not in the folder")

@@ -37,10 +37,10 @@ pub struct CodeHelp {
     pub audience: Audience,
 }
 
-const REPORT: &str = "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.";
+const REPORT: &str = "If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.";
 
 /// Closing step for problems in FableExt itself rather than in one mod.
-const REPORT_FABLEXT: &str = "If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/";
+const REPORT_FABLEXT: &str = "If that does not help, report the problem to FableExt with FableExtMods/_runtime/logs/fablex.jsonl: https://fablex.dev/getting-started/help/";
 
 macro_rules! help {
     ($code:literal, $aud:ident, $title:literal, $meaning:literal, [$($step:expr),* $(,)?], $author:literal) => {
@@ -58,9 +58,9 @@ macro_rules! help {
 /// Every code FableExt emits, in catalog order.
 pub const CATALOG: &[CodeHelp] = &[
     // FX-E1xx: manifests, dependencies, load order.
-    help!("FX-E101", Author, "A mod's manifest.json is broken or missing",
-        "FableExt could not read one mod's manifest.json, or the folder name does not match the mod's id. That mod is not loaded.",
-        ["Make sure the mod is installed as FableExtMods/<mod_id>/manifest.json, not one folder deeper (a common unzip mistake). `fablex doctor` spots this.",
+    help!("FX-E101", Author, "A mod is not installed correctly, or its manifest.json is broken",
+        "FableExt could not read one mod's manifest.json, the folder name does not match the mod's id, or the mod is installed twice. That mod is not loaded.",
+        ["Make sure the mod is installed as FableExtMods/<mod_id>/manifest.json, not one folder deeper (a common unzip mistake), and that there is only one folder for it. If the message says the mod is installed twice, delete the older folder.",
          "Reinstall the mod with Vortex or MO2 instead of copying files by hand.",
          REPORT],
         "Validate with `fablex check`; keep `mod_id` equal to the folder name and `schema_version` at 1."),
@@ -106,8 +106,8 @@ pub const CATALOG: &[CodeHelp] = &[
          "Until then, disable the mod named in the message.",
          REPORT],
         "Move optional capabilities out of `required_capabilities` and test them with `fablex.has` at runtime."),
-    help!("FX-E112", Player, "The load order file is damaged",
-        "FableExtMods/fablex_load_order.json could not be read. FableExt falls back to its own order.",
+    help!("FX-E112", Player, "The load order file is damaged, or lists a mod that is not installed",
+        "FableExtMods/fablex_load_order.json does not fit the installed mods. If it lists a mod that is gone, only that entry is skipped. If the file cannot be read, no mod loads.",
         ["Let your mod manager write it again: in MO2, change any mod's priority and back; in Vortex, deploy again.",
          "Or delete fablex_load_order.json; FableExt will order mods by their own rules.",
          REPORT],
@@ -375,7 +375,7 @@ pub const CATALOG: &[CodeHelp] = &[
         "Look up the `FablexStatus` code in the log next to your `mod_id`. For a missing DLL, ship it in `plugins/` beside your plugin, or link it statically."),
     help!("FX-E407", Player, "A mod was switched off while the game started",
         "FableExt turned off one mod (and mods that need it) because of another problem. The message lists the reason code; the other mods loaded normally.",
-        ["Run `fablex explain <code>` for each code listed in the message and follow its steps.", REPORT],
+        ["Look up each code listed in the message on https://fablex.dev/getting-started/troubleshooting/ and follow its steps.", REPORT],
         "Fix the cause code listed with the disabled mod."),
     help!("FX-E408", Player, "FableExt stopped after an internal error",
         "Something inside FableExt itself failed while the game started or ran, so FableExt switched off for this session. No mods run until you restart the game.",
@@ -509,6 +509,11 @@ pub const CATALOG: &[CodeHelp] = &[
     help!("FX-W004", Status, "The runtime setting was not used",
         "`[core] runtime` in FableExtMods/_config/fablex.toml has a value that isn't \"fablex\" or \"sledgehammer\". FableExt runs on the default (\"sledgehammer\"), and mods work as usual.",
         ["Remove `runtime` under `[core]` in FableExtMods/_config/fablex.toml, or set it to \"sledgehammer\"."],
+        ""),
+    help!("FX-W005", Player, "The settings file has a mistake, so your settings are not used",
+        "FableExt could not read FableExtMods/_config/fablex.toml, so it runs with its default settings. Mods work as usual.",
+        ["Open FableExtMods/_config/fablex.toml in Notepad and fix the line named in the message. Text needs \"quotes\"; true, false and numbers don't.",
+         "Not sure what is wrong? Rename the file; FableExt makes a new one with the default settings at the next start."],
         ""),
     help!("FX-W050", Player, "The console hotkey setting is invalid",
         "The key in `ui.console_hotkey` is not valid or is already used, so the default key (Grave / `~`) is used.",
