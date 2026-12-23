@@ -216,7 +216,8 @@ mod tests {
 
     use fablex_abi::{FablexStatus, FablexStr};
     use fablex_bridge_api::{
-        CapabilitySet, LeaseKey, LeaseReleaseReason, LeaseRequest, LeaseService, PersistentActorId,
+        CapabilitySet, LeaseKey, LeaseReleaseReason, LeaseRequest, LeaseService, ModSide,
+        PersistentActorId,
     };
     use fablex_script::{EventBus, InteropRegistry};
     use fablex_sdk::CoSaveStore;
