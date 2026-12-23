@@ -188,6 +188,8 @@ pub enum ErrorCode {
     FxW406,
     /// Transactional boot rollback reverted staged mounts, callbacks, and VMs.
     FxE407,
+    /// A Lua function looks like a lifecycle callback but is never called.
+    FxW415,
     /// Invalid character data file (`character/*.json` or the exclusion list).
     FxE601,
     /// Unknown family, package, tag, file or custom condition reference in character data.
@@ -208,7 +210,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// All locked `FX-E*` diagnostic codes in canonical ascending order.
-    pub const ALL: [Self; 71] = [
+    pub const ALL: [Self; 72] = [
         Self::FxE101,
         Self::FxE102,
         Self::FxE103,
@@ -272,6 +274,7 @@ impl ErrorCode {
         Self::FxE406,
         Self::FxW406,
         Self::FxE407,
+        Self::FxW415,
         Self::FxE601,
         Self::FxE602,
         Self::FxE603,
@@ -349,6 +352,7 @@ impl ErrorCode {
             Self::FxE406 => "FX-E406",
             Self::FxW406 => "FX-W406",
             Self::FxE407 => "FX-E407",
+            Self::FxW415 => "FX-W415",
             Self::FxE601 => "FX-E601",
             Self::FxE602 => "FX-E602",
             Self::FxE603 => "FX-E603",
@@ -426,7 +430,8 @@ impl ErrorCode {
             | Self::FxE405
             | Self::FxE406
             | Self::FxW406
-            | Self::FxE407 => ErrorCategory::RuntimeAndRollback,
+            | Self::FxE407
+            | Self::FxW415 => ErrorCategory::RuntimeAndRollback,
             Self::FxE601
             | Self::FxE602
             | Self::FxE603
@@ -449,6 +454,7 @@ impl ErrorCode {
             | Self::FxW244
             | Self::FxW250
             | Self::FxW406
+            | Self::FxW415
             | Self::FxW604
             | Self::FxW610
             | Self::FxW612 => Severity::Warning,
@@ -586,6 +592,7 @@ impl ErrorCode {
                 "Native plugin links the Visual C++ runtime dynamically instead of statically"
             }
             Self::FxE407 => "Transactional boot rollback reverted staged registrations",
+            Self::FxW415 => "Lua function looks like a lifecycle callback but is never called",
             Self::FxE601 => "Invalid character data file",
             Self::FxE602 => "Unknown family, package, tag, file or condition in character data",
             Self::FxE603 => "Body mesh uses a bone its family does not declare",
@@ -698,6 +705,7 @@ impl FromStr for ErrorCode {
             "FX-E406" => Ok(Self::FxE406),
             "FX-W406" => Ok(Self::FxW406),
             "FX-E407" => Ok(Self::FxE407),
+            "FX-W415" => Ok(Self::FxW415),
             "FX-E601" => Ok(Self::FxE601),
             "FX-E602" => Ok(Self::FxE602),
             "FX-E603" => Ok(Self::FxE603),

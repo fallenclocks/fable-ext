@@ -32,12 +32,15 @@ Run these from this folder after each edit, and fix what they report before sayi
    machine-readable output).
 2. `fablex run . --expect "<text your change should log>"` runs the mod in a headless mock
    game (a quick check, not the real game) and exits non-zero if a script fails or the text never appears.
-   Add `--json` for a machine-readable report (`passed`, `errors`, `logs`).
+   Add `--json` for a machine-readable report (`passed`, `problems` with file, line and call
+   stack, `warnings`, `logs`). Add `--save-reload` if the mod uses `fablex.cosave`: it saves and
+   loads once, so `on_save` and `on_load` run.
 3. `fablex check ..` validates the manifest, load order and Lua syntax.
 4. Errors start with a code such as `FX-E401`. Run `fablex explain FX-E401` for what it
    means and how to fix it. Run `fablex sync-sdk .` after updating `fablex` to refresh `.fablex/`.
 
-Log what your change does with `fablex.log.info(...)` so step 2 can see it.
+Log what your change does with `fablex.log.info(...)` so step 2 can see it. It takes any values
+and writes tables out.
 
 ## Rules
 
@@ -53,7 +56,8 @@ Log what your change does with `fablex.log.info(...)` so step 2 can see it.
   available" case instead of erroring.
 - Item and stat IDs from `known_items()` and `known_stats()` are placeholders until the game
   is mapped. Keep them in config so they can change without code edits.
-- Save data goes through `fablex.cosave`, not files. Talk to other mods through
+- Save data goes through `fablex.cosave`, not files. Read it in `on_world_ready` or `on_load`:
+  the script itself starts before the player's save is loaded. Talk to other mods through
   `fablex.events`.
 - Never copy game files, game code or other mods' files into this folder.
 - The mock game is not the real game: it proves the script loads and runs, not that the game

@@ -12,15 +12,19 @@ use fablex_bridge_api::{
     NpcRelationshipEvent, PriceCalcEvent, QuestStageEvent, VPath, WardrobeItem,
 };
 use fablex_sdk::load_mod_config;
-use mlua::{Error as LuaError, Function, Result as LuaResult, Table, Value};
+use mlua::{Error as LuaError, Function, MultiValue, Result as LuaResult, Table, Value};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
+use crate::describe::describe_args;
 use crate::mod_config::{
     apply_config_change, flush_pending_writes, key_matches, replace_config, ConfigChangeSource,
     CONFIG_CHANGED_TOPIC,
 };
 use crate::runtime::{DomainCallbackHandle, HostShared, ModVmHandle};
-use crate::sandbox::{install_thread_quota_hook_on_thread, json_to_lua, lua_to_json};
+use crate::sandbox::{
+    exact_json_to_lua, install_thread_quota_hook_on_thread, json_to_lua, lua_to_exact_json,
+    lua_to_json,
+};
 use crate::scheduler::Lifetime;
 
 /// Longest delay `fablex.after` / `fablex.every` / `fablex.wait` accept (one year).
@@ -238,6 +242,16 @@ pub(crate) fn install_fablex_bindings(
 
     lua.globals().raw_set("fablex", fablex_tbl)?;
 
+    // Lua's own `print` writes to standard output, which a game does not have.
+    let (mod_id, host_print) = (vm.mod_id.clone(), Arc::clone(host));
+    lua.globals().raw_set(
+        "print",
+        lua.create_function(move |_, args: MultiValue| {
+            host_print.record_log(&mod_id, "info", describe_args(&args));
+            Ok(())
+        })?,
+    )?;
+
     // FX-E404: deprecated functions keep working and warn once per mod per session.
     let host_dep = Arc::clone(host);
     let mod_id = vm.mod_id.clone();
@@ -350,16 +364,8 @@ fn build_log_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<T
         let mod_id = vm.mod_id.clone();
         tbl.raw_set(
             level,
-            lua.create_function(move |_, msg: Value| {
-                let text = match msg {
-                    Value::String(s) => s.to_string_lossy(),
-                    Value::Nil => "nil".to_owned(),
-                    Value::Boolean(b) => b.to_string(),
-                    Value::Integer(i) => i.to_string(),
-                    Value::Number(n) => n.to_string(),
-                    other => format!("{other:?}"),
-                };
-                host_c.record_log(&mod_id, level, text);
+            lua.create_function(move |_, args: MultiValue| {
+                host_c.record_log(&mod_id, level, describe_args(&args));
                 Ok(())
             })?,
         )?;
@@ -511,7 +517,7 @@ fn build_config_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
     let host_on = Arc::clone(host);
     tbl.raw_set(
         "on_change",
-        lua.create_function(move |_, args: mlua::MultiValue| {
+        lua.create_function(move |_, args: MultiValue| {
             let mut args = args.into_iter();
             let (filter, func) = match (args.next(), args.next()) {
                 (Some(Value::Function(f)), None) => (None, f),
@@ -619,7 +625,7 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                     .map_err(|e| LuaError::RuntimeError(format!("cosave.get error: {e}")))?
             };
             match val_opt {
-                Some(v) => json_to_lua(lua_ref, &v),
+                Some(v) => exact_json_to_lua(lua_ref, &v),
                 None => Ok(Value::Nil),
             }
         })?,
@@ -651,7 +657,7 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                     arg: 0,
                 },
             );
-            let json_val = lua_to_json(&value)?;
+            let json_val = lua_to_exact_json(&value)?;
             host_set.ensure_save_writable(&mod_id)?;
             let mut guard = host_set.cosave.lock().unwrap_or_else(|e| e.into_inner());
             let mut scoped = guard
@@ -797,7 +803,7 @@ fn build_actor_cosave_table(
     let (m, h) = (mod_id.to_owned(), Arc::clone(host));
     tbl.raw_set(
         "get",
-        lua.create_function(move |lua_ref, args: mlua::MultiValue| {
+        lua.create_function(move |lua_ref, args: MultiValue| {
             let key = last_string_arg(&args, "get")?;
             let val: Option<JsonValue> = {
                 let guard = h.cosave.lock().unwrap_or_else(|e| e.into_inner());
@@ -808,7 +814,7 @@ fn build_actor_cosave_table(
                 view.get_json(&key).map_err(|e| cosave_err("get", e))?
             };
             match val {
-                Some(v) => json_to_lua(lua_ref, &v),
+                Some(v) => exact_json_to_lua(lua_ref, &v),
                 None => Ok(Value::Nil),
             }
         })?,
@@ -817,7 +823,7 @@ fn build_actor_cosave_table(
     let (m, h) = (mod_id.to_owned(), Arc::clone(host));
     tbl.raw_set(
         "set",
-        lua.create_function(move |_, args: mlua::MultiValue| {
+        lua.create_function(move |_, args: MultiValue| {
             ensure_not_in_pure_phase("fablex.cosave.actor:set").map_err(LuaError::RuntimeError)?;
             let mut vals: Vec<Value> = args.into_iter().collect();
             if matches!(vals.first(), Some(Value::Table(_))) {
@@ -828,7 +834,7 @@ fn build_actor_cosave_table(
                 return Err(cosave_err("set", "expected (key, value)"));
             };
             let key = key.to_str()?.to_owned();
-            let json = lua_to_json(&value.unwrap_or(Value::Nil))?;
+            let json = lua_to_exact_json(&value.unwrap_or(Value::Nil))?;
             h.ensure_save_writable(&m)?;
             let mut guard = h.cosave.lock().unwrap_or_else(|e| e.into_inner());
             let mut scoped = guard.scoped_mut(&m).map_err(|e| cosave_err("set", e))?;
@@ -854,7 +860,7 @@ fn build_actor_cosave_table(
     let (m, h) = (mod_id.to_owned(), Arc::clone(host));
     tbl.raw_set(
         "delete",
-        lua.create_function(move |_, args: mlua::MultiValue| {
+        lua.create_function(move |_, args: MultiValue| {
             ensure_not_in_pure_phase("fablex.cosave.actor:delete")
                 .map_err(LuaError::RuntimeError)?;
             let key = last_string_arg(&args, "delete")?;
@@ -954,7 +960,7 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                 };
                 host_dispatch.invoke_mod_callback(&weak_inner, |v| {
                     let cb = callback.function(&v.lua)?;
-                    let lua_payload = json_to_lua(&v.lua, payload)?;
+                    let lua_payload = exact_json_to_lua(&v.lua, payload)?;
                     cb.call::<()>((lua_payload, ev_topic))
                 });
             });
@@ -1002,7 +1008,7 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                 )));
             }
             let json_payload = match payload {
-                Some(ref v) => lua_to_json(v)?,
+                Some(ref v) => lua_to_exact_json(v)?,
                 None => JsonValue::Null,
             };
             let count = host_emit.emit_event(&topic, json_payload)?;

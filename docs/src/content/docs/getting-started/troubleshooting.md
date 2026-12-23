@@ -1037,6 +1037,14 @@ The named mod changes a game function, but other Lua code was running when the g
 
 *For the mod's author:* Run `hooks` in the console to see how many calls were skipped. Keep callbacks short, move heavy work into tasks, and don't hook functions that the game calls thousands of times per frame.
 
+### `FX-W415`: A Lua function looks like a callback but is never called
+
+FableExt calls a mod's callbacks by their exact global name. The named function has a different name, or is `local`, so its code never runs.
+
+1. Nothing to do. Report it to the mod's author if a feature of the mod seems to be missing.
+
+*For the mod's author:* Use the exact name from the message, such as `on_world_ready` or `on_tick`, without `local` in front. If it is your own function, call it somewhere or give it a name that does not look like a callback.
+
 ### `FX-W420`: A mod exceeded a co-save data limit
 
 The mod's save data per character, or in total, hit FableExt's limit, so that write was refused. Your saves are fine.

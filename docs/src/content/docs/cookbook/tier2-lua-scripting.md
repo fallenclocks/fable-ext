@@ -59,6 +59,8 @@ fablex.events.on("bounty:claimed", function(payload)
 end)
 ```
 
+Read save data in `on_world_ready` or `on_load`, not at the top of the script: scripts start before the player's save is loaded. `fablex run . --save-reload` saves and loads once, so you can see that your data comes back.
+
 Add `bounty_bonus = 50` to `config.defaults.toml` so players can change it in the settings menu.
 
 ## Sandbox Guarantees & Hot-Reload

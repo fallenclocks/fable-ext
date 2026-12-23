@@ -71,6 +71,7 @@ LOCKED_FX_ERROR_CODES: tuple[str, ...] = (
     "FX-E406",
     "FX-W406",
     "FX-E407",
+    "FX-W415",
     # FX-?6xx (Character Registries; the letter is the default severity)
     "FX-E601",
     "FX-E602",

@@ -81,21 +81,22 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
         out,
         "---@class FablexLog\n\
          local FablexLog = {{}}\n\n\
-         ---Writes a trace line to this mod's log (`[mod_id]` is added for you).\n\
-         ---@param message string\n\
-         function FablexLog.trace(message) end\n\n\
+         ---Writes a trace line to this mod's log (`[mod_id]` is added for you). Takes any values, as\n\
+         ---`print` does: a space goes between them, and a table is written out with its contents.\n\
+         ---@param ... any\n\
+         function FablexLog.trace(...) end\n\n\
          ---Writes a debug line to this mod's log.\n\
-         ---@param message string\n\
-         function FablexLog.debug(message) end\n\n\
-         ---Writes an info line to this mod's log. `fablex run` prints these.\n\
-         ---@param message string\n\
-         function FablexLog.info(message) end\n\n\
+         ---@param ... any\n\
+         function FablexLog.debug(...) end\n\n\
+         ---Writes an info line to this mod's log. `fablex run` prints these. `print` does the same.\n\
+         ---@param ... any\n\
+         function FablexLog.info(...) end\n\n\
          ---Writes a warning to this mod's log.\n\
-         ---@param message string\n\
-         function FablexLog.warn(message) end\n\n\
+         ---@param ... any\n\
+         function FablexLog.warn(...) end\n\n\
          ---Writes an error to this mod's log. Does not stop the script; use `error()` for that.\n\
-         ---@param message string\n\
-         function FablexLog.error(message) end\n"
+         ---@param ... any\n\
+         function FablexLog.error(...) end\n"
     )
     .expect("in-memory write");
 
@@ -169,8 +170,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---Stores a JSON-like value in the co-save. It is written to disk when\n\
          ---the game saves, and only this mod can read it.\n\
          ---Raises an error if this mod is disabled for the current save.\n\
-         ---Number keys come back as strings unless the table is a list (1, 2, 3 with no gaps):\n\
-         ---after storing `{{ [42] = true }}`, read it with `t[\"42\"]`.\n\
+         ---Number keys and text keys come back as they were: `[42]` and `[\"42\"]` stay different.\n\
          ---@param key string\n\
          ---@param value FablexJsonValue\n\
          function FablexCoSave.set(key, value) end\n\n\

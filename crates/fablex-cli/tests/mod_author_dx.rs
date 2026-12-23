@@ -283,3 +283,91 @@ label = "Bonus"
     assert!(text.contains("unknown variant `slider`"), "{text}");
     assert!(!text.contains("oneOf"), "{text}");
 }
+
+#[test]
+fn check_and_run_name_callbacks_that_never_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(fablex(&["new", "names", "--lang", "lua"], tmp.path()).0);
+    fs::write(
+        tmp.path().join("names/scripts/init.lua"),
+        "function OnWorldReady() end\nlocal function on_tick(dt) end\n",
+    )
+    .unwrap();
+    let (ok, text) = fablex(&["check", "names"], tmp.path());
+    assert!(ok, "a warning only: {text}");
+    assert_eq!(text.matches("[FX-W415 warning]").count(), 2, "{text}");
+    assert!(text.contains("Rename it to 'on_world_ready'"), "{text}");
+    assert!(
+        text.contains("Remove 'local' in front of 'on_tick'"),
+        "{text}"
+    );
+}
+
+#[test]
+fn pack_refuses_a_file_that_is_no_dll() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(fablex(&["new", "native", "--lang", "cpp"], tmp.path()).0);
+    let plugins = tmp.path().join("native/plugins");
+    fs::create_dir_all(&plugins).unwrap();
+    let dll = plugins.join("native.dll");
+    let mut other_machine = fablex_scene::dll_deps::build_synthetic_pe64_with_imports(&[]);
+    let pe = u32::from_le_bytes(other_machine[0x3c..0x40].try_into().unwrap()) as usize;
+    other_machine[pe + 4..pe + 6].copy_from_slice(&0x014c_u16.to_le_bytes());
+    for (bytes, reason) in [
+        (b"just text".to_vec(), "it is not a Windows DLL"),
+        (other_machine, "it is a 32-bit DLL"),
+    ] {
+        fs::write(&dll, bytes).unwrap();
+        for command in ["pack", "check"] {
+            let (ok, text) = fablex(&[command, "native"], tmp.path());
+            assert!(!ok && text.contains(reason), "{command}: {text}");
+        }
+    }
+    assert!(!tmp.path().join("native.zip").exists());
+}
+
+#[test]
+fn pack_warns_about_leftovers_and_an_old_plugin() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(fablex(&["new", "prices", "--tier", "asset"], tmp.path()).0);
+    fs::write(tmp.path().join("prices/assets/sword.PNG"), "x").unwrap();
+    let (ok, text) = fablex(&["pack", "prices"], tmp.path());
+    assert!(ok, "{text}");
+    for expected in [
+        "The author is still 'FableExt Mod Author'",
+        "The sample file from `fablex new` is still in the mod",
+        "The sample patch from `fablex new` is still in the mod",
+        "The game cannot load '.PNG' files",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+
+    assert!(fablex(&["new", "native", "--lang", "cpp"], tmp.path()).0);
+    let dir = tmp.path().join("native");
+    let packed = dir.join("plugins/native.dll");
+    let built = dir.join("build/Release/native.dll");
+    fs::create_dir_all(packed.parent().unwrap()).unwrap();
+    fs::create_dir_all(built.parent().unwrap()).unwrap();
+    let dll = |imports: &[&str]| fablex_scene::dll_deps::build_synthetic_pe64_with_imports(imports);
+    fs::write(&packed, dll(&[])).unwrap();
+    fs::write(&built, dll(&["KERNEL32.dll"])).unwrap();
+    let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let set_time = |file: &std::path::Path, time| {
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    };
+    set_time(&packed, hour_ago);
+    let (ok, text) = fablex(&["pack", "native"], tmp.path());
+    assert!(ok, "{text}");
+    assert!(text.contains("is older than your last build"), "{text}");
+
+    // The same build, copied with an older time, is fine.
+    fs::write(&packed, dll(&["KERNEL32.dll"])).unwrap();
+    set_time(&packed, hour_ago);
+    let (_, text) = fablex(&["pack", "native"], tmp.path());
+    assert!(!text.contains("is older than"), "{text}");
+}

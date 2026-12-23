@@ -247,7 +247,7 @@ fn dotted_chains(source: &str) -> Vec<(usize, String)> {
 }
 
 /// `Some(level)` when `bytes[i..]` opens a long bracket `[[` or `[==[`.
-fn long_bracket_level(bytes: &[u8], i: usize) -> Option<usize> {
+pub(crate) fn long_bracket_level(bytes: &[u8], i: usize) -> Option<usize> {
     if bytes.get(i) != Some(&b'[') {
         return None;
     }
@@ -259,7 +259,7 @@ fn long_bracket_level(bytes: &[u8], i: usize) -> Option<usize> {
 }
 
 /// Skips past the long bracket opened at `i`, counting newlines. Returns the index after it.
-fn skip_long_bracket(bytes: &[u8], i: usize, level: usize, line: &mut usize) -> usize {
+pub(crate) fn skip_long_bracket(bytes: &[u8], i: usize, level: usize, line: &mut usize) -> usize {
     let mut j = i + level + 2;
     while j < bytes.len() {
         if bytes[j] == b'\n' {

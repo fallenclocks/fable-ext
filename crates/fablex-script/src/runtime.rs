@@ -605,6 +605,11 @@ impl HostShared {
                 );
             }
             SupervisorAction::Suspend { until_frame } => {
+                self.record_log(
+                    &vm.mod_id,
+                    "error",
+                    format!("{}: {} ({})", diag.code, diag.what, diag.why),
+                );
                 self.suspend_mod_runtime(&vm.mod_id, until_frame, fault);
                 self.pending_frame_events
                     .lock()

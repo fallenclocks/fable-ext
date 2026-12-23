@@ -50,6 +50,11 @@ language and copy its `AGENTS.md` and `CLAUDE.md` across, changing the mod id.
      "schema": "fablex-run-report/1",
      "passed": false,
      "errors": ["FX-E401 [hero_boost] Lua syntax error in mod 'hero_boost': ..."],
+     "problems": [{
+       "mod_id": "hero_boost", "code": "FX-E401", "message": "Lua syntax error in mod 'hero_boost'",
+       "file": "scripts/init.lua", "line": 12, "traceback": [], "frame": 0
+     }],
+     "warnings": [],
      "missing_expectations": [],
      "lost_log_lines": 0,
      "loaded": ["hero_boost"],
@@ -59,6 +64,10 @@ language and copy its `AGENTS.md` and `CLAUDE.md` across, changing the mod id.
    }
    ```
 
+   `problems` names the file, line and call stack of each script error. `warnings` holds likely
+   mistakes, such as a callback with the wrong name. Add `--save-reload` when the mod stores
+   save data.
+
 3. **Explain the error.** Every error starts with a code. `fablex explain FX-E401` (or
    `--json`) says what it means and how to fix it. The full list is on the
    [error code page](/reference/error-codes/).
@@ -67,6 +76,18 @@ language and copy its `AGENTS.md` and `CLAUDE.md` across, changing the mod id.
 
 The mock game proves a mod loads and runs. It is not the real game, so a passing run does not
 show that the game reacts the same way; test in game before you publish.
+
+## Connecting through MCP
+
+Assistants that speak the Model Context Protocol can call these tools directly. Register
+`fablex mcp` as a stdio server; in Claude Code:
+
+```bash
+claude mcp add fablex -- fablex mcp
+```
+
+It can check, unit test and run a mod in the mock game, look up the API and explain codes. It
+cannot change files, reach the real game or load a mod's native plugins.
 
 ## Machine-readable references
 

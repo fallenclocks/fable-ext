@@ -12,7 +12,7 @@ use fablex_script::lua_api;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::cli::{McpArgs, TestArgs};
+use crate::cli::{McpArgs, RunArgs, TestArgs};
 use crate::codes;
 use crate::commands::bisect::{load_disabled_mods, resolve_mods_dir};
 use crate::commands::check::run_check_pipeline;
@@ -171,6 +171,9 @@ fn err_response(id: Value, code: i32, message: &str) -> JsonRpcResponse {
     }
 }
 
+/// Ten minutes of play: enough for slow timers, while a call still ends.
+const MAX_RUN_FRAMES: u64 = 36_000;
+
 fn tool_definitions() -> Value {
     json!([
         {
@@ -261,6 +264,20 @@ fn tool_definitions() -> Value {
                     "path": { "type": "string", "description": "Path to a mod folder or FableExtMods/ directory" },
                     "filter": { "type": "string", "description": "Optional test case name substring filter" },
                     "allow_empty": { "type": "boolean", "description": "Treat 0 discovered test files as passing" }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "fablex_run",
+            "description": "Play a mod for a short session in the headless mock game (not the real game) and return its log and errors. `problems` has the file, line and call stack of each script error. Runs Lua in the sandbox; native plugins are not loaded.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Path to a mod folder or FableExtMods/ directory" },
+                    "expect": { "type": "array", "items": { "type": "string" }, "description": "Fail unless each text appears in a log line" },
+                    "frames": { "type": "integer", "minimum": 1, "maximum": MAX_RUN_FRAMES, "description": "Frames to play (default 120, 60 per second)" },
+                    "save_reload": { "type": "boolean", "description": "Save and load once during the session, so on_save and on_load run" }
                 },
                 "required": ["path"]
             }
@@ -426,6 +443,34 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<Value, String> {
             let report = run_tests_report(&test_args)?;
             serde_json::to_value(&report).map_err(|e| e.to_string())
         }
+        "fablex_run" => {
+            let frames = match args.get("frames") {
+                None | Some(Value::Null) => 120,
+                Some(v) => v
+                    .as_u64()
+                    .filter(|f| (1..=MAX_RUN_FRAMES).contains(f))
+                    .and_then(|f| u32::try_from(f).ok())
+                    .ok_or_else(|| format!("'frames' must be from 1 to {MAX_RUN_FRAMES}"))?,
+            };
+            let expect = match args.get("expect") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(v) => serde_json::from_value(v.clone())
+                    .map_err(|_| "'expect' must be a list of texts".to_owned())?,
+            };
+            crate::commands::run::run_report(&RunArgs {
+                inputs: vec![PathBuf::from(required_str(args, "path")?)],
+                frames,
+                world_ready_frame: 1,
+                expect,
+                json: true,
+                save_reload: args
+                    .get("save_reload")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                no_plugins: true,
+                ..RunArgs::default()
+            })
+        }
         unknown => Err(format!("unknown MCP tool '{unknown}'")),
     }
 }
@@ -480,7 +525,7 @@ mod tests {
 
         assert_eq!(lines[1]["id"], 2);
         let tools = lines[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
 
         assert_eq!(lines[2]["id"], 3);
         assert_eq!(lines[2]["result"]["isError"], false);

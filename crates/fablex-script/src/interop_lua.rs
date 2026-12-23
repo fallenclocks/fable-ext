@@ -12,7 +12,7 @@ use serde_json::Value as JsonValue;
 
 use crate::interop::{ContractInvoker, GatherRule, InteropError, InteropInvoker, ProviderKind};
 use crate::runtime::{HostShared, ModVmHandle};
-use crate::sandbox::{json_to_lua, lua_to_json, QuotaState};
+use crate::sandbox::{exact_json_to_lua, lua_to_exact_json, QuotaState};
 
 /// Hidden field marking a proxy table, so `proxy:method(args)` works as well as
 /// `proxy.method(args)`.
@@ -36,7 +36,7 @@ fn call_result(
         return Err(caller.instruction_error(" during interop"));
     }
     match result {
-        Ok(val) => Ok(MultiValue::from_vec(vec![json_to_lua(lua, &val)?])),
+        Ok(val) => Ok(MultiValue::from_vec(vec![exact_json_to_lua(lua, &val)?])),
         Err(err) => failure(lua, &err),
     }
 }
@@ -50,7 +50,7 @@ fn call_args(mut args: MultiValue) -> LuaResult<JsonValue> {
     }
     match args.pop_front() {
         None | Some(Value::Nil) => Ok(JsonValue::Null),
-        Some(v) => lua_to_json(&v),
+        Some(v) => lua_to_exact_json(&v),
     }
 }
 
@@ -117,9 +117,9 @@ pub(crate) fn build_interop_table(
                     let Value::Function(f) = table.raw_get::<Value>(method)? else {
                         return Ok(None);
                     };
-                    let lua_args = json_to_lua(&v.lua, args)?;
+                    let lua_args = exact_json_to_lua(&v.lua, args)?;
                     let out: Value = f.call(lua_args)?;
-                    lua_to_json(&out).map(Some)
+                    lua_to_exact_json(&out).map(Some)
                 })
             });
             let warning = host_ref
@@ -149,7 +149,7 @@ pub(crate) fn build_interop_table(
                 };
                 let json = match args {
                     None | Some(Value::Nil) => JsonValue::Null,
-                    Some(v) => lua_to_json(&v)?,
+                    Some(v) => lua_to_exact_json(&v)?,
                 };
                 if crate::hook_calls::in_hook_on_other_thread() {
                     return failure(lua_ref, &InteropError::WrongThread(full));
@@ -312,9 +312,9 @@ pub(crate) fn build_contracts_table(
                     else {
                         return Ok(None);
                     };
-                    let lua_query = json_to_lua(&v.lua, query)?;
+                    let lua_query = exact_json_to_lua(&v.lua, query)?;
                     let out: Value = f.call(lua_query)?;
-                    lua_to_json(&out).map(Some)
+                    lua_to_exact_json(&out).map(Some)
                 });
                 if let Err(InteropError::Handler { ref message, .. }) = res {
                     if let Some(vm_live) = provider_vm.upgrade().filter(|v| !v.quota.frame_blocked()) {
@@ -370,7 +370,7 @@ pub(crate) fn build_contracts_table(
                 };
                 let json_query = match query {
                     None | Some(Value::Nil) => JsonValue::Null,
-                    Some(v) => lua_to_json(&v)?,
+                    Some(v) => lua_to_exact_json(&v)?,
                 };
                 let ans = host_ref
                     .interop
@@ -385,7 +385,7 @@ pub(crate) fn build_contracts_table(
                 if caller_quota.frame_blocked() {
                     return Err(caller_quota.instruction_error(" during contract dispatch"));
                 }
-                json_to_lua(lua_ref, &ans)
+                exact_json_to_lua(lua_ref, &ans)
             },
         )?,
     )?;
