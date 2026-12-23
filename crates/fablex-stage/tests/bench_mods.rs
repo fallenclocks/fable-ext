@@ -508,8 +508,8 @@ impl Addressing for FaultyFunctions {
         }
         Ok(())
     }
-    fn unhook_all(&self, mod_id: &str) {
-        self.world.unhook_all(mod_id);
+    fn unhook_all(&self, mod_id: &str, side: fablex_bridge_api::ModSide) {
+        self.world.unhook_all(mod_id, side);
         self.hooks.lock().unwrap().retain(|h| h.mod_id != mod_id);
     }
 }

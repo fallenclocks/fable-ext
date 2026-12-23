@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use fablex_abi::{FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
-use fablex_bridge_api::{EngineBridge, HookContext, HookPoint};
+use fablex_bridge_api::{EngineBridge, HookContext, HookPoint, ModSide};
 use fablex_scene::{
     CallbackMultiplexer, Diagnostic, ErrorCode, LuaLimits, ModManifest, ResolvedMod, Severity,
     TransactionLog,
@@ -559,8 +559,8 @@ impl ScriptHost {
                         shared.detach_vm_external_handles(&vm);
                     } else {
                         let _ = shared.multiplexer.detach_mod(&mod_id);
-                        let _ = shared.event_bus.detach_mod(&mod_id);
-                        let _ = shared.pipelines.detach_mod(&mod_id);
+                        let _ = shared.event_bus.detach_side(&mod_id, ModSide::Lua);
+                        let _ = shared.pipelines.detach_side(&mod_id, ModSide::Lua);
                     }
                     Ok(())
                 });
@@ -1939,15 +1939,14 @@ impl ScriptHost {
             drop(vm);
         } else {
             let _ = self.shared.multiplexer.detach_mod(mod_id);
-            let _ = self.shared.event_bus.detach_mod(mod_id);
-            let _ = self.shared.pipelines.detach_mod(mod_id);
-            let _ = self
-                .shared
-                .interop
-                .detach(mod_id, Some(crate::interop::ProviderKind::Lua));
-            self.shared
-                .leases
-                .release_mod(mod_id, fablex_bridge_api::LeaseReleaseReason::Unload);
+            let _ = self.shared.event_bus.detach_side(mod_id, ModSide::Lua);
+            let _ = self.shared.pipelines.detach_side(mod_id, ModSide::Lua);
+            let _ = self.shared.interop.detach(mod_id, Some(ModSide::Lua));
+            self.shared.leases.release_side(
+                mod_id,
+                ModSide::Lua,
+                fablex_bridge_api::LeaseReleaseReason::Unload,
+            );
         }
     }
 

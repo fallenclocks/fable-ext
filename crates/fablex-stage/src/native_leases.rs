@@ -10,7 +10,7 @@ use std::ffi::{c_void, CString};
 use fablex_abi::{FablexLeaseReleasedFn, FablexStatus, FablexStr};
 use fablex_bridge_api::{
     HideIntent, LeaseCallback, LeaseError, LeaseKey, LeasePriority, LeaseRequest, LeaseToken,
-    PersistentActorId,
+    ModSide, PersistentActorId,
 };
 
 use crate::native_loader::{
@@ -129,6 +129,7 @@ pub(crate) unsafe extern "C" fn host_lease_acquire(
             return FablexStatus::ErrInvalidArg;
         }
         let mut req = LeaseRequest::new(mod_str, key_from(kind, actor_id, key))
+            .side(ModSide::Native)
             .priority(priority)
             .tag(tag);
         req.intent = intent;
@@ -215,7 +216,8 @@ mod tests {
 
     use fablex_abi::{FablexStatus, FablexStr};
     use fablex_bridge_api::{
-        CapabilitySet, LeaseKey, LeaseReleaseReason, LeaseRequest, LeaseService, PersistentActorId,
+        CapabilitySet, LeaseKey, LeaseReleaseReason, LeaseRequest, LeaseService, ModSide,
+        PersistentActorId,
     };
     use fablex_script::{EventBus, InteropRegistry};
     use fablex_sdk::CoSaveStore;
@@ -406,7 +408,8 @@ mod tests {
                 LeaseRequest::new(
                     "gone_mod",
                     LeaseKey::new("ai_pause", Some(PersistentActorId(5)), None::<String>),
-                ),
+                )
+                .side(ModSide::Native),
                 Some(Box::new(|ev| {
                     assert_eq!(ev.reason, LeaseReleaseReason::Unload);
                 })),

@@ -30,7 +30,7 @@ use fablex_bridge_api::value_pipeline::{
     format_chain, resolve, FixedTrace, Op, Phase, PhasedContribution, Rejected, Resolution,
     ValueDomain,
 };
-use fablex_bridge_api::HookContext;
+use fablex_bridge_api::{HookContext, ModSide};
 use thiserror::Error;
 
 /// Stack capacity for zero-allocation contribution gathering during [`PipelineRegistry::evaluate`].
@@ -213,6 +213,7 @@ impl fmt::Debug for PipelineCallback {
 struct PipelineEntry {
     handle: PipelineHandle,
     mod_id: Arc<str>,
+    side: ModSide,
     load_index: u32,
     phase: Phase,
     seq: u64,
@@ -514,7 +515,7 @@ impl PipelineRegistry {
         }
     }
 
-    /// Registers a handler or standing constant owned by `mod_id` on `seam`.
+    /// Registers a handler or standing constant owned by the Lua side of `mod_id` on `seam`.
     ///
     /// # Errors
     /// - [`PipelineError::InvalidSeam`] if `seam` is not a valid dotted seam identifier.
@@ -526,6 +527,21 @@ impl PipelineRegistry {
     ///   [`Op::check`] (Rule 10).
     pub fn register(
         &self,
+        mod_id: impl Into<String>,
+        seam: &str,
+        callback: PipelineCallback,
+    ) -> Result<PipelineHandle, PipelineError> {
+        self.register_from(ModSide::Lua, mod_id, seam, callback)
+    }
+
+    /// [`Self::register`] on behalf of one part of the mod: [`Self::detach_side`] for the other
+    /// part leaves this entry in place.
+    ///
+    /// # Errors
+    /// Same as [`Self::register`].
+    pub fn register_from(
+        &self,
+        side: ModSide,
         mod_id: impl Into<String>,
         seam: &str,
         callback: PipelineCallback,
@@ -567,6 +583,7 @@ impl PipelineRegistry {
         let entry = PipelineEntry {
             handle,
             mod_id: Arc::from(mod_id_str),
+            side,
             load_index,
             phase: callback.phase(),
             seq,
@@ -981,9 +998,20 @@ impl PipelineRegistry {
     ///
     /// Returns the number of detached entries.
     pub fn detach_mod(&self, mod_id: &str) -> usize {
+        self.detach_owned(mod_id, |_| true)
+    }
+
+    /// Atomically detaches the entries that one part of `mod_id` registered, across all seams.
+    ///
+    /// Returns the number of detached entries.
+    pub fn detach_side(&self, mod_id: &str, side: ModSide) -> usize {
+        self.detach_owned(mod_id, |e| e.side == side)
+    }
+
+    fn detach_owned(&self, mod_id: &str, matches: impl Fn(&PipelineEntry) -> bool) -> usize {
         let mut removed = 0usize;
         self.table.rcu(|current| {
-            let (next, n) = Self::without(current, |e| e.mod_id.as_ref() == mod_id);
+            let (next, n) = Self::without(current, |e| e.mod_id.as_ref() == mod_id && matches(e));
             removed = n;
             next
         });

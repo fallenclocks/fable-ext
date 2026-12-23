@@ -575,7 +575,7 @@ impl crate::Addressing for MockAddressing {
         Err(crate::HookError::UnknownHandle(handle))
     }
 
-    fn unhook_all(&self, _mod_id: &str) {}
+    fn unhook_all(&self, _mod_id: &str, _side: fablex_bridge_api::ModSide) {}
 
     fn field(&self, id: &str) -> Result<crate::FieldRef, String> {
         if let Some(entry) = self.table.ids.get(id) {

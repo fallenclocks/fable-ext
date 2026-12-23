@@ -178,23 +178,8 @@ struct ContractEntry {
     providers: Vec<ContractProvider>,
 }
 
-/// Which tier registered an interface.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ProviderKind {
-    /// A Lua method table (`fablex.interop.provide`).
-    Lua,
-    /// A native plugin (`FablexHostApi::provide_interface`).
-    Native,
-}
-
-impl fmt::Display for ProviderKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Lua => "lua",
-            Self::Native => "native",
-        })
-    }
-}
+/// Which part of a mod registered an interface.
+pub use fablex_bridge_api::ModSide as ProviderKind;
 
 /// Errors returned to an interop caller.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

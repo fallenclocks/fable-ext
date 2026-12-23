@@ -18,7 +18,7 @@ use fablex_abi::{
     FABLEX_PIPELINE_PHASE_CLAMP, FABLEX_PIPELINE_PHASE_MULTIPLICATIVE,
     FABLEX_PIPELINE_PHASE_POST_COMMIT, FABLEX_PIPELINE_PHASE_VALIDATE,
 };
-use fablex_bridge_api::{HookContext, Op};
+use fablex_bridge_api::{HookContext, ModSide, Op};
 use fablex_scene::{PipelineCallback, PipelineError, PipelineHandle, ValidateDecision};
 
 use crate::native_loader::{call_closure_seh_guarded, catch_host_status, NativeHostContext};
@@ -58,9 +58,9 @@ impl NativePipelineState {
     }
 }
 
-/// Detaches every native pipeline handler and constant owned by `mod_id`.
+/// Detaches every pipeline handler and constant that `mod_id`'s native plugins registered.
 pub(crate) fn detach_mod(ctx: &NativeHostContext, mod_id: &str) {
-    let _ = ctx.pipelines.detach_mod(mod_id);
+    let _ = ctx.pipelines.detach_side(mod_id, ModSide::Native);
     ctx.pipeline_state.remove_mod(mod_id);
 }
 
@@ -318,7 +318,10 @@ pub(crate) unsafe extern "C" fn host_pipeline_register(
             _ => return FablexStatus::ErrInvalidArg,
         };
 
-        match ctx.pipelines.register(mod_str, seam_str, callback) {
+        match ctx
+            .pipelines
+            .register_from(ModSide::Native, mod_str, seam_str, callback)
+        {
             Ok(handle) => {
                 ctx.pipeline_state.record(handle.raw(), mod_str);
                 // SAFETY: checked non-null above; caller owns output slot.
@@ -391,7 +394,12 @@ pub(crate) unsafe extern "C" fn host_pipeline_constant(
             _ => return FablexStatus::ErrInvalidArg,
         };
 
-        match ctx.pipelines.register_constant(mod_str, seam_str, op) {
+        match ctx.pipelines.register_from(
+            ModSide::Native,
+            mod_str,
+            seam_str,
+            PipelineCallback::Constant(op),
+        ) {
             Ok(handle) => {
                 ctx.pipeline_state.record(handle.raw(), mod_str);
                 // SAFETY: checked non-null above; caller owns output slot.

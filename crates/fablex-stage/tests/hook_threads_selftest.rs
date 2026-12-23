@@ -72,7 +72,7 @@ impl Addressing for Game {
         *self.hook.lock().unwrap() = None;
         Ok(())
     }
-    fn unhook_all(&self, _: &str) {
+    fn unhook_all(&self, _: &str, _side: fablex_bridge_api::ModSide) {
         *self.hook.lock().unwrap() = None;
     }
 }

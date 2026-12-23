@@ -49,7 +49,7 @@ impl FablexPlugin for HelloNativePlugin {
 export_fablex_plugin!(HelloNativePlugin);
 ```
 
-The lifecycle callbacks are `on_register(host)`, `on_world_pre_init()`, `on_world_ready()`, `on_tick(dt_seconds)` and `on_unload()`; each one you leave out does nothing. The [Rust tutorial](/tutorials/first-rust-mod/) builds a complete plugin, with config, co-saves and tests, step by step.
+The lifecycle callbacks are `on_register(host)`, `on_world_pre_init()`, `on_world_ready()`, `on_tick(dt_seconds)` and `on_unload()`; each one you leave out does nothing. If the mod also has Lua scripts, they start after `on_register`. Starting, reloading or stopping them leaves the plugin's event subscriptions, hooks, pipeline handlers and leases in place. The [Rust tutorial](/tutorials/first-rust-mod/) builds a complete plugin, with config, co-saves and tests, step by step.
 
 ## Option B: C++17 with `sdk-types/fablex.hpp`
 
