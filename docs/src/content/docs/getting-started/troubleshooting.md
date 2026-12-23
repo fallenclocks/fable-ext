@@ -235,15 +235,15 @@ Both mods set the same value. The one lower in your load order (loaded later) wi
 
 *For the mod's author:* Prefer `add` / `multiply` operations when you want changes to stack with other mods.
 
-### `FX-E209`: Two mods both claim exclusive control of the same thing
+### `FX-E209`: Two mods cannot be used together
 
-Two mods each say they must be the only one changing a file or value. The one later in your load order is turned off.
+One of the two mods says it does not work with the other, or both must be the only one changing the same file or value. The one that loads first stays on, and the later one is turned off.
 
-1. Choose one of the two mods and disable the other.
+1. Choose one of the two mods and switch the other off, with your mod manager or in game under F10 > Mod Status. If you keep the later one, switch off the earlier one.
 2. Look on both mods' Nexus pages for a compatibility patch.
 3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
-*For the mod's author:* Only mark a path `exclusive` when a merge truly cannot work.
+*For the mod's author:* Only list a mod under `conflicts`, or mark a path `exclusive`, when the two truly cannot work together.
 
 ### `FX-E210`: A mod replaces a whole file and wipes out another mod's changes
 

@@ -13,10 +13,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fablex_bxml::check_mods_dir;
+use fablex_scene::solver::mods_to_disable;
 use fablex_scene::{
-    discover_mods_dir_with_options, Diagnostic, ErrorCode, LoadOrderEntry, LoadOrderFile,
-    LoadOrderGenerator, ManifestParseOptions, ModManifest, ModTrustLevel, SceneCheckOptions,
-    Severity,
+    discover_mods_dir_with_options, Diagnostic, LoadOrderEntry, LoadOrderFile, LoadOrderGenerator,
+    ManifestParseOptions, ModManifest, ModTrustLevel, SceneCheckOptions, Severity,
 };
 use fablex_sdk::validate_mod_id;
 use serde::{Deserialize, Serialize};
@@ -1173,27 +1173,15 @@ fn simulate_boot(
     loop {
         let outcome = check_mods_dir(mods_dir, &options);
         let before = options.excluded_mods.len();
-        for d in &outcome.report.diagnostics {
-            // Content record errors drop the record, not the mod.
-            if d.severity != Severity::Error
-                || matches!(
-                    d.code,
-                    ErrorCode::FxE240 | ErrorCode::FxE241 | ErrorCode::FxE242
-                )
-            {
-                continue;
-            }
-            let order = &outcome.report.load_order;
-            // Of two mods claiming the same thing, the later one is left out.
-            let latest = (d.code == ErrorCode::FxE209)
-                .then(|| order.iter().rev().find(|id| d.mods.contains(id)))
-                .flatten();
-            let culprits = latest.map_or(d.mods.as_slice(), std::slice::from_ref);
-            for id in culprits {
-                if options.excluded_mods.insert(id.clone()) {
-                    let reason = format!("{}. {}", d.what.trim_end_matches('.'), d.why);
-                    blocked.insert(id.clone(), (d.code.as_str().to_owned(), reason));
-                }
+        for found in mods_to_disable(
+            &outcome.report.diagnostics,
+            &outcome.report.load_order,
+            &options.excluded_mods.clone(),
+        ) {
+            let d = found.diagnostic;
+            if options.excluded_mods.insert(found.mod_id.clone()) {
+                let reason = format!("{}. {}", d.what.trim_end_matches('.'), d.why);
+                blocked.insert(found.mod_id, (d.code.as_str().to_owned(), reason));
             }
         }
         if options.excluded_mods.len() == before {

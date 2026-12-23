@@ -90,7 +90,7 @@
     "conflicts": {
       "$ref": "#/$defs/modVersionMap",
       "default": {},
-      "description": "Declared incompatible mods mapped from mod_id to conflicting SemVer range (e.g. \"*\" or \"<2.0.0\"). Active matching mods emit FX-E102."
+      "description": "Declared incompatible mods mapped from mod_id to conflicting SemVer range (e.g. \"*\" or \"<2.0.0\"). If both are enabled, the one that loads first stays on and the other is switched off (FX-E209)."
     },
     "load_after": {
       "type": "array",

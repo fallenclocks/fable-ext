@@ -286,6 +286,75 @@ fn duplicate_mod_diagnostic(first: &ModCandidate, second: &ModCandidate) -> Diag
     )
 }
 
+/// A mod that an error switches off, from [`mods_to_disable`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModToDisable<'a> {
+    /// The mod to leave out.
+    pub mod_id: String,
+    /// The error that names it.
+    pub diagnostic: &'a Diagnostic,
+    /// For a conflict between two mods (`FX-E209`): the one that stays on.
+    pub kept: Option<&'a str>,
+}
+
+/// Which mods to leave out of the next check, given the errors of the last one. Callers repeat
+/// the check with these mods excluded until the list is empty.
+///
+/// Every mod an error names is left out, with two exceptions. Content record errors
+/// (`FX-E240` to `FX-E242`) drop the record only. For a conflict between two mods (`FX-E209`)
+/// the one that loads first stays on. Conflicts wait until no other error is left and are then
+/// settled one at a time in load order, so a mod is never left out because of another mod that
+/// does not load either.
+#[must_use]
+pub fn mods_to_disable<'a>(
+    diagnostics: &'a [Diagnostic],
+    load_order: &[String],
+    excluded: &BTreeSet<String>,
+) -> Vec<ModToDisable<'a>> {
+    let mut out = Vec::new();
+    let mut first_conflict: Option<(usize, ModToDisable<'a>)> = None;
+    for diagnostic in diagnostics {
+        if diagnostic.severity != Severity::Error
+            || matches!(
+                diagnostic.code,
+                ErrorCode::FxE240 | ErrorCode::FxE241 | ErrorCode::FxE242
+            )
+        {
+            continue;
+        }
+        if diagnostic.code == ErrorCode::FxE209 {
+            let mut active: Vec<(usize, &str)> = diagnostic
+                .mods
+                .iter()
+                .filter_map(|id| Some((load_order.iter().position(|l| l == id)?, id.as_str())))
+                .collect();
+            active.sort_unstable();
+            if let [(_, kept), .., (position, later)] = active[..] {
+                if first_conflict.as_ref().is_none_or(|(p, _)| position < *p) {
+                    let entry = ModToDisable {
+                        mod_id: later.to_owned(),
+                        diagnostic,
+                        kept: Some(kept),
+                    };
+                    first_conflict = Some((position, entry));
+                }
+                continue;
+            }
+        }
+        for id in diagnostic.mods.iter().filter(|id| !excluded.contains(*id)) {
+            out.push(ModToDisable {
+                mod_id: id.clone(),
+                diagnostic,
+                kept: None,
+            });
+        }
+    }
+    if out.is_empty() {
+        out.extend(first_conflict.map(|(_, entry)| entry));
+    }
+    out
+}
+
 /// Optional load-order source supplied to [`LoadOrderSolver::solve`].
 #[derive(Debug, Clone)]
 pub enum LoadOrderInput {
@@ -820,23 +889,22 @@ impl LoadOrderSolver {
                 }
             }
 
-            // Declared incompatibilities (`conflicts`): FX-E102 when a matching version is active.
+            // Declared incompatibilities (`conflicts`): FX-E209 when a matching version is active,
+            // so only the later of the two is switched off (see `mods_to_disable`).
             for (conflict_id, req_str) in &mf.conflicts {
                 if let Some(other_ver) = active_versions.get(conflict_id) {
                     if let Ok(req) = parse_semver_req("conflicts", req_str) {
                         if req.matches(other_ver) {
                             let mut diag = Diagnostic::new(
-                                ErrorCode::FxE102,
+                                ErrorCode::FxE209,
                                 Severity::Error,
-                                format!(
-                                    "Mod '{id}' declares an incompatibility with '{conflict_id}' ({req_str}, installed {other_ver})"
-                                ),
+                                format!("Mods '{id}' and '{conflict_id}' cannot be used together"),
                                 vec![id.clone(), conflict_id.clone()],
                                 format!(
-                                    "Mod '{id}' lists '{conflict_id}' ({req_str}) in manifest.json `conflicts`, and version {other_ver} is active."
+                                    "Mod '{id}' says it does not work with '{conflict_id}' ({req_str}), and version {other_ver} is installed. The one that loads first stays on."
                                 ),
                                 format!(
-                                    "Disable either '{id}' or '{conflict_id}', or install a version of '{conflict_id}' outside '{req_str}'."
+                                    "Choose one: switch '{id}' or '{conflict_id}' off, or install a version of '{conflict_id}' outside '{req_str}'."
                                 ),
                             );
                             if let Some(ref l) = loc {
