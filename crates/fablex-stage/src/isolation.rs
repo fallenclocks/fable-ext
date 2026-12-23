@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use fablex_bxml::check_mods_dir_with_discovery;
+use fablex_scene::solver::mods_to_disable;
 use fablex_scene::{
     Diagnostic, ErrorCode, ResolvedMod, SceneCheckOptions, SceneCheckOutcome, Severity,
 };
@@ -39,8 +40,8 @@ pub struct IsolatedScene {
 /// Runs [`fablex_bxml::check_mods_dir`] repeatedly, excluding the mods each error names, until no new mod
 /// needs disabling. Mods already in `base.excluded_mods` stay excluded.
 ///
-/// For conflicts between two mods (`FX-E209`), only the later mod in load order is disabled,
-/// since the earlier one made the claim first.
+/// For conflicts between two mods (`FX-E209`), only the later mod in load order is disabled
+/// (see [`mods_to_disable`]).
 #[must_use]
 pub fn check_with_isolation(mods_dir: &Path, base: &SceneCheckOptions) -> IsolatedScene {
     check_with_discovery(mods_dir, base, |_| {})
@@ -66,40 +67,41 @@ pub(crate) fn check_with_discovery(
             }
         });
         let mut newly: BTreeMap<String, DisabledMod> = BTreeMap::new();
-        let mut unattributed = Vec::new();
-
-        for diag in outcome
+        let unattributed = outcome
             .report
             .diagnostics
             .iter()
-            .filter(|d| d.severity == Severity::Error)
-        {
-            if is_content_record_error(diag.code) {
-                continue;
-            }
-            let culprits = culprits_for(diag, &outcome.report.load_order);
-            if culprits.is_empty() {
-                unattributed.push(diag.clone());
-                continue;
-            }
-            for id in culprits {
-                if options.excluded_mods.contains(&id) {
-                    continue;
-                }
-                newly
-                    .entry(id.clone())
-                    .and_modify(|d| {
-                        let code = diag.code.as_str().to_owned();
-                        if !d.codes.contains(&code) {
-                            d.codes.push(code);
-                        }
-                    })
-                    .or_insert_with(|| DisabledMod {
-                        mod_id: id,
-                        codes: vec![diag.code.as_str().to_owned()],
-                        reason: diag.what.clone(),
-                    });
-            }
+            .filter(|d| {
+                d.severity == Severity::Error
+                    && d.mods.is_empty()
+                    && !is_content_record_error(d.code)
+            })
+            .cloned()
+            .collect();
+        for found in mods_to_disable(
+            &outcome.report.diagnostics,
+            &outcome.report.load_order,
+            &options.excluded_mods,
+        ) {
+            let code = found.diagnostic.code.as_str().to_owned();
+            newly
+                .entry(found.mod_id.clone())
+                .and_modify(|d| {
+                    if !d.codes.contains(&code) {
+                        d.codes.push(code.clone());
+                    }
+                })
+                .or_insert_with(|| DisabledMod {
+                    mod_id: found.mod_id,
+                    codes: vec![code.clone()],
+                    reason: match found.kept {
+                        Some(kept) => format!(
+                            "{}. '{kept}' loads first, so it stays on",
+                            found.diagnostic.what
+                        ),
+                        None => found.diagnostic.what.clone(),
+                    },
+                });
         }
 
         if newly.is_empty() || passes > 256 {
@@ -114,24 +116,6 @@ pub(crate) fn check_with_discovery(
             disabled.push(entry);
         }
     }
-}
-
-fn culprits_for(diag: &Diagnostic, load_order: &[String]) -> Vec<String> {
-    if diag.mods.is_empty() || is_content_record_error(diag.code) {
-        return Vec::new();
-    }
-    if diag.code == ErrorCode::FxE209 && diag.mods.len() > 1 {
-        let latest = diag
-            .mods
-            .iter()
-            .filter_map(|m| load_order.iter().position(|l| l == m).map(|pos| (pos, m)))
-            .max_by_key(|(pos, _)| *pos)
-            .map(|(_, m)| m.clone());
-        if let Some(m) = latest {
-            return vec![m];
-        }
-    }
-    diag.mods.clone()
 }
 
 /// Content record problems (`FX-E240`..`FX-E242`) drop only the record or file at fault, so
@@ -243,26 +227,76 @@ mod tests {
         assert_eq!(result.outcome.report.load_order, vec!["healthy".to_owned()]);
     }
 
+    fn order(root: &Path, ids: &[&str]) {
+        let mods: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| serde_json::json!({ "mod_id": id, "enabled": true, "priority": i }))
+            .collect();
+        let file = serde_json::json!({
+            "schema_version": 1,
+            "generated_by": "cli",
+            "generated_at": "2026-01-01T00:00:00Z",
+            "mods": mods,
+        });
+        fs::write(root.join("fablex_load_order.json"), file.to_string()).unwrap();
+    }
+
+    fn run(root: &Path) -> (Vec<String>, Vec<DisabledMod>) {
+        let result = check_with_isolation(root, &SceneCheckOptions::default());
+        assert!(result.unattributed_errors.is_empty());
+        (result.outcome.report.load_order, result.disabled)
+    }
+
     #[test]
-    fn exclusive_conflict_disables_only_the_later_mod() {
-        let diag = Diagnostic::new(
-            ErrorCode::FxE209,
-            Severity::Error,
-            "conflict",
-            vec!["late".to_owned(), "early".to_owned()],
-            "why",
-            "fix",
+    fn a_declared_conflict_disables_only_the_later_mod() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_mod(
+            root,
+            "mod_a",
+            serde_json::json!({ "conflicts": { "mod_b": "*" } }),
         );
-        let order = vec!["early".to_owned(), "late".to_owned()];
-        assert_eq!(culprits_for(&diag, &order), vec!["late".to_owned()]);
-        let other = Diagnostic::new(
-            ErrorCode::FxE104,
-            Severity::Error,
-            "cycle",
-            vec!["a".to_owned(), "b".to_owned()],
-            "why",
-            "fix",
+        write_mod(root, "mod_b", serde_json::json!({}));
+        write_mod(root, "other", serde_json::json!({}));
+
+        let (loaded, disabled) = run(root);
+        assert_eq!(loaded, ["mod_a", "other"]);
+        assert_eq!(disabled.len(), 1);
+        assert_eq!(disabled[0].codes, ["FX-E209"]);
+        assert!(disabled[0].reason.contains("'mod_a' loads first"));
+
+        // The load order decides, not which mod declares the conflict.
+        order(root, &["mod_b", "mod_a", "other"]);
+        let (loaded, disabled) = run(root);
+        assert_eq!(loaded, ["mod_b", "other"]);
+        assert_eq!(disabled[0].mod_id, "mod_a");
+    }
+
+    #[test]
+    fn a_mod_is_not_disabled_because_of_one_that_does_not_load() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        // `mod_a` rules out `mod_b`, so nothing is in the way of `mod_c`. `mod_d` needs `mod_b`, so `mod_e` can load too.
+        write_mod(
+            root,
+            "mod_a",
+            serde_json::json!({ "conflicts": { "mod_b": "*" } }),
         );
-        assert_eq!(culprits_for(&other, &order).len(), 2);
+        write_mod(
+            root,
+            "mod_b",
+            serde_json::json!({ "conflicts": { "mod_c": "*" } }),
+        );
+        write_mod(root, "mod_c", serde_json::json!({}));
+        write_mod(
+            root,
+            "mod_d",
+            serde_json::json!({ "dependencies": { "mod_b": "*" }, "conflicts": { "mod_e": "*" } }),
+        );
+        write_mod(root, "mod_e", serde_json::json!({}));
+        let (loaded, disabled) = run(root);
+        assert_eq!(loaded, ["mod_a", "mod_c", "mod_e"]);
+        assert_eq!(disabled.len(), 2, "{disabled:?}");
     }
 }

@@ -1461,7 +1461,9 @@ pub fn game_update_notice(
     steam_build_id: Option<u64>,
     disabled_mods: usize,
 ) -> Option<String> {
-    if res.known_build {
+    // A table without any functions has nothing to catch up with, as in the previews from
+    // before the game is out. Calling that a game update would only worry the player.
+    if res.known_build || res.resolved.len() + res.failed.len() == 0 {
         return None;
     }
     let (build, table_hint) = steam_build_id.map_or_else(

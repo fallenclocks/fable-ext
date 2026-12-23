@@ -514,7 +514,13 @@ mod tests {
             zip(&game.dir.join(name), &[("Data/P.bxml", b"same")], None);
         }
         assert_eq!(game.read("Data/P.bxml"), found(b"same"));
-        zip(&game.dir.join("B.zip"), &[("Data/P.bxml", b"new!")], None);
+        let changed = game.dir.join("B.zip");
+        zip(&changed, &[("Data/P.bxml", b"new!")], None);
+        // The new file has the same size, and both writes can fall into one tick of the clock.
+        let later = std::time::SystemTime::now() + Duration::from_secs(5);
+        let file = fs::File::options().write(true).open(&changed).unwrap();
+        file.set_modified(later).unwrap();
+        drop(file);
         let why = reason(game.read("Data/P.bxml"));
         assert!(why.contains("A.zip") && why.contains("B.zip"), "{why}");
     }

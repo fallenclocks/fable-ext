@@ -780,7 +780,17 @@ pub struct DoctorArgs {
     /// Write a privacy-safe bug-report ZIP (redacted doctor report, logs, and lockfile;
     /// strictly excludes `crash.dmp` and scrubs local user profile paths). Optionally pass
     /// a destination `.zip` path; defaults to `<mods_dir>/_runtime/fablex_bug_bundle_<ts>.zip`.
-    #[arg(long, value_name = "PATH", num_args = 0..=1, default_missing_value = "")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        num_args = 0..=1,
+        default_missing_value = "",
+        // The default parser for paths refuses the empty value that a bare `--bundle` stands for.
+        value_parser = clap::builder::TypedValueParser::map(
+            clap::builder::OsStringValueParser::new(),
+            PathBuf::from
+        )
+    )]
     pub bundle: Option<PathBuf>,
     /// Internal helper used by `Start-FableExt-SafeMode.cmd` to atomically create
     /// `_config/safe_mode_once` without invoking PowerShell.

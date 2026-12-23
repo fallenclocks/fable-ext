@@ -34,6 +34,8 @@ pub const FX_W503_ANTI_CHEAT_FILES: &str = "FX-W503";
 
 /// Kill-switch file name inside `FableExtMods/_config/`.
 pub const KILL_SWITCH_FILE: &str = "DISABLE_FABLEX";
+/// The same with the ending Windows adds to new text files, and hides.
+pub const KILL_SWITCH_TXT_FILE: &str = "DISABLE_FABLEX.txt";
 /// Kill-switch environment variable (`1` disables).
 pub const KILL_SWITCH_ENV: &str = "FABLEX_DISABLE";
 
@@ -381,7 +383,11 @@ pub fn read_kill_switch(mods_dir: &Path, config: &SafetyConfig) -> Option<KillSw
     if std::env::var(KILL_SWITCH_ENV).as_deref() == Ok("1") {
         return Some(KillSwitchSource::Env);
     }
-    if mods_dir.join("_config").join(KILL_SWITCH_FILE).exists() {
+    let config_dir = mods_dir.join("_config");
+    if [KILL_SWITCH_FILE, KILL_SWITCH_TXT_FILE]
+        .iter()
+        .any(|name| config_dir.join(name).exists())
+    {
         return Some(KillSwitchSource::File);
     }
     config.kill_switch.then_some(KillSwitchSource::Config)

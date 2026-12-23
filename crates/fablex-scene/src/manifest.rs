@@ -541,7 +541,7 @@ pub struct ModManifest {
     pub dependencies: BTreeMap<String, String>,
     /// Optional mod dependencies ordered earlier and SemVer-checked when installed.
     pub optional_dependencies: BTreeMap<String, String>,
-    /// Declared incompatible mods mapped from `mod_id` to conflicting SemVer range (`FX-E102`).
+    /// Declared incompatible mods mapped from `mod_id` to conflicting SemVer range (`FX-E209`).
     pub conflicts: BTreeMap<String, String>,
     /// Soft ordering hints naming `mod_id`s that should load earlier when installed.
     pub load_after: Vec<String>,

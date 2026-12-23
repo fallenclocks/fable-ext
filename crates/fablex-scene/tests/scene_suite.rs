@@ -1878,7 +1878,7 @@ fn manifest_conflicts_load_before_and_schema_uri() {
         solved_cycle.diagnostics
     );
 
-    // 3. Declared `conflicts` matching active mod version emits FX-E102.
+    // 3. Declared `conflicts` matching active mod version emits FX-E209.
     let mod_a = json!({
         "schema_version": 1,
         "mod_id": "combat_a",
@@ -1901,8 +1901,8 @@ fn manifest_conflicts_load_before_and_schema_uri() {
         solved_conflict
             .diagnostics
             .iter()
-            .any(|d| d.code == ErrorCode::FxE102 && d.mods.contains(&"combat_a".to_owned())),
-        "expected FX-E102 conflict diagnostic, got: {:?}",
+            .any(|d| d.code == ErrorCode::FxE209 && d.mods.contains(&"combat_a".to_owned())),
+        "expected FX-E209 conflict diagnostic, got: {:?}",
         solved_conflict.diagnostics
     );
 

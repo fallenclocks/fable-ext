@@ -74,7 +74,7 @@ function modsOf(rec) {
 
 /**
  * @typedef {object} Summary
- * @property {string} source  'log', 'crash' or 'empty'
+ * @property {string} source  'log', 'crash', 'bundle', 'proxy' (proxy_boot.txt) or 'empty'
  * @property {string|null} fablexVersion
  * @property {{exe_version?: string, steam_build_id?: any, steam_app_id?: any, exe?: string}|null} gameBuild
  * @property {string} stage  plain words for how far the session got
@@ -430,11 +430,66 @@ export function formatPlainSummary(s) {
   return lines.join('\n');
 }
 
+/** What `version.dll` could not do, by Windows error number. Same causes as `fablex doctor`. */
+function explainLoadError(err) {
+  switch (err) {
+    case 2:
+    case 3:
+    case 126:
+      return 'FableExtMods/_bin/fablex_core.dll, or a file it needs, is missing. Your antivirus may have removed it. Extract the FableExt runtime zip into the game folder again.';
+    case 5:
+    case 225:
+      return 'Windows or your antivirus blocked FableExtMods/_bin/fablex_core.dll. Look in Windows Security > Protection history, restore the file and allow it.';
+    case 193:
+      return 'FableExtMods/_bin/fablex_core.dll is damaged. Extract the FableExt runtime zip into the game folder again.';
+    case 4551:
+      return 'Windows Smart App Control blocked FableExtMods/_bin/fablex_core.dll, because FableExt is not code-signed. See "Verifying downloads" in these docs.';
+    default:
+      return 'Windows could not load FableExtMods/_bin/fablex_core.dll. Extract the FableExt runtime zip into the game folder again.';
+  }
+}
+
+/**
+ * Reads `proxy_boot.txt`, the one line `version.dll` writes at each game start. It is the only
+ * file there is when FableExt itself could not be loaded.
+ * @param {string} text
+ * @returns {{ok: boolean, message: string}|null}  null when the text is something else
+ */
+export function readProxyBoot(text) {
+  const m = text.match(
+    /^\s*ts_unix=\d+ .*?\bload_err=(\d+) bootstrap_found=(\S+) bootstrap_rc=(\S+) core_path=/,
+  );
+  if (!m) return null;
+  const err = Number(m[1]);
+  if (err !== 0) {
+    return { ok: false, message: `FableExt did not start (Windows error ${err}). ${explainLoadError(err)}` };
+  }
+  if (m[2] === '0' || m[2] === 'false') {
+    return {
+      ok: false,
+      message:
+        'FableExt did not start: version.dll and fablex_core.dll are from different versions. Extract the FableExt runtime zip into the game folder again.',
+    };
+  }
+  if (m[3] === 'running') {
+    return { ok: false, message: 'FableExt was starting when the game closed or crashed. Look for a newer crash_report_*.zip.' };
+  }
+  if (m[3] !== '0') {
+    return { ok: false, message: 'FableExt was loaded but stopped while it started. fablex.jsonl in the same folder says why.' };
+  }
+  return { ok: true, message: 'version.dll loaded FableExt without problems. fablex.jsonl in the same folder has the rest.' };
+}
+
 /**
  * Summarizes pasted log text.
  * @param {string} text
  * @param {Array<any>} catalog
  */
 export function summarizeText(text, catalog) {
+  const proxy = readProxyBoot(text);
+  if (proxy) {
+    const summary = summarizeRecords([], catalog, { proxyBoot: text });
+    return { ...summary, source: 'proxy', stage: proxy.message, proxyOk: proxy.ok };
+  }
   return summarizeRecords(parseLines(text), catalog);
 }
