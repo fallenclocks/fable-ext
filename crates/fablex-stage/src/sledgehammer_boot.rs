@@ -280,6 +280,7 @@ pub fn fx_reason(reason: &GateReason, forces: ShMode) -> SafetyReason {
         GateReason::AntiCheatModule { modules } => {
             safety_gate::anti_cheat_reason(&modules.join(", "))
         }
+        GateReason::ModulesUnreadable => safety_gate::modules_unreadable_reason(),
         GateReason::AntiCheatFiles { files } => {
             safety_gate::anti_cheat_files_reason(&files.join(", "))
         }
@@ -495,6 +496,7 @@ mod tests {
                 },
                 "FX-E503",
             ),
+            (GateReason::ModulesUnreadable, "FX-E503"),
             (
                 GateReason::StoreBuild {
                     signals: vec![StoreSignal::PackagedProcess],
