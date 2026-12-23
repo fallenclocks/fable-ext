@@ -110,8 +110,7 @@ function FablexConfig.get(key, default) end
 ---@return table<string, FablexJsonValue>
 function FablexConfig.get_all() end
 
---- Stores a value (dotted keys allowed) and saves it to the player's override file
---- shortly after the call.
+--- Stores a value (dotted keys allowed) and saves it to the player's override file.
 --- Keys declared in config.ui.toml are checked and clamped; nil resets to the default.
 --- Raises an error for a value of the wrong type. Returns the value actually stored.
 ---@param key string
@@ -140,11 +139,9 @@ local FablexCoSave = {}
 ---@return FablexJsonValue
 function FablexCoSave.get(key) end
 
----Stores a JSON-like value in the co-save. It is written to disk when
+---Stores a JSON-like value in the co-save. It is written next to the game save when
 ---the game saves, and only this mod can read it.
 ---Raises an error if this mod is disabled for the current save.
----Number keys come back as strings unless the table is a list (1, 2, 3 with no gaps):
----after storing `{ [42] = true }`, read it with `t["42"]`.
 ---@param key string
 ---@param value FablexJsonValue
 function FablexCoSave.set(key, value) end
@@ -693,11 +690,7 @@ function FablexAddr.build_info() end
 ---a matching return type or `void`). IDs without a prototype are refused so registers
 ---are never silently corrupted; use a native plugin for wider signatures. Multiple
 ---Lua mods may hook the same ID and chain in load order (with one overlap warning).
----Callbacks run on the thread that called the function, which is often not the frame
----thread. In such a callback, use its arguments and `fablex.addr`, and pass everything
----else to `fablex.after(0, fn)`. One thread runs Lua at a time: a call that would have to
----wait too long goes on without the callback (`FX-W414`). The console's `hooks` command
----shows how often that happened.
+---Calls arriving off FableExt's frame thread pass straight through to `original`.
 --- Stability: Preview until verified in game (see stability policy).
 ---@param id string
 ---@param callback fun(args: any[], original: fun(...: any): any): any
@@ -1002,8 +995,6 @@ function fablex.every(seconds, callback, scope) end
 ---Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on.
 ---Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds,
 ---so heavy work can be spread across frames instead of stalling one.
----A task that uses up the mod's instructions for a frame is paused and continues next frame.
----That can happen between any two instructions, and the mod's other callbacks may run in between.
 ---@param fn fun()
 ---@param scope? "session"|"world" Session (default) lasts until VM replacement or unload. World work also ends on load or a new world.
 ---@return integer id pass to `fablex.cancel`
@@ -1481,7 +1472,7 @@ fablex.contracts = FablexContracts
 ---@class FablexActuatorOutcome
 ---@field status "accepted"|"unavailable"|"refused"
 ---@field persistence "ephemeral"|"vanilla_state"|"mod_state"
----@field reason? "invalid_argument"|"pure_phase"|"wrong_thread"|"suspended"|"isolation"
+---@field reason? "invalid_argument"|"pure_phase"|"suspended"|"isolation"
 ---@field detail? string
 ---@field result? FablexJsonValue
 
