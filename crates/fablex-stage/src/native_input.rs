@@ -214,6 +214,12 @@ mod tests {
         ));
         assert_eq!(host.input().unwrap().unwrap(), f, "same all frame");
 
+        // `all()` is the devices only; the cursor options must be named.
+        assert!(overlay.wants_cursor() && !overlay.holds_cursor());
+        let look = InputDevices::all() | InputDevices::HIDE_CURSOR | InputDevices::HOLD_CURSOR;
+        assert!(host.capture_input(look).unwrap());
+        assert!(!overlay.wants_cursor() && overlay.holds_cursor());
+
         host.release_input().unwrap();
         assert_eq!(overlay.effective_capture(), InputCaptureState::default());
     }
