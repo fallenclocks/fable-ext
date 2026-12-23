@@ -70,6 +70,27 @@ Add `bounty_bonus = 50` to `config.defaults.toml` so players can change it in th
 - **Seeded `math.random`:** each mod gets its own random number generator, seeded per session, so a recorded session (`fablex run --record-repro`) replays with the same numbers. `math.randomseed(x)` reseeds only your mod's generator. Don't use it for anything that must be unpredictable.
 - **Atomic Hot-Reload:** with `[dev] hot_reload = true` in `_config/fablex.toml` (or `fablex run --watch` outside the game), saving a file under `scripts/`, the mod's `config.defaults.toml` or its `_config/<mod_id>.toml` reloads that mod. The new scripts are syntax-checked first: if one has an error, the file and line are reported and the **previous version keeps running**. Otherwise the old VM's callbacks are detached and a fresh VM boots with zero leaked closures, then receives `on_init`, `on_world_pre_init` and `on_world_ready` again (only those the game has reached) and finally `on_reload()` if you define it.
 
+## Reading an error
+
+When a function of your mod fails, the log shows the variables it had at that moment, then the calls that led there:
+
+```text
+FX-E401: Lua runtime error in mod 'healer': runtime error: scripts/init.lua:4: attempt to perform arithmetic on a nil value (local 'amount') (The call was stopped.
+local variables:
+	scripts/init.lua:4: target = { hp = 80, name = "Rose" }, amount = nil, before = 80
+	scripts/init.lua:8: player = { hp = 80, name = "Rose" }
+stack traceback:
+	scripts/init.lua:4: in upvalue 'heal'
+	scripts/init.lua:8: in function 'on_world_ready')
+```
+
+Here `on_world_ready` called `heal(player)` without the second argument. `fablex run`, `fablex test` and the game's log all show this.
+
+- You see up to three calls, with up to 12 variables each. Long values are cut. Functions are left out.
+- The first line also has the variables from outside the function that it uses, such as a `local config` at the top of the file.
+- An error that your own `pcall` catches, or one in a coroutine that you made with `coroutine.create`, is yours to handle, so its variables are not shown.
+- The values end up in the log, and players share logs. Don't keep anything private in a variable.
+
 ## Strikes, suspension and quarantine
 
 A Lua error (`FX-E401`), a per-frame overrun (`FX-W410`), a host call FableExt refuses, or a run longer than `lua_limits.max_run_ms` (2 seconds by default) is a **strike**. The failing call is dropped and the mod keeps running.

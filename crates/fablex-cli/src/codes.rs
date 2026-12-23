@@ -348,7 +348,7 @@ pub const CATALOG: &[CodeHelp] = &[
     help!("FX-E401", Author, "A Lua mod hit an error",
         "A script mod hit an error, so FableExt skipped that one call. The game and other mods keep running. If the errors keep coming, FableExt pauses the mod for a while, and then turns it off until the game restarts.",
         ["Check the mod's Nexus page for an update.", "Disable the mod if it keeps happening.", REPORT],
-        "Fix the error at the file and line in the traceback. Three errors within 600 frames suspend the mod (FX-W430); repeated suspensions quarantine it. Hot reload starts it again with a clean record."),
+        "Fix the error at the file and line in the traceback; `local variables` shows the values there. Three errors within 600 frames suspend the mod (FX-W430); repeated suspensions quarantine it. Hot reload starts it again with a clean record."),
     help!("FX-E402", Author, "A Lua mod used too much memory or time and was turned off",
         "A script mod was using too much memory or slowing your game down too much, so FableExt turned it off until the game restarts to protect your game.",
         ["Check the mod's Nexus page for an update.", "Disable the mod if it keeps happening.", REPORT],

@@ -28,6 +28,7 @@ CORE_CRATES: tuple[str, ...] = (
     "fablex-addrlib",
     "fablex-scene",
     "fablex-character",
+    "fablex-lua-debug",
     "fablex-script",
     "fablex-cli",
 )

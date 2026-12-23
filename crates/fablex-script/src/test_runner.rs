@@ -16,10 +16,11 @@ use fablex_sdk::{CoSaveStore, PairingState};
 use mlua::{Function, Value};
 use serde::{Deserialize, Serialize};
 
+use crate::crash_locals;
 use crate::describe::{describe_quoted, first_difference};
 use crate::host::ScriptHost;
 use crate::mod_config::ConfigChangeSource;
-use crate::sandbox::{json_to_lua, lua_to_exact_json, lua_to_json, readable_error};
+use crate::sandbox::{json_to_lua, lua_to_exact_json, lua_to_json, readable_error, QuotaState};
 
 /// Result of running one `test(name, fn)` case inside a mod's Lua VM.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -391,13 +392,9 @@ impl ScriptHost {
             vm.lua
                 .load(source)
                 .set_name(format!("@{chunk_name}"))
-                .exec()
-                .map_err(|e| {
-                    format!(
-                        "{chunk_name}: {}",
-                        readable_error(&vm.quota, &e.to_string())
-                    )
-                })?;
+                .into_function()
+                .and_then(|file| crash_locals::call::<()>(&vm.lua, &file, ()))
+                .map_err(|e| format!("{chunk_name}: {}", failure_text(&vm.quota, &e)))?;
         }
 
         let mut results = Vec::new();
@@ -417,7 +414,7 @@ impl ScriptHost {
             let started = Instant::now();
             let outcome = {
                 let _quota = vm.quota.enter_call();
-                func.call::<()>(())
+                crash_locals::call::<()>(&vm.lua, &func, ())
             };
             let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
             match outcome {
@@ -431,12 +428,23 @@ impl ScriptHost {
                     name,
                     passed: false,
                     duration_ms,
-                    error: Some(readable_error(&vm.quota, &err.to_string())),
+                    error: Some(failure_text(&vm.quota, &err)),
                 }),
             }
         }
         Ok(results)
     }
+}
+
+/// The message of `error`, its local variables and its traceback.
+fn failure_text(quota: &QuotaState, error: &mlua::Error) -> String {
+    let text = error.to_string();
+    let locals = quota.locals_block(&text);
+    let text = match text.split_once("\nstack traceback:") {
+        Some((message, trace)) => format!("{message}\n{locals}stack traceback:{trace}"),
+        None => text,
+    };
+    readable_error(quota, &text)
 }
 
 #[cfg(test)]

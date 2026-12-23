@@ -9,6 +9,7 @@ members = [
     "crates/fablex-addrlib",
     "crates/fablex-scene",
     "crates/fablex-character",
+    "crates/fablex-lua-debug",
     "crates/fablex-script",
     "crates/forzatech-bridge",
     "crates/fablex-proxy",
@@ -38,6 +39,7 @@ fablex-spatial = { path = "crates/fablex-spatial" }
 fablex-bridge-api = { path = "crates/fablex-bridge-api" }
 fablex-addrlib = { path = "crates/fablex-addrlib" }
 fablex-scene = { path = "crates/fablex-scene" }
+fablex-lua-debug = { path = "crates/fablex-lua-debug" }
 fablex-character = { path = "crates/fablex-character" }
 fablex-script = { path = "crates/fablex-script" }
 forzatech-bridge = { path = "crates/forzatech-bridge" }

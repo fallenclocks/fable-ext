@@ -183,6 +183,10 @@ pub struct MockProblem {
     pub line: Option<u32>,
     /// Lua call stack, innermost call first.
     pub traceback: Vec<String>,
+    /// Local variables of the innermost calls, one line per call:
+    /// `scripts/init.lua:4: hp = nil, name = "x"`.
+    #[serde(default)]
+    pub locals: Vec<String>,
     /// Frame it happened in (0 = during load).
     pub frame: u64,
 }
@@ -190,12 +194,17 @@ pub struct MockProblem {
 impl MockProblem {
     /// Splits `text`, an error message that may end with a Lua traceback.
     fn new(mod_id: &str, code: &str, message: &str, text: &str, frame: u64) -> Self {
-        let mut lines = text.lines();
-        let traceback = lines
-            .by_ref()
-            .find(|l| l.trim() == "stack traceback:")
-            .map(|_| lines.map(|l| l.trim().to_owned()).collect())
-            .unwrap_or_default();
+        const TRACEBACK_HEADER: &str = "stack traceback:";
+        let after = |header: &'static str| {
+            text.lines()
+                .skip_while(move |l| l.trim() != header)
+                .skip(1)
+                .map(|l| l.trim().to_owned())
+        };
+        let locals = after(fablex_script::LOCALS_HEADER)
+            .take_while(|l| l != TRACEBACK_HEADER)
+            .collect();
+        let traceback = after(TRACEBACK_HEADER).collect();
         let place = [message, text].into_iter().find_map(script_line);
         Self {
             mod_id: mod_id.to_owned(),
@@ -204,6 +213,7 @@ impl MockProblem {
             file: place.as_ref().map(|(file, _)| file.clone()),
             line: place.map(|(_, line)| line),
             traceback,
+            locals,
             frame,
         }
     }
@@ -2352,11 +2362,22 @@ mod tests {
             (p.file.as_deref(), p.line),
             (Some("scripts/init.lua"), Some(2))
         );
-        assert_eq!(p.traceback.len(), 3, "{p:?}");
+        assert_eq!(p.traceback.len(), 2, "{p:?}");
         assert!(
-            p.traceback[2].ends_with("in function 'on_world_ready'"),
+            p.traceback[1].ends_with("in function 'on_world_ready'"),
             "{p:?}"
         );
+        assert_eq!(p.locals, ["scripts/init.lua:2: t = {}"]);
+
+        let dir = lua_mod(
+            tmp.path(),
+            "tasked",
+            "fablex.task(function()\n  local step = 1\n  fablex.wait(0.05)\n  step = step + 1\n  error('late')\nend)",
+        );
+        let report = run(&opts(vec![dir], &[]));
+        let p = &report.problems[0];
+        assert_eq!(p.locals, ["scripts/init.lua:5: step = 2"], "{p:?}");
+        assert_eq!(p.traceback.len(), 2, "{p:?}");
 
         let dir = lua_mod(tmp.path(), "typo", "\n\nlocal = 5");
         let report = run(&opts(vec![dir], &[]));

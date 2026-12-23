@@ -19,6 +19,7 @@ use mlua::{
 use serde_json::Value as JsonValue;
 
 use crate::character_lua::persistent_id_of;
+use crate::crash_locals;
 use crate::runtime::{HostShared, ModVmHandle};
 use crate::sandbox::json_to_lua;
 
@@ -133,7 +134,7 @@ fn lua_callback(
             if let (Some(host), Ok(json)) = (weak_host.upgrade(), lua_json(ev)) {
                 host.invoke_mod_callback(&weak_vm, |v| {
                     if let Some(f) = v.lookup_lua_callback(cb_token) {
-                        f.call::<()>(json_to_lua(&v.lua, &json)?)?;
+                        crash_locals::call::<()>(&v.lua, &f, json_to_lua(&v.lua, &json)?)?;
                     }
                     Ok(())
                 });

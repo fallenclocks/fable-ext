@@ -605,7 +605,7 @@ A script mod hit an error, so FableExt skipped that one call. The game and other
 2. Disable the mod if it keeps happening.
 3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
-*For the mod's author:* Fix the error at the file and line in the traceback. Three errors within 600 frames suspend the mod (FX-W430); repeated suspensions quarantine it. Hot reload starts it again with a clean record.
+*For the mod's author:* Fix the error at the file and line in the traceback; `local variables` shows the values there. Three errors within 600 frames suspend the mod (FX-W430); repeated suspensions quarantine it. Hot reload starts it again with a clean record.
 
 ### `FX-E402`: A Lua mod used too much memory or time and was turned off
 

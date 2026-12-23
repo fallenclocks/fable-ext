@@ -636,6 +636,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fablex-lua-debug"
+version = "0.1.0"
+dependencies = [
+ "mlua",
+]
+
+[[package]]
 name = "fablex-proxy"
 version = "0.1.0"
 dependencies = [
@@ -678,6 +685,7 @@ dependencies = [
  "fablex-addrlib",
  "fablex-bridge-api",
  "fablex-character",
+ "fablex-lua-debug",
  "fablex-scene",
  "fablex-script",
  "fablex-sdk",

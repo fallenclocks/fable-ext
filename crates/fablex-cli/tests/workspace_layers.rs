@@ -60,6 +60,7 @@ fn core_crates_have_zero_os_dx12_or_forbidden_deps() {
         "fablex-addrlib",
         "fablex-scene",
         "fablex-character",
+        "fablex-lua-debug",
         "fablex-script",
         "fablex-settings-menu",
         "fablex-cli",
@@ -120,6 +121,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
     let allowed: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::from([
         ("fablex-abi", BTreeSet::new()),
         ("fablex-formats", BTreeSet::new()),
+        ("fablex-lua-debug", BTreeSet::new()),
         ("fablex-sdk", BTreeSet::from(["fablex-abi"])),
         ("fablex-spatial", BTreeSet::from(["fablex-sdk"])),
         (
@@ -150,6 +152,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
                 "fablex-addrlib",
                 "fablex-scene",
                 "fablex-character",
+                "fablex-lua-debug",
             ]),
         ),
         (

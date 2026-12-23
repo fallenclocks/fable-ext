@@ -10,6 +10,8 @@ const MAX_ITEMS: usize = 32;
 const MAX_VISITED: usize = 1024;
 /// Characters written out per string inside a table.
 const MAX_STRING: usize = 200;
+/// Characters written out per variable in an error report.
+const MAX_VARIABLE: usize = 160;
 /// A value stops growing here.
 const MAX_TEXT: usize = 4096;
 
@@ -28,12 +30,28 @@ pub(crate) fn describe_quoted(value: &Value) -> String {
     out
 }
 
+/// A variable for an error report: short, on one line, and without running any code of the mod
+/// (a table's `__tostring`).
+pub(crate) fn describe_variable(value: &Value) -> String {
+    let mut out = String::new();
+    write_value_with(value, &mut Vec::new(), &mut out, false);
+    let mut text: String = out.chars().take(MAX_VARIABLE).collect();
+    if text.len() < out.len() {
+        text.push_str("...");
+    }
+    text.replace(['\n', '\r'], " ")
+}
+
 /// Every argument, separated by a space.
 pub(crate) fn describe_args(args: &MultiValue) -> String {
     args.iter().map(describe).collect::<Vec<_>>().join(" ")
 }
 
 fn write_value(value: &Value, parents: &mut Vec<usize>, out: &mut String) {
+    write_value_with(value, parents, out, true);
+}
+
+fn write_value_with(value: &Value, parents: &mut Vec<usize>, out: &mut String, use_tostring: bool) {
     match value {
         Value::Nil => out.push_str("nil"),
         Value::Boolean(b) => out.push_str(&b.to_string()),
@@ -47,7 +65,7 @@ fn write_value(value: &Value, parents: &mut Vec<usize>, out: &mut String) {
             }
             out.push_str(&format!("{text:?}"));
         }
-        Value::Table(t) => write_table(t, parents, out),
+        Value::Table(t) => write_table(t, parents, out, use_tostring),
         // A type with `__tostring`, else its type and address.
         other => match other.to_string() {
             Ok(text) => out.push_str(&text),
@@ -56,12 +74,12 @@ fn write_value(value: &Value, parents: &mut Vec<usize>, out: &mut String) {
     }
 }
 
-fn write_table(table: &Table, parents: &mut Vec<usize>, out: &mut String) {
+fn write_table(table: &Table, parents: &mut Vec<usize>, out: &mut String, use_tostring: bool) {
     let has_tostring = table
         .metatable()
         .and_then(|m| m.raw_get::<Value>("__tostring").ok())
         .is_some_and(|v| !v.is_nil());
-    if has_tostring {
+    if use_tostring && has_tostring {
         if let Ok(text) = Value::Table(table.clone()).to_string() {
             out.push_str(&text);
             return;
@@ -126,7 +144,7 @@ fn write_table(table: &Table, parents: &mut Vec<usize>, out: &mut String) {
             out.push_str(key);
             out.push_str(" = ");
         }
-        write_value(value, parents, out);
+        write_value_with(value, parents, out, use_tostring);
     }
     out.push_str(" }");
     parents.pop();

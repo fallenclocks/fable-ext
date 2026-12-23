@@ -17,6 +17,7 @@ use mlua::thread::ThreadStatus;
 use mlua::{Error as LuaError, Function, Lua, MultiValue, Result as LuaResult, Table, Value};
 
 use crate::bindings::{hook_arg_to_lua, lua_to_hook_param, lua_to_hook_return};
+use crate::crash_locals;
 use crate::runtime::{HostShared, ModVmHandle};
 use crate::sandbox::{in_frame_mode, install_thread_quota_hook_on_thread};
 
@@ -62,6 +63,7 @@ impl HookDriver {
             .load(DRIVER_SOURCE)
             .set_name("=fablex.addr.hook")
             .call((&mark, &direct))?;
+        let body = crash_locals::coroutine_body(lua, body)?;
         Ok(Self { body, mark, direct })
     }
 }
@@ -378,7 +380,9 @@ fn run_step(
         })?;
         driver.direct.raw_set(call_id, call)?;
         *entered = true;
-        let output = thread.resume::<MultiValue>(input);
+        let output = thread
+            .resume::<MultiValue>(input)
+            .map_err(|e| crash_locals::coroutine_error(lua, e));
         driver.direct.raw_set(call_id, Value::Nil)?;
         output
     })?;

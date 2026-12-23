@@ -24,6 +24,7 @@ FableExt strictly separates cross-platform core logic from Windows x64 / DirectX
 | :--- | :--- | :--- | :--- |
 | **T0** | `crates/fablex-abi` | Pure `#[repr(C)]` C ABI, `query_domain`, 6 `0.x-experimental` domain vtables, `cbindgen` header (`#![deny(missing_docs)]`) | Cross-platform |
 | **T0** | `crates/fablex-formats` | Zero-`unsafe` ForzaTech binary parsers/inspectors (`.modelbin`, `.swatchbin`/`.pb`, `.materialbin`, `.shaderbin`, `.bxml` read/write, `.str`, `.zip`/`.minizip`, `.slt`/SQLite) | Cross-platform |
+| **T0** | `crates/fablex-lua-debug` | Opens Lua's `debug` library for the host only, so crash reports can show local variables | Cross-platform |
 | **T0** | `crates/fablex-proxy` | FableExt's own `version.dll` / `winhttp.dll` proxy, for CI and self-test comparison runs; deferred post-loader-lock IAT bootstrap | Windows x64 (`cfg(windows)`) |
 | **T0** | `crates/fablex-proxy-sledgehammer` | The `version.dll` / `winhttp.dll` proxy that ships, built on Sledgehammer's `sledgehammer-proxy` | Windows x64 (`cfg(windows)`) |
 | **T0** | `tests/dummy-dx12-host` | Headless WARP DX12 + proxy + HDR resize + Lua hot-reload + SEH crash CI harness, and a made-up game that is as unhelpful as a real one (`--mode start-up`) | Windows x64 (`cfg(windows)`) |

@@ -32,8 +32,8 @@ Run these from this folder after each edit, and fix what they report before sayi
    machine-readable output).
 2. `fablex run . --expect "<text your change should log>"` runs the mod in a headless mock
    game (a quick check, not the real game) and exits non-zero if a script fails or the text never appears.
-   Add `--json` for a machine-readable report (`passed`, `problems` with file, line and call
-   stack, `warnings`, `logs`). Add `--save-reload` if the mod uses `fablex.cosave`: it saves and
+   Add `--json` for a machine-readable report (`passed`, `problems` with file, line, call
+   stack and local variables, `warnings`, `logs`). Add `--save-reload` if the mod uses `fablex.cosave`: it saves and
    loads once, so `on_save` and `on_load` run.
 3. `fablex check ..` validates the manifest, load order and Lua syntax.
 4. Errors start with a code such as `FX-E401`. Run `fablex explain FX-E401` for what it

@@ -54,6 +54,7 @@ JOB_PATTERNS: dict[str, tuple[str, ...]] = {
         "crates/fablex-spatial/**",
         "crates/fablex-scene/**",
         "crates/fablex-script/**",
+        "crates/fablex-lua-debug/**",
         "crates/fablex-bxml/**",
         "crates/fablex-character/**",
         "crates/fablex-settings-menu/**",
@@ -83,6 +84,7 @@ JOB_PATTERNS: dict[str, tuple[str, ...]] = {
         "crates/fablex-scene/**",
         "crates/fablex-bxml/**",
         "crates/fablex-script/**",
+        "crates/fablex-lua-debug/**",
         "crates/fablex-addrlib/**",
     ),
     "e2e": (

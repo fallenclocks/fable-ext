@@ -17,6 +17,7 @@ fablex-bridge-api.workspace = true
 fablex-scene.workspace = true
 fablex-character.workspace = true
 fablex-addrlib.workspace = true
+fablex-lua-debug.workspace = true
 mlua.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
