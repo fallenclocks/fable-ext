@@ -28,6 +28,23 @@ use crate::cosave::{CoSaveStore, COSAVE_EXTENSION};
 use crate::fs_util::atomic_write_file;
 use crate::pairing::hash_file_sha256;
 
+/// The names under which copies of a co-save that could not be used are kept, in the order they are
+/// used: `<slot>.<kind>`, then `<slot>.2.<kind>`, `<slot>.3.<kind>` and so on. `kind` is for example
+/// `fablex.corrupt`.
+pub fn numbered_backup_names(cosave: &Path, kind: &str) -> impl Iterator<Item = PathBuf> {
+    let slot = cosave.with_extension("");
+    let kind = kind.to_owned();
+    (1_u32..).map(move |n| {
+        let mut name = slot.file_name().unwrap_or_default().to_os_string();
+        if n > 1 {
+            name.push(format!(".{n}"));
+        }
+        name.push(".");
+        name.push(&kind);
+        slot.with_file_name(name)
+    })
+}
+
 /// Name of the co-save folder in `FableExtMods`.
 pub const COSAVE_FOLDER_NAME: &str = "_saves";
 /// File in each subfolder that holds the path of the folder with the game's saves.

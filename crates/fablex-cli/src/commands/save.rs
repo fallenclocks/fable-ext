@@ -1221,8 +1221,12 @@ fn cmd_recover(save_dir: &Path, apply: bool, json: bool) -> Result<ExitCode, Str
                 if apply {
                     if cosave_path.is_file() {
                         let corrupt_dest =
-                            cosave_path.with_file_name(format!("{cosave_name}.corrupt"));
-                        let _ = fs::rename(&cosave_path, &corrupt_dest);
+                            fablex_sdk::numbered_backup_names(&cosave_path, "fablex.corrupt")
+                                .find(|name| fs::symlink_metadata(name).is_err())
+                                .ok_or("no free backup name")?;
+                        fs::rename(&cosave_path, &corrupt_dest).map_err(|e| {
+                            format!("failed to keep '{}': {e}", cosave_path.display())
+                        })?;
                     }
                     let data = fs::read(newest_bak).map_err(|e| {
                         format!("failed reading backup '{}': {e}", newest_bak.display())

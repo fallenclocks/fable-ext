@@ -28,11 +28,7 @@ fn unread(f: Fixture, captured: bool) {
     let sidecar = seed(&f);
     let original = fs::read(&sidecar).unwrap();
     let backup = sidecar.with_extension("fablex.unread");
-    if captured {
-        fs::write(&backup, b"earlier backup").unwrap();
-    } else {
-        fs::create_dir(&backup).unwrap();
-    }
+    runtime::FAIL_BACKUPS.set(true);
     fs::create_dir(f.saves.join("sub")).unwrap();
     runtime::FAILED_BODY_READS.set(4);
     notify_game_loaded(&f.saves.join("sub/../b.sav")).unwrap();
@@ -47,11 +43,7 @@ fn unread(f: Fixture, captured: bool) {
     }
     fs::write(&f.b, b"changed world").unwrap();
     let result = notify_game_saved(&f.b);
-    if captured {
-        assert_eq!(fs::read(&backup).unwrap(), b"earlier backup");
-    } else {
-        assert!(backup.is_dir());
-    }
+    assert!(!backup.exists());
     assert_eq!(fs::read(&sidecar).unwrap(), original);
     assert_eq!(callbacks(), before);
     let error = result.unwrap_err();
@@ -69,7 +61,7 @@ fn unread(f: Fixture, captured: bool) {
     notify_game_loaded(&other).unwrap();
     mark("incoming");
     let before = callbacks();
-    fs::rename(&backup, f.saves.join("archived")).unwrap();
+    runtime::FAIL_BACKUPS.set(false);
     notify_game_saved(&f.b).unwrap();
     assert_eq!(callbacks(), before);
     assert_eq!(fs::read(&sidecar).unwrap(), original);
@@ -94,7 +86,7 @@ fn delayed_unread(f: Fixture, reason: Rejection) {
     let sidecar = seed(&f);
     let original = fs::read(&sidecar).unwrap();
     let backup = sidecar.with_extension("fablex.unread");
-    fs::write(&backup, b"older recovery").unwrap();
+    runtime::FAIL_BACKUPS.set(true);
     runtime::FAILED_BODY_READS.set(4);
     notify_game_loaded(&f.b).unwrap();
     let other = f.saves.join("other.sav");
@@ -104,7 +96,7 @@ fn delayed_unread(f: Fixture, reason: Rejection) {
         assert!(notify_game_saving(&f.b).unwrap_err().contains("backup"));
         fs::write(&f.b, b"late game write").unwrap();
         notify_game_loaded(&other).unwrap();
-        fs::rename(&backup, f.saves.join("archive")).unwrap();
+        runtime::FAIL_BACKUPS.set(false);
     } else {
         let mut incoming = CoSaveStore::new();
         incoming.set_save_hash(Some(fablex_sdk::hash_file_sha256(&other).unwrap()));
@@ -119,7 +111,7 @@ fn delayed_unread(f: Fixture, reason: Rejection) {
         });
         runtime::lock_runtime().as_mut().unwrap().test_persistence = Some(bridge.clone());
         assert!(notify_game_loaded(&other).is_err());
-        fs::rename(&backup, f.saves.join("archive")).unwrap();
+        runtime::FAIL_BACKUPS.set(false);
         *f.inventory.0.lock().unwrap() = vec![f.item.clone()];
         if matches!(reason, Rejection::Observer) {
             let observer = fablex_bridge_api::level0_save_observer();
@@ -217,11 +209,7 @@ fn corrupt(f: Fixture, body: bool) {
     fs::write(&sidecar, &damaged).unwrap();
     assert!(CoSaveStore::load_from_file(&sidecar).is_err());
     let backup = sidecar.with_extension("fablex.corrupt");
-    if body {
-        fs::write(&backup, b"older corruption").unwrap();
-    } else {
-        fs::create_dir(&backup).unwrap();
-    }
+    runtime::FAIL_BACKUPS.set(true);
     notify_game_loaded(&f.b).unwrap();
     let line = load_error(&f);
     assert!(line["moved_to"].is_null(), "{line}");
@@ -229,18 +217,54 @@ fn corrupt(f: Fixture, body: bool) {
         !line["message"].as_str().unwrap().contains("moved aside"),
         "{line}"
     );
-    if body {
-        assert_eq!(fs::read(&backup).unwrap(), b"older corruption");
-    }
+    assert!(!backup.exists());
     assert_eq!(fs::read(&sidecar).unwrap(), damaged);
     fs::write(&f.b, b"changed world").unwrap();
     assert!(notify_game_saved(&f.b).is_err());
     assert_eq!(fs::read(&sidecar).unwrap(), damaged);
-    fs::rename(&backup, f.saves.join("archived")).unwrap();
+    runtime::FAIL_BACKUPS.set(false);
     fs::write(&f.b, b"retried after corruption").unwrap();
     notify_game_saved(&f.b).unwrap();
     assert_eq!(fs::read(&backup).unwrap(), damaged);
     CoSaveStore::load_from_file(&sidecar).unwrap();
+}
+
+/// A second and a third damaged or unreadable file in one slot get a number, and saving goes on.
+fn backups_are_numbered(f: Fixture) {
+    let sidecar = seed(&f);
+    let kept = |kind: &str, n: usize| {
+        let name = fablex_sdk::numbered_backup_names(&sidecar, kind).nth(n);
+        fs::read(name.unwrap()).ok()
+    };
+    // Something else in the way must not stop it either.
+    fs::create_dir(sidecar.with_extension("fablex.corrupt")).unwrap();
+    for n in 1..4_usize {
+        let damaged = format!("damaged {n}");
+        fs::write(&sidecar, &damaged).unwrap();
+        notify_game_loaded(&f.b).unwrap();
+        let moved_to = load_error(&f)["moved_to"].as_str().unwrap().to_owned();
+        assert_eq!(fs::read(moved_to).unwrap(), damaged.as_bytes());
+        assert_eq!(kept("fablex.corrupt", n).unwrap(), damaged.as_bytes());
+        fs::write(&f.b, format!("world {n}")).unwrap();
+        notify_game_saved(&f.b).unwrap();
+        CoSaveStore::load_from_file(&sidecar).unwrap();
+    }
+    assert!(sidecar.with_file_name("b.sav.4.fablex.corrupt").is_file());
+
+    for n in 0..3_usize {
+        let original = fs::read(&sidecar).unwrap();
+        // The second load fails for the same file, which is kept once.
+        for _ in 0..2 {
+            runtime::FAILED_BODY_READS.set(4);
+            notify_game_loaded(&f.b).unwrap();
+            notify_game_saving(&f.b).unwrap();
+        }
+        fs::write(&f.b, format!("later world {n}")).unwrap();
+        notify_game_saved(&f.b).unwrap();
+        assert_eq!(kept("fablex.unread", n).unwrap(), original);
+        assert!(kept("fablex.unread", n + 1).is_none());
+        CoSaveStore::load_from_file(&sidecar).unwrap();
+    }
 }
 
 fn successful_backup(f: Fixture) {
@@ -602,8 +626,7 @@ fn archived_collision(f: Fixture, refusal: Refusal) {
 fn blocked_observer(f: Fixture) {
     let sidecar = seed(&f);
     let original = fs::read(&sidecar).unwrap();
-    let backup = sidecar.with_extension("fablex.unread");
-    fs::write(&backup, b"older recovery").unwrap();
+    runtime::FAIL_BACKUPS.set(true);
     runtime::FAILED_BODY_READS.set(4);
     notify_game_loaded(&f.b).unwrap();
     let observer = fablex_bridge_api::level0_save_observer();
@@ -616,7 +639,7 @@ fn blocked_observer(f: Fixture) {
     fs::write(&other, b"another world").unwrap();
     notify_game_loaded(&other).unwrap();
     mark("incoming");
-    fs::rename(&backup, f.saves.join("archive")).unwrap();
+    runtime::FAIL_BACKUPS.set(false);
     let before = callbacks();
     notify_game_saved(&f.b).unwrap();
     assert_eq!(callbacks(), before);
@@ -699,7 +722,9 @@ macro_rules! recovery_cases {
 
             #[test]
             fn cancelled_then_saved() {
-                run_isolated("cancelled", || run_cases($core, &[successful_backup]));
+                run_isolated("cancelled", || {
+                    run_cases($core, &[successful_backup, backups_are_numbered])
+                });
             }
 
             #[test]

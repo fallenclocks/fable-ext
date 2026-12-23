@@ -134,6 +134,9 @@ fn save_backup_restore_and_recover_workflows() {
     assert_eq!(dry_json["slots"][0]["status"], "corrupt_primary");
     assert!(stale_tmp.is_file(), "dry-run must not delete stale tmp");
 
+    // An earlier damaged file stays.
+    let earlier = rec_dir.join("hero.sav.fablex.corrupt");
+    std::fs::write(&earlier, b"earlier").unwrap();
     let applied = fablex_bin()
         .args([
             "save",
@@ -152,7 +155,8 @@ fn save_backup_restore_and_recover_workflows() {
     let app_json: Value = serde_json::from_slice(&applied.stdout).unwrap();
     assert_eq!(app_json["apply"], true);
     assert!(!stale_tmp.is_file(), "--apply removes stale .tmp");
-    assert!(rec_dir.join("hero.sav.fablex.corrupt").is_file());
+    assert_eq!(std::fs::read(&earlier).unwrap(), b"earlier");
+    assert!(rec_dir.join("hero.sav.2.fablex.corrupt").is_file());
     let restored_store = CoSaveStore::load_from_file(&primary).unwrap();
     assert_eq!(
         restored_store

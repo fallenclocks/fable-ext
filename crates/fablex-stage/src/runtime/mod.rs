@@ -3433,7 +3433,7 @@ pub use cosave::{
 #[cfg(test)]
 pub(crate) use cosave::{
     SaveWork, AFTER_PENDING_SYNC, BEFORE_BODY_RETRY, DURING_SAVE_HASH, FAILED_BODY_READS,
-    FAIL_NEXT_BACKUP_LINK, HASH_DELAY, SAVE_WORK,
+    FAIL_BACKUPS, FAIL_NEXT_BACKUP_LINK, HASH_DELAY, SAVE_WORK,
 };
 
 /// Number of runtime ticks since Stage 1 (Present-driven or manual).
