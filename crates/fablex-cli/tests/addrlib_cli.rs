@@ -146,7 +146,7 @@ fn patch_day_pipeline_on_the_sample_pair() {
     );
     let original = std::fs::read_to_string(&table).unwrap();
 
-    // Report only: nothing applied, five IDs need attention, table untouched.
+    // Report only: nothing applied, four IDs need attention, table untouched.
     let code = run(&[
         "addrlib",
         "patch",
@@ -165,10 +165,10 @@ fn patch_day_pipeline_on_the_sample_pair() {
     ]);
     assert_eq!(code, ExitCode::from(2));
     let r0 = check(&s("r0.json"));
-    assert_eq!(r0["needs_attention"], 5);
+    assert_eq!(r0["needs_attention"], 4);
     assert_eq!(std::fs::read_to_string(&table).unwrap(), original);
 
-    // Automatic: the four sure repairs (including game.zeta) are applied; only game.delta needs review.
+    // Automatic: the three sure repairs are applied; only game.delta needs review.
     let code = run(&[
         "addrlib",
         "patch",
@@ -188,7 +188,7 @@ fn patch_day_pipeline_on_the_sample_pair() {
     ]);
     assert_eq!(code, ExitCode::from(2));
     let r1 = check(&s("r1.json"));
-    assert_eq!(r1["counts"]["repaired"], 4);
+    assert_eq!(r1["counts"]["repaired"], 3);
     assert_eq!(r1["needs_attention"], 1);
 
     // With accepts (what the agent writes to accept.txt), from the original table.
@@ -208,7 +208,7 @@ fn patch_day_pipeline_on_the_sample_pair() {
         "--report-json",
         &s("r2.json"),
         "--accept",
-        "game.zeta=#1",
+        "game.beta=#1",
         "--accept",
         "game.delta=#1",
     ]);

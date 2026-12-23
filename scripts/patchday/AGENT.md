@@ -78,6 +78,8 @@ You may read those outputs yourself. Do not paste them into your notes.
   description. If you find exactly one function that matches, accept it as
   `ID=0xRVA` (function IDs only). Otherwise leave it out.
 - Data and vtable IDs can only be accepted by candidate number (`ID=#N`).
+- A broken `field_offset` ID never has candidates. Leave it out and name it in the notes, so the
+  maintainer can look for an instruction that reads the field on the new build.
 
 ## Outputs (in the run folder)
 
