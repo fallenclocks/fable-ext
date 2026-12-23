@@ -4,7 +4,7 @@
 //! Keeps all log I/O off the game's render thread using a `sync_channel` bounded in lines and
 //! in bytes. When the queue fills up under a logging storm, lines are dropped and counted, and
 //! a single summary line (`FX-W090`) is written as soon as space opens. Mod log lines may use
-//! only part of the byte limit, so a chatty mod cannot push out FableExt's own reports.
+//! only part of the byte limit and of the file, so a chatty mod cannot push out FableExt's own reports.
 
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
@@ -193,7 +193,7 @@ fn send_control_with_timeout(
 }
 
 enum LogCommand {
-    Line(String),
+    Line { text: String, from_mod: bool },
     Flush(SyncSender<()>),
     Stop(SyncSender<()>),
 }
@@ -221,15 +221,23 @@ struct ActiveSession {
 }
 
 impl ActiveSession {
-    /// Queues `line` without waiting, or counts it as dropped when more than `max_pending`
-    /// bytes would wait. Returns `false` only when the writer thread is gone.
-    fn queue(&self, line: String, max_pending: usize) -> bool {
+    /// Queues `line` without waiting, or counts it as dropped when more bytes than a line of this
+    /// kind may use would wait. Returns `false` only when the writer thread is gone.
+    fn queue(&self, line: String, from_mod: bool) -> bool {
         let bytes = line.len();
+        let max_pending = if from_mod {
+            MAX_PENDING_MOD_LOG_BYTES
+        } else {
+            MAX_PENDING_LOG_BYTES
+        };
         if !reserve(&self.pending_bytes, bytes, max_pending) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return true;
         }
-        match self.tx.try_send(LogCommand::Line(line)) {
+        match self.tx.try_send(LogCommand::Line {
+            text: line,
+            from_mod,
+        }) {
             Ok(()) => true,
             Err(err) => {
                 self.pending_bytes.fetch_sub(bytes, Ordering::AcqRel);
@@ -239,6 +247,86 @@ impl ActiveSession {
                 }
                 full
             }
+        }
+    }
+}
+
+/// One log file of a session that stops growing at a limit. Mod lines stop at three quarters of it,
+/// so that FableExt can still say what went wrong after a mod has filled its part.
+struct CappedFile {
+    out: BufWriter<File>,
+    written: u64,
+    max: u64,
+    mods_full: bool,
+    full: bool,
+}
+
+impl CappedFile {
+    fn new(file: File, max: u64) -> Self {
+        Self {
+            out: BufWriter::with_capacity(16 * 1024, file),
+            written: 0,
+            max,
+            mods_full: false,
+            full: false,
+        }
+    }
+
+    /// Writes `line`, or `notice` in its place when it is the first one that no longer fits.
+    fn write(&mut self, line: &str, from_mod: bool, notice: impl FnOnce(&str, u64) -> String) {
+        if self.full || (from_mod && self.mods_full) {
+            return;
+        }
+        let limit = if from_mod { self.max / 4 * 3 } else { self.max };
+        let needed = line.len() as u64 + 1;
+        if self.written.saturating_add(needed) <= limit {
+            if writeln!(self.out, "{line}").is_ok() {
+                self.written += needed;
+            }
+            return;
+        }
+        let text = if from_mod {
+            self.mods_full = true;
+            "Mods filled their part of the session log; further mod lines suppressed"
+        } else {
+            self.full = true;
+            "Session log size cap reached; further lines suppressed"
+        };
+        let _ = writeln!(self.out, "{}", notice(text, limit));
+        let _ = self.out.flush();
+    }
+}
+
+struct SessionFiles {
+    json: CappedFile,
+    text: Option<CappedFile>,
+}
+
+impl SessionFiles {
+    fn write(&mut self, line: &str, from_mod: bool) {
+        let line = &*fit_json_line(line);
+        self.json.write(line, from_mod, |message, limit| {
+            serde_json::json!({
+                "code": "FX-W091",
+                "level": "warn",
+                "component": "fablex-log",
+                "max_bytes": limit,
+                "message": message,
+            })
+            .to_string()
+        });
+        if let Some(text) = &mut self.text {
+            let plain = format_plain_log_line(line);
+            text.write(&plain, from_mod, |message, _| {
+                format!("[WARN] fablex-log: {message} (FX-W091)")
+            });
+        }
+    }
+
+    fn flush(&mut self) {
+        let _ = self.json.out.flush();
+        if let Some(text) = &mut self.text {
+            let _ = text.out.flush();
         }
     }
 }
@@ -346,67 +434,12 @@ pub(crate) fn start_session_with_limits(mods_dir: &Path, queue_capacity: usize, 
     let worker = std::thread::Builder::new()
         .name("fablex-log-writer".to_owned())
         .spawn(move || {
-            let mut writer = BufWriter::with_capacity(16 * 1024, file);
-            let mut text_writer = text_file.map(|f| BufWriter::with_capacity(16 * 1024, f));
-            let mut json_bytes_written = 0u64;
-            let mut json_cap_reached = false;
-            let mut text_bytes_written = 0u64;
-            let mut text_cap_reached = false;
-
-            let mut write_capped = |jw: &mut BufWriter<File>,
-                                    tw: &mut Option<BufWriter<File>>,
-                                    line: &str| {
-                let line = &*fit_json_line(line);
-                if !json_cap_reached {
-                    let needed = line.len() as u64 + 1;
-                    if json_bytes_written.saturating_add(needed) > max_bytes {
-                        json_cap_reached = true;
-                        let notice = serde_json::json!({
-                            "code": "FX-W091",
-                            "level": "warn",
-                            "component": "fablex-log",
-                            "max_bytes": max_bytes,
-                            "message": "Session log size cap reached; further lines suppressed",
-                        })
-                        .to_string();
-                        let _ = writeln!(jw, "{notice}");
-                        let _ = jw.flush();
-                    } else if writeln!(jw, "{line}").is_ok() {
-                        json_bytes_written = json_bytes_written.saturating_add(needed);
-                    }
-                }
-
-                if let Some(ref mut plain_w) = tw {
-                    if !text_cap_reached {
-                        let plain_line = format_plain_log_line(line);
-                        let needed = plain_line.len() as u64 + 1;
-                        if text_bytes_written.saturating_add(needed) > max_bytes {
-                            text_cap_reached = true;
-                            let _ = writeln!(
-                                plain_w,
-                                "[WARN] fablex-log: Session log size cap reached; further lines suppressed (FX-W091)"
-                            );
-                            let _ = plain_w.flush();
-                        } else if writeln!(plain_w, "{plain_line}").is_ok() {
-                            text_bytes_written = text_bytes_written.saturating_add(needed);
-                        }
-                    }
-                }
+            let mut files = SessionFiles {
+                json: CappedFile::new(file, max_bytes),
+                text: text_file.map(|file| CappedFile::new(file, max_bytes)),
             };
 
-            let flush_both = |jw: &mut BufWriter<File>, tw: &mut Option<BufWriter<File>>| {
-                let _ = jw.flush();
-                if let Some(ref mut plain_w) = tw {
-                    let _ = plain_w.flush();
-                }
-            };
-
-            type WriteCappedFn<'a> =
-                dyn FnMut(&mut BufWriter<File>, &mut Option<BufWriter<File>>, &str) + 'a;
-
-            let flush_dropped = |jw: &mut BufWriter<File>,
-                                 tw: &mut Option<BufWriter<File>>,
-                                 write_fn: &mut WriteCappedFn<'_>| {
+            let write_dropped = |files: &mut SessionFiles| {
                 let n = worker_dropped.swap(0, Ordering::AcqRel);
                 if n > 0 {
                     let drop_line = serde_json::json!({
@@ -415,89 +448,44 @@ pub(crate) fn start_session_with_limits(mods_dir: &Path, queue_capacity: usize, 
                         "component": "fablex-log",
                         "dropped": n,
                         "message": format!("{n} log line(s) dropped (too much was logged at once)"),
-                    })
-                    .to_string();
-                    write_fn(jw, tw, &drop_line);
+                    });
+                    files.write(&drop_line.to_string(), false);
                 }
             };
+            let write_line = |files: &mut SessionFiles, text: &str, from_mod: bool| {
+                write_dropped(files);
+                files.write(text, from_mod);
+                worker_pending.fetch_sub(text.len(), Ordering::AcqRel);
+            };
 
-            'worker: while let Ok(cmd) = rx.recv() {
-                match cmd {
-                    LogCommand::Line(line) => {
-                        flush_dropped(&mut writer, &mut text_writer, &mut write_capped);
-                        write_capped(&mut writer, &mut text_writer, &line);
-worker_pending.fetch_sub(line.len(), Ordering::AcqRel);
-                        // Batch any immediately queued lines, then flush when idle so
-                        // `fablex.jsonl` and `fablex.log` stay promptly visible on disk.
-                        while let Ok(next) = rx.try_recv() {
-                            match next {
-                                LogCommand::Line(l) => {
-                                    flush_dropped(
-                                        &mut writer,
-                                        &mut text_writer,
-                                        &mut write_capped,
-                                    );
-                                    write_capped(&mut writer, &mut text_writer, &l);
-worker_pending.fetch_sub(l.len(), Ordering::AcqRel);
-                                }
-                                LogCommand::Flush(ack) => {
-                                    flush_dropped(
-                                        &mut writer,
-                                        &mut text_writer,
-                                        &mut write_capped,
-                                    );
-                                    flush_both(&mut writer, &mut text_writer);
-                                    let _ = ack.send(());
-                                }
-                                LogCommand::Stop(ack) => {
-                                    while let Ok(pending) = rx.try_recv() {
-                                        if let LogCommand::Line(l) = pending {
-                                            flush_dropped(
-                                                &mut writer,
-                                                &mut text_writer,
-                                                &mut write_capped,
-                                            );
-                                            write_capped(&mut writer, &mut text_writer, &l);
-worker_pending.fetch_sub(l.len(), Ordering::AcqRel);
-                                        }
-                                    }
-                                    flush_dropped(
-                                        &mut writer,
-                                        &mut text_writer,
-                                        &mut write_capped,
-                                    );
-                                    flush_both(&mut writer, &mut text_writer);
-                                    let _ = ack.send(());
-                                    break 'worker;
-                                }
-                            }
+            while let Ok(first) = rx.recv() {
+                // Batch the lines that already wait, then flush when idle so `fablex.jsonl` and
+                // `fablex.log` stay promptly visible on disk.
+                let mut next = Some(first);
+                let mut stop = None;
+                while let Some(cmd) = next {
+                    match cmd {
+                        LogCommand::Line { text, from_mod } => {
+                            write_line(&mut files, &text, from_mod);
                         }
-                        // Lines dropped while this batch was written get their notice now, not
-                        // when something else is logged.
-                        flush_dropped(&mut writer, &mut text_writer, &mut write_capped);
-                        flush_both(&mut writer, &mut text_writer);
-                    }
-                    LogCommand::Flush(ack) => {
-                        flush_dropped(&mut writer, &mut text_writer, &mut write_capped);
-                        flush_both(&mut writer, &mut text_writer);
-                        let _ = ack.send(());
-                    }
-                    LogCommand::Stop(ack) => {
-                        while let Ok(pending) = rx.try_recv() {
-                            if let LogCommand::Line(line) = pending {
-                                flush_dropped(&mut writer, &mut text_writer, &mut write_capped);
-                                write_capped(&mut writer, &mut text_writer, &line);
-worker_pending.fetch_sub(line.len(), Ordering::AcqRel);
-                            }
+                        LogCommand::Flush(ack) => {
+                            write_dropped(&mut files);
+                            files.flush();
+                            let _ = ack.send(());
                         }
-                        flush_dropped(&mut writer, &mut text_writer, &mut write_capped);
-                        flush_both(&mut writer, &mut text_writer);
-                        let _ = ack.send(());
-                        break 'worker;
+                        LogCommand::Stop(ack) => stop = Some(ack),
                     }
+                    next = rx.try_recv().ok();
+                }
+                // Lines dropped while this batch was written get their notice now, not
+                // when something else is logged.
+                write_dropped(&mut files);
+                files.flush();
+                if let Some(ack) = stop {
+                    let _ = ack.send(());
+                    break;
                 }
             }
-            flush_both(&mut writer, &mut text_writer);
         })
         .ok();
 
@@ -520,7 +508,7 @@ pub(crate) fn enqueue_json(mods_dir: &Path, json_line: &str) {
     let sent = {
         let slot = active_slot().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(session) = slot.as_ref().filter(|s| s.mods_dir == mods_dir) {
-            session.queue(json_line.to_owned(), MAX_PENDING_LOG_BYTES)
+            session.queue(json_line.to_owned(), false)
         } else {
             false
         }
@@ -562,7 +550,7 @@ pub(crate) fn enqueue_mod_log(component: &str, mod_id: &str, level: &str, messag
         "message": clip_text(message, MAX_LOG_MESSAGE_BYTES),
     })
     .to_string();
-    session.queue(line, MAX_PENDING_MOD_LOG_BYTES);
+    session.queue(line, true);
 }
 
 /// Counts lines that were lost before they reached the writer, for the next `FX-W090`.
@@ -583,7 +571,7 @@ pub(crate) fn enqueue_active_raw(line: String) {
     let Some(session) = slot.as_ref() else {
         return;
     };
-    session.queue(line, MAX_PENDING_LOG_BYTES);
+    session.queue(line, false);
 }
 
 /// Flushes all queued log lines to disk, waiting up to [`FLUSH_TIMEOUT`].
@@ -817,7 +805,7 @@ mod tests {
         };
         let line = "x".repeat(64 * 1024);
         for _ in 0..200 {
-            assert!(session.queue(line.clone(), MAX_PENDING_MOD_LOG_BYTES));
+            assert!(session.queue(line.clone(), true));
         }
         assert_eq!(
             session.pending_bytes.load(Ordering::Acquire),
@@ -825,18 +813,18 @@ mod tests {
         );
         assert_eq!(session.dropped.load(Ordering::Acquire), 200 - 96);
         // FableExt's own report still gets through.
-        assert!(session.queue("report".into(), MAX_PENDING_LOG_BYTES));
+        assert!(session.queue("report".into(), false));
         assert_eq!(session.dropped.load(Ordering::Acquire), 200 - 96);
         assert_eq!(rx.try_iter().count(), 97);
 
         // One line over the whole limit is dropped, not queued.
-        assert!(session.queue("x".repeat(MAX_PENDING_LOG_BYTES + 1), MAX_PENDING_LOG_BYTES));
+        assert!(session.queue("x".repeat(MAX_PENDING_LOG_BYTES + 1), false));
         assert_eq!(session.dropped.load(Ordering::Acquire), 201 - 96);
 
         // A stopped writer hands the bytes back and says so.
         drop(rx);
         let before = session.pending_bytes.load(Ordering::Acquire);
-        assert!(!session.queue("late".into(), MAX_PENDING_LOG_BYTES));
+        assert!(!session.queue("late".into(), false));
         assert_eq!(session.pending_bytes.load(Ordering::Acquire), before);
     }
 
@@ -873,6 +861,27 @@ mod tests {
         assert!(line["message"].as_str().unwrap().len() <= MAX_LOG_MESSAGE_BYTES);
         let notice = lines.iter().find(|l| l["code"] == "FX-W090").unwrap();
         assert_eq!(notice["dropped"], 3);
+    }
+
+    #[test]
+    fn a_mod_that_fills_the_log_leaves_room_for_fableext() {
+        let _guard = crate::RUNTIME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        start_session_with_limits(dir.path(), 4096, 8192);
+        for i in 0..500 {
+            enqueue_mod_log("lua", "loud", "info", &format!("still here {i}"));
+        }
+        let error = r#"{"code":"FX-E403","level":"error","message":"Co-save write failed"}"#;
+        enqueue_json(dir.path(), error);
+        stop_active();
+        for name in [CURRENT_LOG_FILE, CURRENT_TEXT_LOG_FILE] {
+            let log = fs::read_to_string(dir.path().join("_runtime/logs").join(name)).unwrap();
+            assert!(log.contains("Co-save write failed"), "{log}");
+            assert_eq!(log.matches("FX-W091").count(), 1, "{log}");
+            assert!(log.len() < 8192);
+        }
     }
 
     #[test]
