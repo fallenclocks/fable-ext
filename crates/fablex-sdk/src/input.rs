@@ -36,20 +36,27 @@ use crate::keybind::Modifiers;
 
 bitflags::bitflags! {
     /// Input devices, for [`HostApi::capture_input`] and [`InputFrame::captured`].
+    ///
+    /// `all()` is the keyboard and the mouse. The cursor options ([`Self::HIDE_CURSOR`],
+    /// [`Self::HOLD_CURSOR`]) are never part of it: add them by name.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
     pub struct InputDevices: u32 {
         /// The keyboard.
         const KEYBOARD = FABLEX_INPUT_KEYBOARD;
         /// Mouse position, buttons and wheel.
         const MOUSE = FABLEX_INPUT_MOUSE;
-        /// With [`Self::MOUSE`]: FableExt draws no cursor, because the mod draws its own or
-        /// uses only [`InputFrame::mouse_motion`].
-        const HIDE_CURSOR = FABLEX_INPUT_HIDE_CURSOR;
-        /// With [`Self::MOUSE`]: the cursor stays where it is while
-        /// [`InputFrame::mouse_motion`] goes on, to turn a camera. FableExt from before this
-        /// flag refuses it.
-        const HOLD_CURSOR = FABLEX_INPUT_HOLD_CURSOR;
     }
+}
+
+// Outside the macro, so that `all()` does not turn them on.
+impl InputDevices {
+    /// With [`Self::MOUSE`]: FableExt draws no cursor, because the mod draws its own or
+    /// uses only [`InputFrame::mouse_motion`].
+    pub const HIDE_CURSOR: Self = Self::from_bits_retain(FABLEX_INPUT_HIDE_CURSOR);
+    /// With [`Self::MOUSE`]: the cursor stays where it is while
+    /// [`InputFrame::mouse_motion`] goes on, to turn a camera. FableExt from before this
+    /// flag refuses it.
+    pub const HOLD_CURSOR: Self = Self::from_bits_retain(FABLEX_INPUT_HOLD_CURSOR);
 }
 
 /// A mouse button.
