@@ -81,7 +81,7 @@
         "similarity": { "type": "integer", "minimum": 0, "maximum": 100 },
         "sources": { "type": "array", "items": { "enum": ["bytes", "strings", "neighbor", "manual"] } },
         "evidence": { "$ref": "#/$defs/words" },
-        "signatures": { "type": "array", "items": { "type": "object", "required": ["kind"], "properties": { "kind": { "enum": ["pattern", "string_ref", "vtable_slot"] } } } },
+        "signatures": { "type": "array", "items": { "type": "object", "required": ["kind"], "properties": { "kind": { "enum": ["pattern", "string_ref", "vtable_slot", "registered_name"] } } } },
         "notes": { "$ref": "#/$defs/words" }
       }
     }

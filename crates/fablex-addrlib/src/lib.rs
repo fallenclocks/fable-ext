@@ -53,6 +53,9 @@ pub use sledgehammer_discover::discover;
 /// Patch repair by comparing builds (from Sledgehammer).
 #[cfg(feature = "patch-tools")]
 pub use sledgehammer_discover::repair;
+/// Finding functions by the name the game registers them under (from Sledgehammer).
+#[cfg(feature = "patch-tools")]
+pub use sledgehammer_discover::{catalog, registered};
 /// Minimal, bounds-checked PE32+ (x64) image view (from Sledgehammer).
 pub use sledgehammer_scan::pe;
 /// MSVC x64 RTTI class enumeration (from Sledgehammer).

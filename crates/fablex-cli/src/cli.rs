@@ -1394,7 +1394,7 @@ pub enum AddrlibCommand {
     /// Find candidate functions in a game EXE and propose signatures for new IDs
     /// (release-day discovery). Reads the EXE on disk; never runs it.
     ///
-    /// Give exactly one of --grep, --string, --rva, --rtti or --self-check. Output holds
+    /// Give exactly one of --grep, --string, --name, --rva, --rtti or --self-check. Output holds
     /// RVAs, the game's own strings and short byte patterns: keep it on this PC, except
     /// for the signatures that go into the ID table pull request.
     Find {
@@ -1409,6 +1409,10 @@ pub enum AddrlibCommand {
         /// for the function when exactly one function references it.
         #[arg(long, group = "query")]
         string: Option<String>,
+        /// Name (or hash as `0x...`) that the game itself registers a function under, such
+        /// as a script function or console command: propose signatures for that function.
+        #[arg(long, group = "query")]
+        name: Option<String>,
         /// RVA inside a function (hex, `0x` optional): propose signatures for the
         /// function that contains it.
         #[arg(long, group = "query")]
@@ -1447,7 +1451,7 @@ pub enum AddrlibCommand {
         /// Most vtable slots listed by --rtti.
         #[arg(long, default_value_t = 64)]
         slots: u32,
-        /// Write the proposed signatures into a table as this ID (with --string or --rva).
+        /// Write the proposed signatures into a table as this ID (with --string, --name or --rva).
         #[arg(long, requires = "into")]
         emit_id: Option<String>,
         /// Description stored with --emit-id.
