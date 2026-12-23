@@ -169,6 +169,8 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---Stores a JSON-like value in the co-save. It is written to disk when\n\
          ---the game saves, and only this mod can read it.\n\
          ---Raises an error if this mod is disabled for the current save.\n\
+         ---Number keys come back as strings unless the table is a list (1, 2, 3 with no gaps):\n\
+         ---after storing `{{ [42] = true }}`, read it with `t[\"42\"]`.\n\
          ---@param key string\n\
          ---@param value FablexJsonValue\n\
          function FablexCoSave.set(key, value) end\n\n\

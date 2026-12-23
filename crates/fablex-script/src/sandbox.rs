@@ -1076,16 +1076,23 @@ pub(crate) fn classify_lua_error(
     let (what, why) = match err {
         LuaError::CallbackError { traceback, cause } => (
             format!("Lua runtime error in mod '{mod_id}': {cause}"),
-            format!("Mod '{mod_id}' threw an uncaught Lua runtime error and was quarantined.\nTraceback:\n{traceback}"),
+            format!("The call was stopped.\n{traceback}"),
         ),
         LuaError::SyntaxError { message, .. } => (
             format!("Lua syntax error in mod '{mod_id}'"),
             format!("Lua 5.4 syntax error in mod '{mod_id}': {message}"),
         ),
-        other => (
-            format!("Lua runtime error in mod '{mod_id}': {other}"),
-            format!("Mod '{mod_id}' failed during Lua execution and was quarantined: {other}"),
-        ),
+        // `mlua` puts the traceback at the end of the message.
+        _ => match msg.split_once("\nstack traceback:") {
+            Some((cause, trace)) => (
+                format!("Lua runtime error in mod '{mod_id}': {cause}"),
+                format!("The call was stopped.\nstack traceback:{trace}"),
+            ),
+            None => (
+                format!("Lua runtime error in mod '{mod_id}': {msg}"),
+                "The call was stopped.".to_owned(),
+            ),
+        },
     };
 
     let mut diag = Diagnostic::new(

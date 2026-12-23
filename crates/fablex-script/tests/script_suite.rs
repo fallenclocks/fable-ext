@@ -283,8 +283,9 @@ fn runtime_error_quarantines_only_offending_mod_and_detaches_callbacks() {
     assert_eq!(diags[0].code, ErrorCode::FxE401);
     assert_eq!(diags[0].mods, vec!["flaky_mod"]);
     assert!(
-        diags[0].why.contains("kaboom inside event") && diags[0].why.contains("flaky.lua"),
-        "expected traceback & file in '{}'",
+        diags[0].what.contains("kaboom inside event") && diags[0].why.contains("flaky.lua"),
+        "expected the cause in '{}' and the traceback in '{}'",
+        diags[0].what,
         diags[0].why
     );
 }

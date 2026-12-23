@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -1064,8 +1065,20 @@ struct Entry {
     try {
       f();
       return FablexStatus_Ok;
+    } catch (const std::exception& e) {
+      log_exception(e.what());
     } catch (...) {
-      return FablexStatus_ErrInternal;
+      log_exception("not a std::exception");
+    }
+    return FablexStatus_ErrInternal;
+  }
+
+  /// FableExt only sees a failed status, so the plugin logs what was thrown.
+  static void log_exception(const char* what) noexcept {
+    try {
+      const Host& host = static_cast<Plugin&>(instance()).host_;
+      if (host.valid()) host.error(std::string("uncaught C++ exception: ") + what);
+    } catch (...) {
     }
   }
 

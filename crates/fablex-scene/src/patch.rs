@@ -1073,6 +1073,8 @@ impl PatchDocument {
             };
             let fix = if newer_hint {
                 "Update FableExt if this mod targets a newer version, or fix the operation/field name to match schemas/patch.schema.json."
+            } else if !err_str.contains("selector") {
+                "Correct that field in the .patch.json file to match patch.schema.json."
             } else {
                 "Use attribute-keyed selectors ([@id='...']) instead of positional [N] indices and match patch.schema.json."
             };
