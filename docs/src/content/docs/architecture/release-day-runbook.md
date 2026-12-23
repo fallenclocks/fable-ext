@@ -213,7 +213,7 @@ IDs that Lua mods will hook (`fablex.addr.hook`) also need a `prototype` (argume
 The smallest set that can pass:
 
 1. A way to the player object: a `data` ID that holds its pointer, for example `world.player_singleton`. `addrlib find` cannot write one, so you need a disassembler for this and the [hand-written form](/reference/address-library/#globals-data-ids).
-2. A `field_offset` ID for health, for example `character.health`, and one for gold, for example `player.gold`. [Fields](/reference/address-library/#fields-field_offset-ids) shows what they look like and how to propose a signature. The [explorer](/reference/explorer/#release-day-survey) (F9) helps to find the player object.
+2. A `field_offset` ID for health, for example `character.health`, and one for gold, for example `player.gold`. [Fields](/reference/address-library/#fields-field_offset-ids) shows what they look like and how to propose signatures. **Gold needs two**, from two instructions that read it (`--also`), because mods can write it. So does health once `player.set_health` is in the table. The [explorer](/reference/explorer/#release-day-survey) (F9) helps to find the player object.
 3. The `gameplay` block that uses them:
 
    ```json nocheck

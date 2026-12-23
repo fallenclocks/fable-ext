@@ -183,6 +183,16 @@ fn audit(table: &super::IdTable, image: Option<&PeImage<'_>>, digest: Option<&st
             status,
         });
     }
+    let unchecked = table.written_fields_without_cross_check();
+    if !unchecked.is_empty() {
+        for id in &unchecked {
+            warnings.push(format!(
+                "{id}: mods can write through this field, but it has only one signature."
+            ));
+        }
+        blockers.push("Fields that mods can write need two different signatures.");
+        next.push("Find another instruction that reads each field and run addrlib find --rva <first> --field <offset> --also <second> --emit-id <id>.");
+    }
     if rows.iter().any(|r| r.status == "structural_only") {
         next.push("Use Sledgehammer to obtain a matching signature for this exact build. Verify that it uniquely identifies the recorded function start.");
     }

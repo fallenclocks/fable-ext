@@ -369,6 +369,34 @@ impl GameplayBindings {
         }
     }
 
+    /// Every `field_offset` ID that decides where a recipe changes the game: the field of
+    /// each setter, item and stat, and the pointer fields on the way to an object that is
+    /// written or handed to a game function that changes something.
+    ///
+    /// An item or stat field counts even though it can also be read, because mods can set it.
+    #[must_use]
+    pub fn written_fields<'a>(&'a self, ids: &Ids) -> BTreeSet<&'a str> {
+        let setters = self
+            .functions
+            .iter()
+            .filter(|(name, _)| GameplayOp::from_name(name).is_some_and(|op| !is_getter(op)))
+            .flat_map(|(_, recipe)| recipe.ids());
+        let bound = self
+            .items
+            .values()
+            .chain(self.stats.values())
+            .filter_map(|binding| match binding {
+                GameplayIdBinding::Field(f) => Some(f.ids()),
+                GameplayIdBinding::Id(_) => None,
+            })
+            .flatten();
+        setters
+            .chain(bound)
+            .filter(|id| ids.get(*id).is_some_and(|e| e.kind == IdKind::FieldOffset))
+            .map(String::as_str)
+            .collect()
+    }
+
     /// Every recipe that breaks a rule, by key (`functions.player.set_health`).
     fn problems(&self, ids: &Ids) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();

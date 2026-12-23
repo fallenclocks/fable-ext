@@ -110,6 +110,14 @@ impl MockWorld {
             &[0xF3, 0x0F, 0x10, 0x81],
             offsets.health,
         );
+        // A second function that reads health, for IDs with two signatures.
+        put_disp32(
+            &mut text,
+            0x220 + s,
+            &[0x40, 0x53, 0x48, 0x83, 0xEC, 0x20],
+            &[0xF3, 0x0F, 0x10, 0x89],
+            offsets.health,
+        );
         put_disp32(
             &mut text,
             0x240 + s,

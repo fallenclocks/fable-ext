@@ -1283,6 +1283,7 @@ fn assert_release_evidence(table: &Path, executables: [&Path; 2], mock: &Path) {
             .output()
             .unwrap();
         assert_eq!(out.status.success(), ok, "{out:?}");
+        String::from_utf8_lossy(&out.stderr).into_owned()
     };
     let bytes = fs::read(table).unwrap();
     let digest = format!("sha256:{}", sha256_hex(&bytes));
@@ -1353,6 +1354,35 @@ fn assert_release_evidence(table: &Path, executables: [&Path; 2], mock: &Path) {
             create(&report, true, false);
             fs::write(table, &bytes).unwrap();
 
+            // A mod could write through this field, and it has only one signature.
+            let mut unchecked = IdTable::load(table).unwrap();
+            unchecked.ids.insert(
+                "world.player".into(),
+                serde_json::from_value(json!({
+                    "kind": "data",
+                    "signatures": [{ "kind": "pattern", "pattern": "48 8B 05 11 22 33 44" }]
+                }))
+                .unwrap(),
+            );
+            unchecked.gameplay = serde_json::from_value(json!({ "items": { "fable:gold": {
+                "kind": "field", "object": ["world.player"], "field": "character.health"
+            } } }))
+            .unwrap();
+            fs::write(table, unchecked.to_json().unwrap()).unwrap();
+            let result = readiness(table, Some(exe), None, 2);
+            assert!(
+                result["blockers"]
+                    .to_string()
+                    .contains("two different signatures"),
+                "{result}"
+            );
+            assert!(
+                result["warnings"].to_string().contains("character.health"),
+                "{result}"
+            );
+            create(&report, true, false);
+            fs::write(table, &bytes).unwrap();
+
             let mut legacy = live.clone();
             legacy.as_object_mut().unwrap().remove("origin");
             fs::write(&report, legacy.to_string()).unwrap();
@@ -1419,6 +1449,21 @@ fn assert_release_evidence(table: &Path, executables: [&Path; 2], mock: &Path) {
             verify(false);
             fs::write(table, &bytes).unwrap();
             verify(true);
+            let mut written: Value = serde_json::from_slice(&bytes).unwrap();
+            written["ids"]["world.player"] = json!({
+                "kind": "data",
+                "signatures": [{ "kind": "pattern", "pattern": "48 8B 05 11 22 33 44" }]
+            });
+            written["gameplay"] = json!({ "items": { "fable:gold": {
+                "kind": "field", "object": ["world.player"], "field": "character.health"
+            } } });
+            fs::write(table, written.to_string()).unwrap();
+            let refused = verify(false);
+            assert!(
+                refused.contains("two different signatures: character.health"),
+                "{refused}"
+            );
+            fs::write(table, &bytes).unwrap();
         }
     }
 }

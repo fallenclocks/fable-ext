@@ -76,6 +76,7 @@ fn explore_an_exe_and_propose_a_field_id() {
     ]);
     assert!(ok, "{t}");
     assert!(t.contains("reads field +0x130"), "{t}");
+    assert!(t.contains("needs a second signature"), "{t}");
 
     // The proposed ID resolves on a patched build where the field moved.
     let moved = MockWorld::new(0x20, 0x40);
@@ -92,4 +93,64 @@ fn explore_an_exe_and_propose_a_field_id() {
         "game::Character",
     ]);
     assert!(ok && t.contains("+0x170  f32  character.health"), "{t}");
+}
+
+#[test]
+fn a_second_signature_catches_a_wrong_field() {
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = write_exe(tmp.path(), &MockWorld::new(0, 0));
+    let table = tmp.path().join("candidates.json");
+    let text = fablex_addrlib::testing::section_rva(0);
+    let (first, second) = (
+        format!("0x{:X}", text + 0x204),
+        format!("0x{:X}", text + 0x226),
+    );
+    let find = |also: &str| {
+        fablex(&[
+            "addrlib",
+            "find",
+            "--exe",
+            exe.to_str().unwrap(),
+            "--rva",
+            &first,
+            "--field",
+            "0x130",
+            "--also",
+            also,
+            "--emit-id",
+            "character.health",
+            "--owner",
+            "game::Character",
+            "--type",
+            "f32",
+            "--into",
+            table.to_str().unwrap(),
+        ])
+    };
+    let (ok, t) = find(&first);
+    assert!(!ok && t.contains("pick another instruction"), "{t}");
+    // This one reads max health, not health.
+    let (ok, t) = find(&format!("0x{:X}", text + 0x244));
+    assert!(!ok && t.contains("--also"), "{t}");
+    assert!(!table.exists());
+    let (ok, t) = find(&second);
+    assert!(ok && t.contains("(2 signatures)"), "{t}");
+    assert!(!t.contains("needs a second signature"), "{t}");
+
+    // The field moved, and one of the two readers now reads something else.
+    let table = fablex_addrlib::IdTable::load(&table).unwrap();
+    let resolve = |bytes: &[u8]| {
+        let image = fablex_addrlib::PeImage::from_file_bytes(bytes).unwrap();
+        fablex_addrlib::resolve(&table, "new", &image, &Default::default())
+    };
+    let mut bytes = MockWorld::new(0x20, 0x40).image_file();
+    assert_eq!(
+        resolve(&bytes).resolved["character.health"].rva.0,
+        0x170,
+        "both agree"
+    );
+    let reader = [0xF3, 0x0F, 0x10, 0x89, 0x70, 0x01, 0, 0];
+    let at = bytes.windows(8).position(|w| w == reader).unwrap();
+    bytes[at + 4] = 0x74;
+    assert!(!resolve(&bytes).resolved.contains_key("character.health"));
 }

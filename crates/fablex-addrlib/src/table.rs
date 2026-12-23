@@ -495,6 +495,22 @@ pub fn is_valid_id_name(name: &str) -> bool {
 pub use sledgehammer_scan::is_valid_sha256;
 
 impl IdTable {
+    /// Fields that a `gameplay` recipe writes through and that have fewer than two different
+    /// signatures. Nothing would notice if the only one found another field after an update,
+    /// and a mod would then write there.
+    #[must_use]
+    pub fn written_fields_without_cross_check(&self) -> Vec<String> {
+        self.gameplay
+            .written_fields(&self.ids)
+            .into_iter()
+            .filter(|id| {
+                let signatures = &self.ids[*id].signatures;
+                signatures.iter().all(|s| *s == signatures[0])
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// Creates an empty table at `table_version` 1.
     #[must_use]
     pub fn new(game: &str) -> Self {

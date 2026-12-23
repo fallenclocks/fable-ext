@@ -238,6 +238,13 @@ pub(super) fn verify(path: &Path, canaries: &Path, evidence: &Path) -> Result<()
     if table.ids.contains_key("recon.sample_function") {
         return Err("Remove recon.sample_function before release.".into());
     }
+    let unchecked = table.written_fields_without_cross_check();
+    if !unchecked.is_empty() {
+        return Err(format!(
+            "Fields that mods can write need two different signatures: {}. Add one with addrlib find --field --also.",
+            unchecked.join(", ")
+        ));
+    }
     let table_digest = digest(&bytes);
     for (sha, build) in &table.builds {
         let name = format!("{sha}.json");
