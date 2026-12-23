@@ -52,7 +52,7 @@ Nothing reaches players without the maintainer's merge. No game file ever enters
    ```
 
    Run it on the table as it was before patch day (`git checkout main -- data/addrlib/fablex-ids.json` first), so the numbers match the report. `ID=#N` picks candidate N from the report (1 is the best). `ID=0xRVA` names a function on the new build directly (function IDs only). Commit and push to the same branch.
-5. Run the in-game self-test with the new table (copy it to `FableExtMods\_bin\fablex-ids.json` in the self-test install, then `Run-SelfTest-Fable.cmd`) and post the report on the pull request. The **In-game test** check requires it for `data/addrlib/**`.
+5. Run `Run-SelfTest-Fable.cmd` from the pull request's own bundle (linked in its *Self-test bundle* comment) and post the report on the pull request. The **In-game test** check requires it for `data/addrlib/**`. It shows that FableExt still works on the new build. It uses its own stand-in table, so the new table itself is checked in the next step.
 6. Run the [gameplay tests](/architecture/gameplay-tests/) with the same table: `Run-GameplayTests-Fable.cmd -ThrowawaySave -IdTable <the new fablex-ids.json>`. `bench.compare` names everything that worked before the patch and no longer does. The `canary-report.json` in the run folder is the live canary for the next step.
 7. Record [live canaries and reviewed evidence for every supported build](/reference/address-library/#review-every-supported-build). Recheck older builds against the new table digest too.
 8. Merge. Within a few minutes the `ids-v<N>` release appears with the table, `supported-builds.json` and `SHA256SUMS.txt`.
