@@ -40,7 +40,7 @@ The transition event has `graph_id`, `mod_id`, `previous_state` (`nil` the first
 
 1. **Additive attachment.** Several mods may attach separate quest graphs to the same base-game quest stage, objective, or dialogue line without overwriting the base quest asset.
 2. **Co-save owned state.** A graph's active state and mod-owned flags (`<mod_id>:<flag>`) live only in the mod's co-save data. They follow the same version and parking rules as the rest of it, so nothing is lost if the mod is uninstalled and put back.
-3. **Effects are game actions.** Every `on_enter` and transition `effects` entry runs one of the actions behind [`fablex.act`](/reference/contracts/) (`AdjustGold`, `SpawnItem`, `SetWorldFlag`, `ShowToast` and so on), with the same checks. The new state is saved before the effects run, so an effect never runs twice.
+3. **Effects are game actions.** Every `on_enter` and transition `effects` entry runs one of the actions behind [`fablex.act`](/reference/contracts/) (`AdjustGold`, `SpawnItem`, `SetWorldFlag`, `ShowToast` and so on), with the same checks. A script of the same mod reads a flag that an effect set with `fablex.act.get_world_flag`. The new state is saved before the effects run, so an effect never runs twice.
 
 ## Example
 

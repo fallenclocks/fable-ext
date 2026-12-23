@@ -448,6 +448,9 @@ pub(crate) struct ModFrameState {
     pub fast_runs: u32,
     pub warned: bool,
     pub supervisor: Supervisor,
+    /// The world became ready while the mod was suspended, so it gets `on_world_ready` when it
+    /// runs again.
+    pub missed_world_ready: bool,
 }
 
 impl ModFrameState {

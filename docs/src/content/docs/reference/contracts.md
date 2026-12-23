@@ -80,5 +80,5 @@ Each call:
 | `SetNpcAttitude` | `actuator.set_npc_attitude` | `vanilla_state` | Finite attitude in `[-100, 100]`. |
 | `ShowToast` | `actuator.show_toast` | `ephemeral` | Core-implemented via runtime notices (always available). |
 | `PlayStockEmote` | `actuator.play_stock_emote` | `ephemeral` | Plays a stock emote by ID (paired with `actor_control` lease). |
-| `SetWorldFlag` | `actuator.set_world_flag` | `mod_state` (`<mod_id>:*`) / `vanilla_state` (`fable:*`) | Mod-owned flags are core-implemented in co-save; vanilla flags require bridge support. |
+| `SetWorldFlag` | `actuator.set_world_flag` | `mod_state` (`<mod_id>:*`) / `vanilla_state` (`fable:*`) | Mod-owned flags are core-implemented in co-save; vanilla flags require bridge support. Read your own flags back with `fablex.act.get_world_flag` or `HostApi::world_flag`. |
 | `RegisterInteractPrompt` | `actuator.register_interact_prompt` | `ephemeral` | Registers a world interaction prompt for `target_id`. |

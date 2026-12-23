@@ -55,8 +55,10 @@ The lifecycle callbacks are `on_register(host)`, `on_world_pre_init()`, `on_worl
 
 Two of them are easy to get wrong:
 
-- **Read save data in `on_world_ready`, not in `on_register`.** Plugins load before the main menu, when no save is loaded, so `cosave` has nothing yet. `on_world_ready` runs after each save the player loads.
-- **`on_unload` does not run when the player closes the game.** It runs only when FableExt unloads the plugin while the process goes on, as at the end of a `fablex run` session. Save data as you go.
+- **Read save data in `on_world_ready`, not in `on_register`.** Plugins load before the main menu, when no save is loaded, so `cosave` has nothing yet. `on_world_ready` runs after each save the player loads. If the plugin is suspended for its errors at that moment, the call comes when it runs again.
+- **`on_unload` does not run when the player closes the game.** It runs only when FableExt unloads the plugin while the process goes on, as at the end of a `fablex run` session. To write a file when the game closes, subscribe to [`fablex.game.closing`](/reference/abi-sdk-lua/#events-fableext-sends) in `on_register`. A crash does not send it, so keep progress in the co-save as you go.
+
+A script or an overlay window can show how the plugin is doing: [`fablex.mod.plugin_state`](/reference/lua/mod/#fablexmodplugin_state) returns `"running"`, `"suspended"`, `"quarantined"` or `"disabled"`.
 
 The [Rust tutorial](/tutorials/first-rust-mod/) builds a complete plugin, with config, co-saves and tests, step by step.
 

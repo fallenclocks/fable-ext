@@ -169,6 +169,28 @@ local out = fablex.act.set_world_flag("example:bridge_repaired", true)
 fablex.log.info("set_world_flag: " .. out.status)
 ```
 
+## `fablex.act.get_world_flag`
+
+```text
+fablex.act.get_world_flag(flag) -> boolean|integer|string|nil
+```
+
+Reads a world flag this mod set in the current save, by a script, a plugin or a quest file. Returns nil when the flag is not set. Raises an error for a flag of the game or another mod.
+
+| Argument | Type | Notes |
+| :--- | :--- | :--- |
+| `flag` | `string` | `<mod_id>:<flag>`, with the ID of this mod |
+
+**Returns:** `boolean|integer|string|nil`
+
+**Errors:** Raises an error for a flag of the game or another mod, and for text that is not `<mod_id>:<flag>`.
+
+```lua
+if not fablex.act.get_world_flag("example:bridge_repaired") then
+  fablex.log.info("the bridge is still broken")
+end
+```
+
 ## `fablex.act.register_interact_prompt`
 
 ```text

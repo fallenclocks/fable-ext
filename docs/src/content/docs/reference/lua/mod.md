@@ -43,6 +43,27 @@ if fablex.mod.is_mod_loaded("bounty_board") then
 end
 ```
 
+## `fablex.mod.plugin_state`
+
+```text
+fablex.mod.plugin_state(mod_id?) -> "running"|"suspended"|"quarantined"|"disabled"|nil
+```
+
+How the native plugin of a mod is doing: `"running"`, `"suspended"` (paused for a while after repeated errors), `"quarantined"` (off until the game restarts) or `"disabled"` (the mod is off for the loaded save). Returns nil when no plugin of that mod is loaded.
+
+| Argument | Type | Notes |
+| :--- | :--- | :--- |
+| `mod_id` | `string` | optional; Defaults to this mod |
+
+**Returns:** `"running"|"suspended"|"quarantined"|"disabled"|nil`
+
+```lua
+local state = fablex.mod.plugin_state("world_editor")
+if state == "suspended" or state == "quarantined" then
+  fablex.log.warn("the editor's plugin has failed (" .. state .. ")")
+end
+```
+
 ## `fablex.mod.has_domain`
 
 ```text

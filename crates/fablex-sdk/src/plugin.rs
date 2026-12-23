@@ -44,7 +44,8 @@ pub trait FablexPlugin: Send + 'static {
     }
 
     /// Invoked when a game world is active and ready: once for each save the player loads. The
-    /// co-save has that save's data.
+    /// co-save has that save's data. A plugin that is suspended at that moment gets this call
+    /// when it runs again.
     fn on_world_ready(&mut self) -> Result<(), SdkError> {
         Ok(())
     }
@@ -56,7 +57,7 @@ pub trait FablexPlugin: Send + 'static {
     }
 
     /// Invoked before the host unloads the plugin and drops this instance. Not invoked when the
-    /// player closes the game, so save anything that matters before that.
+    /// player closes the game: subscribe to the `fablex.game.closing` event for that.
     fn on_unload(&mut self) -> Result<(), SdkError> {
         Ok(())
     }

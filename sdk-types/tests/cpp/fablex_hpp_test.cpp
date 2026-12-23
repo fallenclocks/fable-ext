@@ -61,7 +61,9 @@ FablexStatus fake_config(void*, FablexStr, uint8_t* buf, size_t cap, size_t* len
   return copy_out(g_config, buf, cap, len);
 }
 
-FablexStatus fake_cosave_get(void*, FablexStr, FablexStr, uint8_t* buf, size_t cap, size_t* len) {
+FablexStatus fake_cosave_get(void*, FablexStr, FablexStr key, uint8_t* buf, size_t cap,
+                             size_t* len) {
+  if (fablex::view(key) == "__world_flag.act1Sgate") return copy_out("true", buf, cap, len);
   if (g_saved.empty()) return FablexStatus_ErrNotFound;
   return copy_out(g_saved, buf, cap, len);
 }
@@ -416,6 +418,11 @@ int main() {
   std::string big(1000, 'x');  // bigger than the first 256-byte buffer
   CHECK(h.cosave_set("k", big) == FablexStatus_Ok);
   CHECK(h.cosave_get("k") == std::optional<std::string>{big});
+
+  // World flags of this mod.
+  CHECK(h.world_flag("probe-mod:act1/gate") == std::optional<std::string>{"true"});
+  CHECK(!h.world_flag("other-mod:act1/gate").has_value());
+  CHECK(!h.world_flag("act1/gate").has_value());
 
   // Per-actor co-save.
   CHECK(h.cosave_actor_set(77, "mood", "calm") == FablexStatus_Ok);

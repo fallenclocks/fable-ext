@@ -292,7 +292,7 @@ fablex.events.off(sub)
 '''
 
 ["fablex.events.emit"]
-errors = "Raises an error for a payload that is not JSON-like, or when emits nested inside handlers go deeper than 16."
+errors = "Raises an error for a topic that only the game and FableExt send, for a payload that is not JSON-like, or when emits nested inside handlers go deeper than 16."
 example = '''
 fablex.events.emit("bounty_board:claimed", { gold = 100 })
 '''
@@ -324,6 +324,14 @@ fablex.log.info(#fablex.mod.active_mods() .. " mods loaded")
 example = '''
 if fablex.mod.is_mod_loaded("bounty_board") then
   fablex.log.info("bounty board found; turning on the integration")
+end
+'''
+
+["fablex.mod.plugin_state"]
+example = '''
+local state = fablex.mod.plugin_state("world_editor")
+if state == "suspended" or state == "quarantined" then
+  fablex.log.warn("the editor's plugin has failed (" .. state .. ")")
 end
 '''
 
@@ -1214,6 +1222,14 @@ fablex.log.info("play_stock_emote: " .. out.status)
 example = '''
 local out = fablex.act.set_world_flag("example:bridge_repaired", true)
 fablex.log.info("set_world_flag: " .. out.status)
+'''
+
+["fablex.act.get_world_flag"]
+errors = "Raises an error for a flag of the game or another mod, and for text that is not `<mod_id>:<flag>`."
+example = '''
+if not fablex.act.get_world_flag("example:bridge_repaired") then
+  fablex.log.info("the bridge is still broken")
+end
 '''
 
 ["fablex.act.register_interact_prompt"]

@@ -655,7 +655,9 @@ class Host {
 
   // ---- events & frame-thread marshaling -----------------------------------------------
 
-  /// Sends a JSON payload to every subscriber of `topic`, Lua or native.
+  /// Sends a JSON payload to every subscriber of `topic`, Lua or native. Start your topics with
+  /// your mod ID. Only the game and FableExt send `actor.*`, `config.changed`,
+  /// `world.time_skipped` and `fablex.*` other than `fablex.quest.event`.
   FablexStatus emit(std::string_view topic, std::string_view json = "null") const {
     if (!FABLEX_HOST_HAS(api_, emit_event)) return FablexStatus_ErrNotFound;
     return api_->emit_event(api_->host_ctx, str(mod_id_), str(topic), str(json));
@@ -1136,6 +1138,20 @@ class Host {
     });
   }
 
+  /// Reads this mod's own world flag as JSON (`true`, `3` or `"text"`), which a script, a quest
+  /// file or `actuate("SetWorldFlag", ...)` stored in the current save. `flag` is
+  /// `<mod_id>:<name>`. Returns `std::nullopt` when it is not set or is not a flag of this mod.
+  std::optional<std::string> world_flag(std::string_view flag) const {
+    const size_t colon = flag.find(':');
+    if (colon == std::string_view::npos || flag.substr(0, colon) != mod_id_) return std::nullopt;
+    // A co-save key cannot hold '/', so the host stores it as 'S'.
+    std::string key = "__world_flag." + std::string(flag.substr(colon + 1));
+    for (char& c : key) {
+      if (c == '/') c = 'S';
+    }
+    return cosave_get(key);
+  }
+
   // ---- content records & shared contracts ---------------------------------------------
 
   /// Reads one content record (`content/*.json`) as UTF-8 JSON, or `std::nullopt` if absent.
@@ -1327,13 +1343,15 @@ class Host {
 ///
 /// FableExt makes one object of your class. When it unloads the plugin, it calls on_unload and
 /// then destroys the object, while the host still works, so guards can be members. When the
-/// player closes the game, neither happens: save anything that matters before that.
+/// player closes the game, neither happens: subscribe to `fablex.game.closing` for that.
 class Plugin {
  public:
   virtual ~Plugin() = default;
   /// Called once after loading. Keep `host`: it stays valid until on_unload returns.
   virtual void on_register(Host& /*host*/) {}
   virtual void on_world_pre_init() {}
+  /// Once for each save the player loads. A plugin that is suspended at that moment gets this
+  /// call when it runs again.
   virtual void on_world_ready() {}
   /// Every frame, with the frame time in seconds.
   virtual void on_tick(float /*dt_seconds*/) {}

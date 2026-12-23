@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use fablex_scene::{ErrorCode, LuaLimits};
-use fablex_script::{FrameEvent, FrameSettings, ModVmStatus, ScriptHost};
+use fablex_script::{FrameEvent, FrameSettings, ModVmStatus, ScriptHost, SupervisorPolicy};
 use serde_json::json;
 
 const DT: f32 = 1.0 / 60.0;
@@ -1654,5 +1654,122 @@ fn cumulative_budget_starvation_reports_wait_frames_and_contributors() {
     assert!(
         !still_starved && recovered_wait < 10,
         "expected starved=false after contention cleared, got starved={still_starved}, max_wait_frames={recovered_wait}"
+    );
+}
+
+/// A script that was suspended when the player loaded a save hears of it once it runs again, but
+/// not while a later save is still loading.
+#[test]
+fn a_suspended_script_gets_the_world_ready_it_missed() {
+    let host = host();
+    host.set_supervisor_policy(SupervisorPolicy {
+        window_frames: 600,
+        strikes_to_suspend: 1,
+        suspend_frames: 10,
+        max_suspensions: 5,
+        forgive_frames: 36_000,
+    });
+    load(
+        &host,
+        "sleeper",
+        r#"
+        log, fail = {}, false
+        function on_world_ready() log[#log + 1] = "world" end
+        function on_tick()
+            if fail then fail = false error("boom") end
+            if log[#log] ~= "tick" then log[#log + 1] = "tick" end
+        end
+        "#,
+    );
+    let frames = |n: u32| {
+        for _ in 0..n {
+            host.run_frame(DT);
+        }
+    };
+    let suspend = || {
+        eval(&host, "sleeper", "(function() fail = true end)()");
+        frames(1);
+        assert_eq!(host.mod_status("sleeper"), Some(ModVmStatus::Suspended));
+    };
+    let log = || eval(&host, "sleeper", "table.concat(log, ' ')");
+
+    suspend();
+    host.play_world_ready();
+    frames(9);
+    assert_eq!(log(), json!(""), "still suspended");
+    frames(2);
+    assert_eq!(log(), json!("world tick"));
+
+    // The player loads another save, and the script resumes during the loading screen. The second
+    // suspension lasts twice as long.
+    suspend();
+    host.play_world_ready();
+    host.begin_world_load();
+    frames(21);
+    assert_eq!(host.mod_status("sleeper"), Some(ModVmStatus::Active));
+    assert_eq!(log(), json!("world tick"));
+    host.play_world_ready();
+    frames(1);
+    assert_eq!(log(), json!("world tick world tick"));
+}
+
+/// Handlers of the event and `on_shutdown` both run, and mods cannot send the event themselves.
+#[test]
+fn the_game_closing_event_reaches_scripts_and_cannot_be_faked() {
+    let host = host();
+    load(
+        &host,
+        "closer",
+        r#"
+        log = {}
+        fablex.events.on("fablex.game.closing", function() log[#log + 1] = "event" end)
+        function on_shutdown() log[#log + 1] = "shutdown" end
+        "#,
+    );
+    let refused = |topic: &str| {
+        let out = host
+            .eval_json_in_mod(
+                "closer",
+                "probe",
+                &format!(
+                    "local ok, err = pcall(fablex.events.emit, '{topic}', {{}})
+                     return {{ ok, tostring(err) }}"
+                ),
+            )
+            .unwrap();
+        let refused = out[0] == json!(false);
+        if refused {
+            assert!(out[1].as_str().unwrap().contains("reserved"), "{out}");
+        }
+        refused
+    };
+    for topic in [
+        "fablex.game.closing",
+        "fablex.game.loaded",
+        "fablex.game.saving",
+        "fablex.quest.transition",
+        "fablex.anything",
+        "config.changed",
+        "world.time_skipped",
+        "actor.died",
+    ] {
+        assert!(refused(topic), "{topic}");
+    }
+    for topic in [
+        "closer.done",
+        "fablex.quest.event",
+        "fablex.bench.result",
+        "fablex.selftest.result",
+        "fablex_tools.ready",
+        "config.changed_by_me",
+    ] {
+        assert!(!refused(topic), "{topic}");
+    }
+    assert_eq!(eval(&host, "closer", "#log"), json!(0));
+
+    host.game_closing();
+    assert_eq!(
+        eval(&host, "closer", "table.concat(log, ' ')"),
+        json!("event shutdown")
     );
 }

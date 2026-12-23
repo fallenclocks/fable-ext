@@ -2663,6 +2663,55 @@ mod tests {
         }
     }
 
+    /// The game may close from any thread, also when nothing was saved. A plugin then hears of it
+    /// and can still use the whole host API.
+    #[test]
+    fn a_plugin_hears_that_the_game_closes_from_another_thread() {
+        use std::sync::{Arc, Mutex};
+
+        run_isolated("exit_event", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[boot]\nstage1_fallback_seconds = 0\n",
+            )
+            .unwrap();
+            lua_mod(&mods_dir, "closer", "fablex.cosave.set('n', 7)");
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            forzatech_bridge::frame::on_present();
+
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let log = Arc::clone(&heard);
+            runtime::with_native_api_for_test(|api| {
+                let api = api.with_mod_id("closer").unwrap();
+                let host = api.keep().unwrap();
+                api.subscribe_event("fablex.game.closing", move |_, json| {
+                    let saved = host.api().and_then(|api| api.cosave()?.get("n"));
+                    log.lock()
+                        .unwrap()
+                        .push(format!("{json} {:?}", saved.unwrap()));
+                })
+                .unwrap();
+            });
+            let exit = || {
+                std::thread::spawn(forzatech_bridge::frame::on_process_exit)
+                    .join()
+                    .unwrap();
+            };
+            exit();
+            exit();
+            let _ = shutdown_runtime();
+            assert_eq!(
+                *heard.lock().unwrap(),
+                [format!("{{}} {:?}", Some(b"7".to_vec()))],
+                "once"
+            );
+        });
+    }
+
     /// `#268`: `fablex.log.info`, native `host->log`, and a post-boot timer Lua error (`FX-E401`)
     /// all land in `fablex.jsonl`, two launches rotate `fablex.prev.jsonl`, and heavy per-frame
     /// logging caps the in-memory console buffer at `MAX_CONSOLE_LOG_LINES`.
