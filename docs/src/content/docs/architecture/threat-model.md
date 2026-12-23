@@ -41,6 +41,7 @@ Each Lua mod runs in its own Lua state with limits on time and memory. A mod tha
 | Runs an endless loop next to a healthy mod | [`infinite_loop_is_quarantined_while_sibling_mod_keeps_running`](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-script/tests/sandbox_adversarial.rs) |
 | Uses up memory and the stack | [`memory_bomb_and_stack_overflow_are_contained`](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-script/tests/sandbox_adversarial.rs) |
 | Calls library functions that would never return | [`library_calls_that_never_return_are_cut_off`](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-script/tests/sandbox_adversarial.rs) |
+| Works on very long texts in a loop | [`slow_library_calls_run_out_of_time`](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-script/tests/sandbox_adversarial.rs) |
 | Sends a small table that is billions of values when written out | [`payloads_that_grow_in_conversion_are_refused`](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-script/tests/sandbox_adversarial.rs) |
 | Subscribes again and again without end | [`a_mod_that_keeps_subscribing_is_told_so`](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-script/tests/sandbox_adversarial.rs) |
 | Turns a mod off, then looks for anything it left behind | [`supervisor_escalated_quarantine_leaves_zero_residue_across_every_registry`](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-script/tests/quarantine_residue.rs) |
@@ -48,7 +49,7 @@ Each Lua mod runs in its own Lua state with limits on time and memory. A mod tha
 | Asks for a game address that isn't in the ID table | [`missing_id_disables_only_that_mod_and_its_dependents`](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-scene/tests/required_ids.rs) |
 | Loads a native plugin that keeps returning errors | [`failing_native_plugin_is_suspended_then_quarantined_and_its_detour_is_removed`](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-stage/src/native_loader/tests.rs) |
 
-**Where it stops:** time is counted in Lua instructions, so a mod that joins very long texts in a loop can still make the game stutter for seconds, unless its manifest sets `lua_limits.max_run_ms`. If a native plugin crashes, the game crashes too. FableExt writes a crash report that names the mod it was running. A mod with game memory access can also crash the game or damage a save.
+**Where it stops:** a mod that works on very long texts in a loop can still freeze the game for about 2 seconds before it is stopped, or longer if its manifest sets a higher `lua_limits.max_run_ms`. If a native plugin crashes, the game crashes too. FableExt writes a crash report that names the mod it was running. A mod with game memory access can also crash the game or damage a save.
 
 ### Sandboxed Lua mods can't reach your files, programs or network
 

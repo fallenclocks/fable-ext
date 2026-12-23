@@ -109,7 +109,11 @@ impl QuotaState {
             effective_memory_bytes: AtomicUsize::new(limits.max_memory_bytes),
             max_instructions,
             max_instructions_per_tick,
-            max_run_ms: u64::from(limits.max_run_ms.unwrap_or(0)),
+            max_run_ms: u64::from(
+                limits
+                    .max_run_ms
+                    .unwrap_or(fablex_scene::DEFAULT_LUA_MAX_RUN_MS),
+            ),
             frame_epoch: AtomicU64::new(0),
             frame_spent: AtomicU64::new(0),
             blocked_epoch: AtomicU64::new(0),
@@ -1045,6 +1049,17 @@ pub(crate) fn classify_lua_error(
                 ),
                 format!(
                     "Reduce retained allocations or increase `lua_limits.max_memory_bytes` in '{mod_id}/manifest.json'."
+                ),
+            )
+        } else if quota.tripped_slow_run.load(Ordering::Acquire) {
+            (
+                "time limit",
+                format!(
+                    "Mod '{mod_id}' ran for more than {} ms in one call and was quarantined.",
+                    quota.max_run_ms
+                ),
+                format!(
+                    "Move slow work out of the top-level script, or increase `lua_limits.max_run_ms` in '{mod_id}/manifest.json'."
                 ),
             )
         } else {

@@ -70,7 +70,7 @@ Add `bounty_bonus = 50` to `config.defaults.toml` so players can change it in th
 
 ## Strikes, suspension and quarantine
 
-A Lua error (`FX-E401`), a per-frame overrun (`FX-W410`), a host call FableExt refuses, or a run longer than `lua_limits.max_run_ms` (off by default) is a **strike**. The failing call is dropped and the mod keeps running.
+A Lua error (`FX-E401`), a per-frame overrun (`FX-W410`), a host call FableExt refuses, or a run longer than `lua_limits.max_run_ms` (2 seconds by default) is a **strike**. The failing call is dropped and the mod keeps running.
 
 - **Three strikes within 600 frames** (about 10 seconds at 60 fps) **suspend** the mod for 600 frames (`FX-W430`): its callbacks, timers and pipeline handlers are skipped and its [leases](/reference/leases/) are released, but everything it registered stays in place. It then resumes (`FX-I430`). Each later suspension lasts twice as long.
 - **After two suspensions**, the next three strikes **quarantine** the mod: everything it registered is detached until it is reloaded. Its co-save data is kept.
@@ -93,7 +93,7 @@ Lua runs on the **frame thread** (do not rely on which OS thread that is: ticks 
 
 The host samples instruction counts. Each task or coroutine resume reserves up to 63 instructions to cover work between samples. Tighter limits reduce the reservation. Frequent yields can exhaust the allowance early.
 
-Code outside frame delivery (top-level scripts, `on_init`, console commands) still gets the `max_instructions_per_call` limit.
+Code outside frame delivery (top-level scripts, `on_init`, console commands) still gets the `max_instructions_per_call` and `max_run_ms` limits. A top-level script or `on_init` that takes longer than 2 seconds needs a higher `max_run_ms` in the manifest (up to 60,000).
 
 **Spread heavy work across frames.** Instead of a big loop in `on_tick`, run it as a task:
 

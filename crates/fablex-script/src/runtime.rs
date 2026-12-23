@@ -1029,7 +1029,7 @@ impl HostShared {
                     took.as_secs_f64() * 1000.0,
                     vm.quota.max_run_ms
                 ),
-                "Avoid blocking host calls or long synchronous loops inside callbacks.",
+                "Avoid blocking host calls and long loops in callbacks, or set a higher lua_limits.max_run_ms in manifest.json.",
             );
             self.report_mod_fault(&vm, Fault::SlowRun, diag);
             return None;

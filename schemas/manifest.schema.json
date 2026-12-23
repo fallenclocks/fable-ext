@@ -339,7 +339,8 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 60000,
-          "description": "Optional hard wall-clock time limit per callback run in milliseconds (off by default). A run over the limit counts as a strike against the mod."
+          "default": 2000,
+          "description": "Wall-clock time limit per callback run in milliseconds. A run over the limit counts as a strike against the mod."
         }
       }
     },

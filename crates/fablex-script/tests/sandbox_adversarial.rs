@@ -217,6 +217,55 @@ fn library_calls_that_never_return_are_cut_off() {
     assert!(finalizer.as_str().unwrap().contains("__gc"), "{finalizer}");
 }
 
+/// Lua code counts one call as one instruction, so only the time limit stops this.
+#[test]
+fn slow_library_calls_run_out_of_time() {
+    let host = ScriptHost::with_mock_bridge();
+    host.load_inline_mod(
+        "slow",
+        "init.lua",
+        "local s = string.rep('a', 4e6)
+        function on_tick() for i = 1, 30000 do local r = #s:lower() end end",
+        None,
+        None,
+    )
+    .unwrap();
+    host.load_inline_mod(
+        "good",
+        "init.lua",
+        "ticks = 0 function on_tick() ticks = ticks + 1 end",
+        None,
+        None,
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let _ = host.run_frame(1.0 / 60.0);
+    // Stopping takes until the next look at the clock, which a loaded test machine can delay.
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+    let logs = host.logs();
+    assert!(
+        logs.iter()
+            .any(|l| l.message.contains("max_run_ms (2000 ms")),
+        "{logs:?}"
+    );
+    let _ = host.run_frame(1.0 / 60.0);
+    let ticks = host
+        .eval_json_in_mod("good", "check", "return ticks")
+        .unwrap();
+    assert!(ticks.as_u64().unwrap() >= 1);
+
+    // A script that is slow while it loads says which limit it hit.
+    let limits = fablex_scene::LuaLimits {
+        max_run_ms: Some(50),
+        ..Default::default()
+    };
+    let slow_load = "local s = string.rep('a', 4e6) for i = 1, 30000 do local r = #s:lower() end";
+    let refused = host
+        .load_inline_mod("slow_load", "init.lua", slow_load, Some(limits), None)
+        .unwrap_err();
+    assert!(refused.to_string().contains("time limit"), "{refused}");
+}
+
 #[test]
 fn payloads_that_grow_in_conversion_are_refused() {
     // 32 tables in Lua, four billion values when written out.
