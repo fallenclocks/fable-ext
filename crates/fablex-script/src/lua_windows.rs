@@ -218,6 +218,8 @@ struct WindowState {
     widgets: Vec<Widget>,
     events: std::collections::VecDeque<PendingEvent>,
     dropped_events: u64,
+    /// Callbacks of replaced widget lists, kept until the clicks waiting for them are delivered.
+    retired: Vec<u64>,
 }
 
 impl WindowState {
@@ -227,6 +229,16 @@ impl WindowState {
             self.dropped_events += 1;
         }
         self.events.push_back(ev);
+    }
+
+    /// Takes the retired callbacks that no waiting event needs.
+    fn take_unused_callbacks(&mut self) -> Vec<u64> {
+        let events = &self.events;
+        let (waiting, unused) = std::mem::take(&mut self.retired)
+            .into_iter()
+            .partition(|token| events.iter().any(|ev| ev.token == *token));
+        self.retired = waiting;
+        unused
     }
 
     /// Draws every widget once. Runs on the render thread with the state locked; no Lua.
@@ -435,14 +447,6 @@ impl LuaWindow {
         self.registry_live()
             .is_some_and(|reg| reg.is_window_open(&self.full_id))
     }
-
-    fn callback_tokens(&self) -> Vec<u64> {
-        let mut out = Vec::new();
-        for w in &lock(&self.state).widgets {
-            w.collect_callback_tokens(&mut out);
-        }
-        out
-    }
 }
 
 /// Delivers queued window events to the mod's callbacks. Called from the mod's tick.
@@ -482,6 +486,10 @@ pub(crate) fn deliver_window_events(v: &ModVmHandle) -> LuaResult<()> {
                     crash_locals::call::<()>(&v.lua, &f, (text, submitted))?
                 }
             }
+        }
+        let unused = lock(&win.state).take_unused_callbacks();
+        for token in unused {
+            v.release_lua_value(token);
         }
     }
     Ok(())
@@ -1124,12 +1132,14 @@ fn window_object(lua: &Lua, vm: &Arc<ModVmHandle>, win: &Arc<LuaWindow>) -> LuaR
             for pw in parsed {
                 widgets.push(pw.materialize(&vm)?);
             }
-            let old_tokens = w.callback_tokens();
-            {
+            let unused = {
                 let mut st = lock(&w.state);
-                st.widgets = widgets;
-            }
-            for t in old_tokens {
+                for old in std::mem::replace(&mut st.widgets, widgets) {
+                    old.collect_callback_tokens(&mut st.retired);
+                }
+                st.take_unused_callbacks()
+            };
+            for t in unused {
                 vm.release_lua_value(t);
             }
             Ok(())
@@ -1204,10 +1214,14 @@ fn window_object(lua: &Lua, vm: &Arc<ModVmHandle>, win: &Arc<LuaWindow>) -> LuaR
         lua.create_function(move |_, _this: Value| {
             let vm = upgrade(&weak)?;
             w.unregister();
-            for t in w.callback_tokens() {
+            let state = std::mem::take(&mut *lock(&w.state));
+            let mut tokens = state.retired;
+            for widget in &state.widgets {
+                widget.collect_callback_tokens(&mut tokens);
+            }
+            for t in tokens {
                 vm.release_lua_value(t);
             }
-            lock(&w.state).widgets.clear();
             lock(&vm.ui_windows).retain(|x| !Arc::ptr_eq(x, &w));
             Ok(())
         })?,
@@ -1532,6 +1546,21 @@ mod tests {
             ]
         );
         assert_eq!(st.widgets[1].kind, WidgetKind::Checkbox { value: true });
+    }
+
+    #[test]
+    fn replaced_callbacks_go_once_no_click_waits_for_them() {
+        let mut st = WindowState::default();
+        st.push_event(PendingEvent {
+            token: 1,
+            value: EventValue::Click,
+        });
+        st.retired = vec![1, 2];
+        assert_eq!(st.take_unused_callbacks(), vec![2]);
+        assert_eq!(st.take_unused_callbacks(), Vec::<u64>::new());
+        st.events.clear();
+        assert_eq!(st.take_unused_callbacks(), vec![1]);
+        assert_eq!(st.retired, Vec::<u64>::new());
     }
 
     #[test]

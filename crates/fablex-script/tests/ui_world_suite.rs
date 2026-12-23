@@ -221,6 +221,49 @@ fn set_widgets_keeps_values_and_set_does_not_fire() {
 }
 
 #[test]
+fn a_click_waiting_for_the_tick_survives_a_new_widget_list() {
+    let (_bridge, reg, host) = host();
+    host.load_inline_mod(
+        "shop",
+        "main.lua",
+        r#"
+            bought = {}
+            win = fablex.ui.create_window{ id = "shop", title = "Shop", open = true }
+            function show(day)
+                win:set_widgets{
+                    { type = "button", id = "buy", label = "Buy",
+                      on_click = function() bought[#bought + 1] = day end },
+                }
+            end
+            show(1)
+        "#,
+        None,
+        None,
+    )
+    .unwrap();
+    let click_buy = || {
+        let mut ui = RecordingUi::new();
+        ui.click("Buy");
+        draw(&reg, &mut ui);
+    };
+
+    click_buy();
+    eval(&host, "shop", "show(2) show(3)");
+    host.run_frame(1.0 / 60.0);
+    assert_eq!(eval(&host, "shop", "return bought"), json!([1]));
+
+    click_buy();
+    host.run_frame(1.0 / 60.0);
+    assert_eq!(eval(&host, "shop", "return bought"), json!([1, 3]));
+
+    // A click on a window that is gone does nothing.
+    click_buy();
+    eval(&host, "shop", "win:destroy()");
+    host.run_frame(1.0 / 60.0);
+    assert_eq!(eval(&host, "shop", "return bought"), json!([1, 3]));
+}
+
+#[test]
 fn bad_specs_and_widgets_are_reported_clearly() {
     let (_bridge, _reg, host) = host();
     host.load_inline_mod(
