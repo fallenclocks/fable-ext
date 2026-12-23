@@ -979,3 +979,186 @@ mod config_merge_tests {
         assert_eq!(list[0]["gather"], "sum");
     }
 }
+
+/// A mod that ships a native plugin and Lua scripts under one mod ID.
+#[cfg(test)]
+mod plugin_and_scripts_tests {
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use fablex_addrlib::Addressing;
+    use fablex_bridge_api::{
+        EngineBridge, GameBuildInfo, HookContext, HookPoint, MockEngineBridge,
+    };
+    use fablex_scene::{ModManifest, ResolvedMod};
+    use fablex_script::{ScriptHost, ScriptHostOptions};
+    use fablex_sdk::{CoSaveStore, HostApi, LeaseEvent, LeaseSpec};
+    use serde_json::json;
+
+    use super::{NativeHostContext, NativePluginManager};
+    use crate::addressing::{set_active, AddressingHost, HookBackend};
+
+    const MOD: &str = "editor";
+
+    struct TestHookBackend;
+    impl HookBackend for TestHookBackend {
+        fn create(&self, target: usize, _detour: usize) -> Result<usize, String> {
+            Ok(target)
+        }
+        fn enable(&self, _target: usize) -> Result<(), String> {
+            Ok(())
+        }
+        fn disable(&self, _target: usize) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn resolved_mod(dir: &std::path::Path, lua: &str) -> ResolvedMod {
+        let mod_dir = dir.join(MOD);
+        std::fs::create_dir_all(mod_dir.join("scripts")).unwrap();
+        std::fs::write(mod_dir.join("scripts/main.lua"), lua).unwrap();
+        let manifest = json!({
+            "schema_version": 1,
+            "mod_id": MOD,
+            "name": "Editor",
+            "version": "1.0.0",
+            "abi_version": format!(
+                "{}.{}",
+                fablex_abi::FABLEX_ABI_MAJOR,
+                fablex_abi::FABLEX_ABI_MINOR
+            ),
+        });
+        ResolvedMod {
+            mod_id: MOD.to_owned(),
+            priority: 0,
+            manifest: ModManifest::from_json_value(manifest, Some(MOD), None).unwrap(),
+            mod_dir: Some(mod_dir),
+            real_path: None,
+            source_mod_name: None,
+        }
+    }
+
+    /// Starting, reloading or losing one part of a mod must not undo what the other part
+    /// registered.
+    #[test]
+    #[allow(unsafe_code)]
+    fn each_part_of_a_mod_only_cleans_up_its_own_registrations() {
+        let _runtime_guard = crate::RUNTIME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let bridge = Arc::new(MockEngineBridge::new());
+        let cosave = Arc::new(Mutex::new(CoSaveStore::new()));
+        let scripts = Arc::new(ScriptHost::new(ScriptHostOptions {
+            engine_bridge: bridge as Arc<dyn EngineBridge>,
+            multiplexer: Arc::new(fablex_scene::CallbackMultiplexer::new()),
+            cosave: Arc::clone(&cosave),
+            config_override_dir: None,
+        }));
+        let hooks = Arc::new(AddressingHost::from_parts(
+            None,
+            0x1_4000_0000,
+            GameBuildInfo::default(),
+            Box::new(TestHookBackend),
+        ));
+        scripts.set_addressing(Some(Arc::clone(&hooks) as Arc<dyn Addressing>));
+        set_active(Some(Arc::clone(&hooks)));
+        let mgr = NativePluginManager::new(NativeHostContext {
+            event_bus: Arc::clone(scripts.event_bus()),
+            cosave,
+            merged_configs: Arc::new(Mutex::new(BTreeMap::new())),
+            domain_available: [false; 6],
+            interop: Arc::clone(scripts.interop()),
+            leases: Arc::clone(scripts.leases()),
+            morphs: crate::native_morphs::test_morph_host(),
+            pipelines: Arc::clone(scripts.pipelines()),
+            overlay: Arc::default(),
+            interop_state: crate::native_interop::NativeInteropState::default(),
+            pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+            actuator: None,
+        });
+
+        // What a plugin does in `on_register`, before any script runs.
+        // SAFETY: the manager owns the host table and outlives `api`.
+        let api = unsafe { HostApi::from_raw(mgr.host_api_for_tests()) }
+            .unwrap()
+            .with_mod_id(MOD)
+            .unwrap();
+        let native_events = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&native_events);
+        api.subscribe_event("editor.ping", move |_, _| {
+            seen.fetch_add(1, Ordering::SeqCst);
+        })
+        .unwrap();
+        api.pipeline_constant_add("economy.price", 5.0).unwrap();
+        let _camera = api
+            .lease_acquire(&LeaseSpec::world("camera"), None::<fn(&LeaseEvent)>)
+            .unwrap();
+        hooks.hook_native(MOD, 0x1_4000_7770, 0xDEAD_BEEF).unwrap();
+
+        let price = || {
+            scripts
+                .pipelines()
+                .evaluate("economy.price", 100.0, &HookContext::new(HookPoint::Tick))
+                .value
+        };
+        let held = || {
+            let mut kinds: Vec<String> = scripts
+                .leases()
+                .all()
+                .into_iter()
+                .map(|l| l.key.kind)
+                .collect();
+            kinds.sort();
+            kinds
+        };
+        let ping = || scripts.event_bus().emit("editor.ping", &json!({})).unwrap();
+
+        let lua = r#"
+            fablex.events.on("editor.ping", function() end)
+            fablex.pipeline("economy.price"):constant("add", 20)
+            fablex.leases.acquire{ kind = "input" }
+        "#;
+        scripts.load_resolved_mods(&[resolved_mod(tmp.path(), lua)], None);
+        let problems = scripts.diagnostics_batch(0).entries;
+        assert!(
+            problems.is_empty(),
+            "the script itself failed: {problems:?}"
+        );
+        for when in ["start", "reload"] {
+            assert_eq!(ping(), 2, "event subscriptions after the scripts' {when}");
+            assert_eq!(price(), 125.0, "pipeline entries after the scripts' {when}");
+            assert_eq!(
+                held(),
+                ["camera", "input"],
+                "leases after the scripts' {when}"
+            );
+            assert_eq!(
+                hooks.active_hooks().len(),
+                1,
+                "hooks after the scripts' {when}"
+            );
+            if when == "start" {
+                scripts.reload_mod(MOD).unwrap();
+            }
+        }
+        assert_eq!(native_events.load(Ordering::SeqCst), 2);
+
+        // The plugin goes away (unload or quarantine): the scripts keep theirs.
+        mgr.detach_mod_subscriptions(MOD);
+        crate::addressing::unhook_mod(MOD);
+        assert_eq!(ping(), 1);
+        assert_eq!(native_events.load(Ordering::SeqCst), 2);
+        assert_eq!(price(), 120.0);
+        assert_eq!(held(), ["input"]);
+        assert!(hooks.active_hooks().is_empty());
+
+        // And the scripts still clean up after themselves.
+        scripts.unload_mod(MOD);
+        assert_eq!(ping(), 0);
+        assert_eq!(price(), 100.0);
+        assert!(held().is_empty());
+        set_active(None);
+    }
+}

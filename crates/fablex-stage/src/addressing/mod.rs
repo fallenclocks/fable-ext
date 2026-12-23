@@ -31,7 +31,7 @@ use fablex_addrlib::{
 /// Maximum scoped worker threads used by startup signature scans inside the game's first
 /// call (`#289` / `sledgehammer#140`). Kept low so game initialization is not starved.
 pub const DEFAULT_RESOLVE_MAX_THREADS: usize = 4;
-use fablex_bridge_api::{GameBuildInfo, MemoryAccess};
+use fablex_bridge_api::{GameBuildInfo, MemoryAccess, ModSide};
 use fablex_scene::required_ids::{apply_required_ids, RequiredIdsOutcome};
 use fablex_scene::safety_config::{read_config_text, SafetySwitches};
 use fablex_scene::ResolvedMod;
@@ -602,6 +602,15 @@ fn bind_slot(
 enum HookKind {
     Native,
     Script { slot: usize },
+}
+
+impl HookKind {
+    fn side(&self) -> ModSide {
+        match self {
+            Self::Native => ModSide::Native,
+            Self::Script { .. } => ModSide::Lua,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1400,13 +1409,13 @@ impl Addressing for AddressingHost {
         }
     }
 
-    fn unhook_all(&self, mod_id: &str) {
+    fn unhook_all(&self, mod_id: &str, side: ModSide) {
         let mut guard = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
         let state = &mut *guard;
         let handles: Vec<u64> = state
             .by_handle
             .iter()
-            .filter(|(_, r)| r.mod_id == mod_id)
+            .filter(|(_, r)| r.mod_id == mod_id && r.kind.side() == side)
             .map(|(h, _)| *h)
             .collect();
         for h in handles {
@@ -1652,10 +1661,11 @@ pub fn deactivate() {
     }
 }
 
-/// Removes every hook owned by `mod_id` on the active host (before its DLL unloads).
+/// Removes every hook that `mod_id`'s native plugins installed on the active host (before the
+/// DLL unloads).
 pub fn unhook_mod(mod_id: &str) {
     if let Some(host) = active() {
-        host.unhook_all(mod_id);
+        host.unhook_all(mod_id, ModSide::Native);
     }
 }
 

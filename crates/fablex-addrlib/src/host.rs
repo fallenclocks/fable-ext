@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use fablex_bridge_api::{MemoryAccess, ValueType};
+use fablex_bridge_api::{MemoryAccess, ModSide, ValueType};
 
 use crate::table::{FunctionPrototype, ParamType, ReturnType, MAX_SCRIPT_HOOK_ARGS};
 
@@ -392,8 +392,9 @@ pub trait Addressing: Send + Sync {
     /// Removes a hook owned by `mod_id`.
     fn unhook(&self, mod_id: &str, handle: u64) -> Result<(), HookError>;
 
-    /// Removes every hook owned by `mod_id` (on unload or hot reload).
-    fn unhook_all(&self, mod_id: &str);
+    /// Removes every hook that one part of `mod_id` installed (on its unload or hot reload):
+    /// [`Self::hook_scripted`] hooks for its Lua side, [`Self::hook_native`] ones for its plugins.
+    fn unhook_all(&self, mod_id: &str, side: ModSide);
 
     /// Resolves a `field_offset` ID to its offset and type on the running build.
     fn field(&self, id: &str) -> Result<FieldRef, String> {

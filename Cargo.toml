@@ -88,14 +88,14 @@ minhook = "0.9"
 # Sledgehammer, the shared runtime behind the `[core] runtime` switch, pinned to an exact
 # revision. Bump the rev here and `SLEDGEHAMMER_REV` in
 # crates/fablex-stage/src/core_runtime.rs together (a test checks they match).
-sledgehammer-hook = { git = "https://github.com/fallenclocks/sledgehammer", rev = "47c27c3b82ed6ddfc1284e60937aa619acdd68b8" }
-sledgehammer-seh = { git = "https://github.com/fallenclocks/sledgehammer", rev = "47c27c3b82ed6ddfc1284e60937aa619acdd68b8" }
-sledgehammer-gate = { git = "https://github.com/fallenclocks/sledgehammer", rev = "47c27c3b82ed6ddfc1284e60937aa619acdd68b8" }
-sledgehammer-rt = { git = "https://github.com/fallenclocks/sledgehammer", rev = "47c27c3b82ed6ddfc1284e60937aa619acdd68b8" }
-sledgehammer-proxy = { git = "https://github.com/fallenclocks/sledgehammer", rev = "47c27c3b82ed6ddfc1284e60937aa619acdd68b8" }
-sledgehammer-io = { git = "https://github.com/fallenclocks/sledgehammer", rev = "47c27c3b82ed6ddfc1284e60937aa619acdd68b8" }
-sledgehammer-scan = { git = "https://github.com/fallenclocks/sledgehammer", rev = "47c27c3b82ed6ddfc1284e60937aa619acdd68b8" }
-sledgehammer-discover = { git = "https://github.com/fallenclocks/sledgehammer", rev = "47c27c3b82ed6ddfc1284e60937aa619acdd68b8" }
+sledgehammer-hook = { git = "https://github.com/fallenclocks/sledgehammer", rev = "7a44e8da965229250ac411a113246485cb4418cd" }
+sledgehammer-seh = { git = "https://github.com/fallenclocks/sledgehammer", rev = "7a44e8da965229250ac411a113246485cb4418cd" }
+sledgehammer-gate = { git = "https://github.com/fallenclocks/sledgehammer", rev = "7a44e8da965229250ac411a113246485cb4418cd" }
+sledgehammer-rt = { git = "https://github.com/fallenclocks/sledgehammer", rev = "7a44e8da965229250ac411a113246485cb4418cd" }
+sledgehammer-proxy = { git = "https://github.com/fallenclocks/sledgehammer", rev = "7a44e8da965229250ac411a113246485cb4418cd" }
+sledgehammer-io = { git = "https://github.com/fallenclocks/sledgehammer", rev = "7a44e8da965229250ac411a113246485cb4418cd" }
+sledgehammer-scan = { git = "https://github.com/fallenclocks/sledgehammer", rev = "7a44e8da965229250ac411a113246485cb4418cd" }
+sledgehammer-discover = { git = "https://github.com/fallenclocks/sledgehammer", rev = "7a44e8da965229250ac411a113246485cb4418cd" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

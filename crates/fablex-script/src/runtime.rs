@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
-use fablex_bridge_api::{CallbackHandle, DomainId, EngineBridge, OverrideHandle};
+use fablex_bridge_api::{CallbackHandle, DomainId, EngineBridge, ModSide, OverrideHandle};
 use fablex_scene::{
     CallbackMultiplexer, Diagnostic, ErrorCode, ModManifest, PipelineHandle, PipelineRegistry,
     Severity,
@@ -22,7 +22,7 @@ use crate::history::{
     MAX_DIAGNOSTIC_BYTES, MAX_LOG_MESSAGE_BYTES, MAX_RETAINED_DIAGNOSTICS,
 };
 use crate::hook_calls::{in_hook_on_other_thread, HookCallLog, HookDriver};
-use crate::interop::{InteropError, InteropRegistry, ProviderKind};
+use crate::interop::{InteropError, InteropRegistry};
 use crate::lua_gate::{LuaGate, CALL_WAIT};
 use crate::sandbox::{classify_lua_error, in_frame_mode, LuaExecOutcome, QuotaState};
 use crate::scheduler::ModScheduler;
@@ -535,8 +535,11 @@ impl HostShared {
                 arg: until_frame,
             },
         );
-        self.leases
-            .release_mod(mod_id, fablex_bridge_api::LeaseReleaseReason::Quarantine);
+        self.leases.release_side(
+            mod_id,
+            ModSide::Lua,
+            fablex_bridge_api::LeaseReleaseReason::Quarantine,
+        );
         self.pipelines.set_mod_suspended(mod_id, true);
         self.record_log(
             mod_id,
@@ -693,7 +696,8 @@ impl HostShared {
         }
     }
 
-    /// Detaches all multiplexer, event-bus, and RPG domain callbacks belonging to `vm`.
+    /// Detaches all multiplexer, event-bus, and RPG domain callbacks belonging to `vm`. What the
+    /// same mod's native plugin registered stays: it loads before the scripts and outlives them.
     pub fn detach_vm_external_handles(&self, vm: &ModVmHandle) {
         let items = {
             let mut guard = vm.handles.lock().unwrap_or_else(|e| e.into_inner());
@@ -716,15 +720,18 @@ impl HostShared {
             vm.release_lua_value(handler.token);
         }
         let _ = self.multiplexer.detach_mod(&vm.mod_id);
-        let _ = self.event_bus.detach_mod(&vm.mod_id);
-        let _ = self.pipelines.detach_mod(&vm.mod_id);
-        let _ = self.interop.detach(&vm.mod_id, Some(ProviderKind::Lua));
-        self.leases
-            .release_mod(&vm.mod_id, fablex_bridge_api::LeaseReleaseReason::Unload);
+        let _ = self.event_bus.detach_side(&vm.mod_id, ModSide::Lua);
+        let _ = self.pipelines.detach_side(&vm.mod_id, ModSide::Lua);
+        let _ = self.interop.detach(&vm.mod_id, Some(ModSide::Lua));
+        self.leases.release_side(
+            &vm.mod_id,
+            ModSide::Lua,
+            fablex_bridge_api::LeaseReleaseReason::Unload,
+        );
         crate::lua_windows::detach_windows(vm);
         crate::gameplay::release_mod(self, &vm.mod_id);
         if let Some(addressing) = self.addressing() {
-            addressing.unhook_all(&vm.mod_id);
+            addressing.unhook_all(&vm.mod_id, ModSide::Lua);
         }
 
         self.detach_recorded_handles(items);
@@ -795,8 +802,9 @@ impl HostShared {
         }
         // Leases first, so their effects (paused AI, hidden equipment) are undone and other
         // mods can take them; the quarantined mod is not called back.
-        self.leases.release_mod(
+        self.leases.release_side(
             &vm.mod_id,
+            ModSide::Lua,
             fablex_bridge_api::LeaseReleaseReason::Quarantine,
         );
         self.detach_vm_external_handles(vm);

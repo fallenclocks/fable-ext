@@ -7,6 +7,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
+use fablex_bridge_api::ModSide;
 use serde_json::Value as JsonValue;
 
 /// Maximum permitted nested `fablex.events.emit` recursion depth across VMs.
@@ -22,6 +23,7 @@ pub type EventHandlerFn = Arc<dyn Fn(&str, &JsonValue) + Send + Sync>;
 struct Subscription {
     id: u64,
     mod_id: Arc<str>,
+    side: ModSide,
     handler: EventHandlerFn,
     /// Actor filter; filtered subscriptions only receive [`EventBus::emit_actor`].
     filter: Option<Arc<ActorFilter>>,
@@ -179,7 +181,13 @@ impl EventBus {
         filter: ActorFilter,
         handler: EventHandlerFn,
     ) -> Result<u64, EventEmitError> {
-        self.subscribe_inner(mod_id.into(), topic.into(), handler, Some(Arc::new(filter)))
+        self.subscribe_inner(
+            ModSide::Lua,
+            mod_id.into(),
+            topic.into(),
+            handler,
+            Some(Arc::new(filter)),
+        )
     }
 
     /// Sends an actor event. Filters are checked against `subject` first; the payload is built
@@ -243,18 +251,32 @@ impl EventBus {
         self.actor_payloads_built.load(Ordering::Relaxed)
     }
 
-    /// Subscribes `mod_id` to `topic`, returning a unique positive subscription ID.
+    /// Subscribes the Lua side of `mod_id` to `topic`, returning a unique positive
+    /// subscription ID.
     pub fn subscribe(
         &self,
         mod_id: impl Into<String>,
         topic: impl Into<String>,
         handler: EventHandlerFn,
     ) -> Result<u64, EventEmitError> {
-        self.subscribe_inner(mod_id.into(), topic.into(), handler, None)
+        self.subscribe_from(ModSide::Lua, mod_id, topic, handler)
+    }
+
+    /// [`Self::subscribe`] on behalf of one part of the mod: [`Self::detach_side`] for the other
+    /// part leaves this subscription in place.
+    pub fn subscribe_from(
+        &self,
+        side: ModSide,
+        mod_id: impl Into<String>,
+        topic: impl Into<String>,
+        handler: EventHandlerFn,
+    ) -> Result<u64, EventEmitError> {
+        self.subscribe_inner(side, mod_id.into(), topic.into(), handler, None)
     }
 
     fn subscribe_inner(
         &self,
+        side: ModSide,
         mod_id: String,
         topic: String,
         handler: EventHandlerFn,
@@ -267,6 +289,7 @@ impl EventBus {
         let sub = Subscription {
             id,
             mod_id: Arc::from(mod_id),
+            side,
             handler,
             filter,
         };
@@ -297,7 +320,17 @@ impl EventBus {
         remove_where(&mut guard, |s| s.id == sub_id) > 0
     }
 
-    /// Removes all subscriptions owned by `mod_id` (used for quarantine, hot-reload, rollback).
+    /// Removes the subscriptions that one part of `mod_id` made (used for quarantine,
+    /// hot-reload, rollback).
+    pub fn detach_side(&self, mod_id: &str, side: ModSide) -> usize {
+        let mut guard = self
+            .subs_by_topic
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        remove_where(&mut guard, |s| s.side == side && &*s.mod_id == mod_id)
+    }
+
+    /// Removes all subscriptions owned by `mod_id`, whichever part of the mod made them.
     pub fn detach_mod(&self, mod_id: &str) -> usize {
         let mut guard = self
             .subs_by_topic

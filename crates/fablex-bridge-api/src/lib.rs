@@ -26,6 +26,7 @@ pub mod leases;
 pub mod mock;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock_actors;
+pub mod mod_side;
 pub mod overlay_ui;
 pub mod pattern;
 pub mod plugin_input;
@@ -99,6 +100,7 @@ pub use mock::{
 };
 #[cfg(any(test, feature = "mock"))]
 pub use mock_actors::{MockActorSpec, MockActorWorld, MockWorldSave};
+pub use mod_side::ModSide;
 pub use overlay_ui::{OpenWindow, OverlayUiRegistry};
 pub use pattern::BytePattern;
 pub use plugin_input::{CaptureError, InputSignal, PluginInput, WindowInputUse};
