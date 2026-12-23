@@ -163,7 +163,7 @@ fn panicking_callback_after_original_does_not_rerun_it() {
         1,
         "the original must run exactly once"
     );
-    host.unhook_all("panicky");
+    host.unhook_all("panicky", ModSide::Lua);
 }
 
 #[test]
@@ -250,7 +250,7 @@ fn scripted_hook_runs_on_sledgehammer_backend() {
         recording.call_four_ints(target as usize, 0b1100, 0b1010, 0, 0),
         0b0110 + 1
     );
-    host.unhook_all("sh_mod");
+    host.unhook_all("sh_mod", ModSide::Lua);
     assert!(!recording.enabled(target as usize));
 }
 
@@ -361,7 +361,7 @@ fn scripted_hook_chains_in_load_order_and_unhooks_cleanly() {
         host.hook_native("plugin", target, 0x1234),
         Err(HookError::Conflict { .. })
     ));
-    host.unhook_all("other_mod");
+    host.unhook_all("other_mod", ModSide::Lua);
     // Natively hooking a target that a script used earlier is still refused.
     assert!(matches!(
         host.hook_native("plugin", target, 0x1234),
@@ -383,7 +383,7 @@ fn panicking_callback_falls_back_to_original() {
     )
     .unwrap();
     assert_eq!(backend.call_four_ints(target as usize, 6, 7, 0, 0), 42);
-    host.unhook_all("buggy");
+    host.unhook_all("buggy", ModSide::Lua);
     assert!(host.active_hooks().is_empty());
 }
 
@@ -576,7 +576,7 @@ fn native_hook_returns_trampoline_and_validates_input() {
     // Same detour may be re-installed; a different one needs a restart.
     let (_, again) = host.hook_native("plugin", target, 0xDEAD).unwrap();
     assert_eq!(again, target as usize);
-    host.unhook_all("plugin");
+    host.unhook_all("plugin", ModSide::Native);
     assert!(matches!(
         host.hook_native("plugin", target, 0xBEEF),
         Err(HookError::Backend(_))

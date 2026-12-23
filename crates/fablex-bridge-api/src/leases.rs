@@ -33,6 +33,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 
 use crate::capabilities::CapabilitySet;
+use crate::mod_side::ModSide;
 use crate::types::PersistentActorId;
 
 /// Capability flag: `ai_pause` leases pause the actor's AI in game.
@@ -357,6 +358,8 @@ pub type LeaseCallback = Box<dyn FnOnce(&LeaseReleased) + Send>;
 pub struct LeaseRequest {
     /// Requesting mod.
     pub mod_id: String,
+    /// Part of the mod that asks; its cleanup ends the lease ([`LeaseService::release_side`]).
+    pub side: ModSide,
     /// What to lease.
     pub key: LeaseKey,
     /// Priority.
@@ -368,16 +371,24 @@ pub struct LeaseRequest {
 }
 
 impl LeaseRequest {
-    /// A normal-priority request with no tag.
+    /// A normal-priority request with no tag, from the mod's Lua side.
     #[must_use]
     pub fn new(mod_id: impl Into<String>, key: LeaseKey) -> Self {
         Self {
             mod_id: mod_id.into(),
+            side: ModSide::Lua,
             key,
             priority: LeasePriority::Normal,
             tag: String::new(),
             intent: None,
         }
+    }
+
+    /// Sets the part of the mod that asks.
+    #[must_use]
+    pub fn side(mut self, side: ModSide) -> Self {
+        self.side = side;
+        self
     }
 
     /// Sets the priority.
@@ -488,6 +499,7 @@ pub trait LeaseEffects: Send + Sync {
 
 struct Held {
     info: LeaseInfo,
+    side: ModSide,
     callback: Option<LeaseCallback>,
 }
 
@@ -714,13 +726,13 @@ impl LeaseRegistry {
 
     fn take_where(
         &mut self,
-        mut pred: impl FnMut(&LeaseInfo) -> bool,
+        mut pred: impl FnMut(&Held) -> bool,
         reason: &LeaseReleaseReason,
     ) -> Vec<PendingRelease> {
         let keys: Vec<LeaseKey> = self
             .held
             .values()
-            .filter(|h| pred(&h.info))
+            .filter(|h| pred(h))
             .map(|h| h.info.key.clone())
             .collect();
         keys.iter()
@@ -865,7 +877,14 @@ impl LeaseService {
             };
             reg.generation += 1;
             reg.by_token.insert(token, req.key.clone());
-            reg.held.insert(req.key, Held { info, callback });
+            reg.held.insert(
+                req.key,
+                Held {
+                    info,
+                    side: req.side,
+                    callback,
+                },
+            );
             LeaseGrant {
                 token,
                 preempted: preempted_pending.as_ref().map(|(ev, _)| ev.clone()),
@@ -955,14 +974,27 @@ impl LeaseService {
         self.lock().for_actor(actor)
     }
 
-    /// Ends every lease `mod_id` holds (quarantine, unload, hot reload).
+    /// Ends every lease `mod_id` holds, whichever part of the mod took it.
     pub fn release_mod(&self, mod_id: &str, reason: LeaseReleaseReason) -> Vec<LeaseReleased> {
-        self.release_where(|l| l.holder == mod_id, &reason)
+        self.release_where(|h| h.info.holder == mod_id, &reason)
+    }
+
+    /// Ends the leases that one part of `mod_id` took (its quarantine, unload or hot reload).
+    pub fn release_side(
+        &self,
+        mod_id: &str,
+        side: ModSide,
+        reason: LeaseReleaseReason,
+    ) -> Vec<LeaseReleased> {
+        self.release_where(|h| h.side == side && h.info.holder == mod_id, &reason)
     }
 
     /// Ends every lease on `actor` (despawn).
     pub fn release_actor(&self, actor: PersistentActorId) -> Vec<LeaseReleased> {
-        self.release_where(|l| l.key.actor == Some(actor), &LeaseReleaseReason::Despawn)
+        self.release_where(
+            |h| h.info.key.actor == Some(actor),
+            &LeaseReleaseReason::Despawn,
+        )
     }
 
     /// Ends every lease (a save loaded).
@@ -980,7 +1012,7 @@ impl LeaseService {
 
     fn release_where(
         &self,
-        pred: impl FnMut(&LeaseInfo) -> bool,
+        pred: impl FnMut(&Held) -> bool,
         reason: &LeaseReleaseReason,
     ) -> Vec<LeaseReleased> {
         let pending = {

@@ -14,6 +14,7 @@ use fablex_abi::{
     FablexStatus, FablexStr, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR, FABLEX_ABI_MIN_MAJOR,
     FABLEX_ABI_MIN_MINOR, FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1,
 };
+use fablex_bridge_api::ModSide;
 use fablex_script::{
     EventBus, Fault, Supervisor, SupervisorAction, SupervisorPolicy, SupervisorState,
 };
@@ -406,7 +407,7 @@ impl NativePluginManager {
     fn detach_mod_subscriptions(&self, mod_id: &str) {
         if let Some(ref ctx) = self.host_ctx {
             ctx.interop_state.block_and_drop_frame_tasks(mod_id);
-            let _ = ctx.event_bus.detach_mod(mod_id);
+            let _ = ctx.event_bus.detach_side(mod_id, ModSide::Native);
             self.detach_mod_interfaces(mod_id);
         }
     }
@@ -415,11 +416,12 @@ impl NativePluginManager {
     /// calling it back) so nothing reaches its code any more.
     fn detach_mod_interfaces(&self, mod_id: &str) {
         if let Some(ref ctx) = self.host_ctx {
-            let _ = ctx
-                .interop
-                .detach(mod_id, Some(fablex_script::ProviderKind::Native));
-            ctx.leases
-                .release_mod(mod_id, fablex_bridge_api::LeaseReleaseReason::Unload);
+            let _ = ctx.interop.detach(mod_id, Some(ModSide::Native));
+            ctx.leases.release_side(
+                mod_id,
+                ModSide::Native,
+                fablex_bridge_api::LeaseReleaseReason::Unload,
+            );
             crate::native_pipelines::detach_mod(ctx, mod_id);
         }
     }
@@ -743,8 +745,9 @@ impl NativePluginManager {
                     },
                 );
                 if let Some(ref ctx) = self.host_ctx {
-                    ctx.leases.release_mod(
+                    ctx.leases.release_side(
                         &plugin.mod_id,
+                        ModSide::Native,
                         fablex_bridge_api::LeaseReleaseReason::Quarantine,
                     );
                     ctx.pipelines.set_mod_suspended(&plugin.mod_id, true);
@@ -1317,7 +1320,8 @@ unsafe extern "C" fn host_subscribe_event(
         let ud = user_data as usize;
         let timings = ctx.interop_state.timings();
         let owner = mod_str.to_owned();
-        let Ok(sub_id) = ctx.event_bus.subscribe(
+        let Ok(sub_id) = ctx.event_bus.subscribe_from(
+            ModSide::Native,
             mod_str,
             topic_str,
             Arc::new(move |delivered_topic, payload| {

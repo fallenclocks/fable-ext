@@ -390,7 +390,7 @@ impl Addressing for World {
         }
         Err(HookError::UnknownHandle(handle))
     }
-    fn unhook_all(&self, mod_id: &str) {
+    fn unhook_all(&self, mod_id: &str, _side: fablex_bridge_api::ModSide) {
         for list in self.hooks.lock().unwrap().values_mut() {
             list.retain(|h| h.mod_id != mod_id);
         }

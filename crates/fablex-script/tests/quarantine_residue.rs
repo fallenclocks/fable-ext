@@ -110,7 +110,7 @@ impl Addressing for FakeAddressing {
         }
     }
 
-    fn unhook_all(&self, mod_id: &str) {
+    fn unhook_all(&self, mod_id: &str, _side: fablex_bridge_api::ModSide) {
         self.hooks
             .lock()
             .unwrap()

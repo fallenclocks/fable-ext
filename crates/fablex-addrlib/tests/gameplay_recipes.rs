@@ -234,7 +234,7 @@ impl Addressing for FakeGame {
     fn unhook(&self, _: &str, h: u64) -> Result<(), HookError> {
         Err(HookError::UnknownHandle(h))
     }
-    fn unhook_all(&self, _: &str) {}
+    fn unhook_all(&self, _: &str, _side: fablex_bridge_api::ModSide) {}
 }
 
 /// Small deterministic generator (xorshift64*), so a failure names a seed to replay.
