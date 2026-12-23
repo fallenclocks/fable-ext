@@ -1058,8 +1058,9 @@ mod win_host {
                     dx12.submit_both_queues_and_present(30)?;
                     std::thread::sleep(Duration::from_millis(30));
                     if let Some(path) = &game_file {
-                        game_file_text = fs::read_to_string(path)
-                            .map_err(|e| format!("open {}: {e}", path.display()))?;
+                        let bytes =
+                            fs::read(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+                        game_file_text = String::from_utf8_lossy(&bytes).into_owned();
                     }
                     let text = fs::read_to_string(&results).unwrap_or_default();
                     if text.lines().any(|l| l.contains("\"type\":\"done\"")) {

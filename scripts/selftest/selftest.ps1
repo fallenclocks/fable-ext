@@ -197,7 +197,7 @@ function Import-GameProfile([string]$name) {
         if (-not $p.ContainsKey($k)) { Stop-WithMessage "Game profile $file is missing $k." }
     }
     $defaults = @{
-        ExeCandidates = @(); Args = @(); SaveArg = ''; SaveHint = ''; SaveDir = ''; BenchFile = ''; OtherModFiles = @(); OtherModFilesNextToExe = @()
+        ExeCandidates = @(); Args = @(); SaveArg = ''; SaveHint = ''; SaveDir = ''; BenchFile = ''; BenchArchive = ''; OtherModFiles = @(); OtherModFilesNextToExe = @()
         OtherModDirsNonEmpty = @(); IgnoreInModDirs = @(); ModPackageDirs = @(); ModPackageManifest = ''
         OtherModHint = 'other mod tools'; VersionDllOwnerHint = 'another mod loader'
         StorePackagePattern = ''; StoreFolderName = ''; StoreExeRel = ''; CrashMayHang = $false
@@ -601,18 +601,36 @@ function Backup-SaveFolder($prof, [string]$runDir) {
 
 function Install-BenchMods([string]$mods, $prof, [string]$gameDir) {
     # The gameplay test mods and their check list. The replaced file is a byte-for-byte
-    # copy of the player's own file, made here and removed with the rest.
+    # copy of the player's own file, made here and removed with the rest. Returns 'file',
+    # 'archive' or '' (nothing to replace).
     $src = Join-Path $BundleDir 'bench-mods'
     foreach ($m in (Get-ChildItem -LiteralPath $src -Directory)) {
         Copy-Item -LiteralPath $m.FullName -Destination (Join-Path $mods $m.Name) -Recurse -Force
     }
     Copy-Item -LiteralPath (Join-Path $src 'catalogue.toml') -Destination (Join-Path $mods '_selftest\bench-catalogue.toml') -Force
+    # A loose file proves more, so the archive is only for a game without one.
+    $kind = 'file'
     $rel = [string]$prof.BenchFile
-    if ($rel -and -not (Test-Todo $rel) -and (Test-Path -LiteralPath (Join-Path $gameDir $rel))) {
-        $dest = Join-Path (Join-Path $mods 'bench_files\assets') $rel
-        New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
-        Copy-Item -LiteralPath (Join-Path $gameDir $rel) -Destination $dest -Force
+    if (-not $rel -or (Test-Todo $rel)) {
+        $kind = 'archive'
+        $rel = [string]$prof.BenchArchive
     }
+    if (-not $rel -or (Test-Todo $rel)) { return '' }
+    $from = Join-Path $gameDir $rel
+    if (-not (Test-Path -LiteralPath $from -PathType Leaf)) { return '' }
+    $dest = Join-Path (Join-Path $mods 'bench_files\assets') $rel
+    New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
+    if ($kind -eq 'archive') {
+        # Archives can be many gigabytes. A second name for the same data takes no space, and
+        # removing it leaves the game's file alone. The game cannot write through it:
+        # FableExt never redirects an open that may change the file.
+        try {
+            New-Item -ItemType HardLink -Path $dest -Value $from -ErrorAction Stop | Out-Null
+            return $kind
+        } catch { Write-Verbose "no hard link, copying instead: $_" }
+    }
+    Copy-Item -LiteralPath $from -Destination $dest -Force
+    return $kind
 }
 
 function Install-Scratch($paths, [string]$exePath, [string]$scenario, [string]$nonce, [string[]]$exclude, [string[]]$dropMods, [string]$runDir) {
@@ -635,7 +653,7 @@ function Install-Scratch($paths, [string]$exePath, [string]$scenario, [string]$n
         Copy-Item -LiteralPath (Join-Path $bin $f) -Destination (Join-Path $mods "_bin\$f") -Force
     }
     $gameplay = $scenario -eq 'gameplay'
-    if ($gameplay) { Install-BenchMods $mods $script:prof $script:GameDir }
+    $replaced = if ($gameplay) { Install-BenchMods $mods $script:prof $script:GameDir } else { '' }
     foreach ($m in (Get-ChildItem -LiteralPath (Join-Path $BundleDir 'mods') -Directory)) {
         if ($gameplay) { break }
         if ($dropMods -contains $m.Name) { continue }
@@ -702,6 +720,7 @@ enabled = true
     }
     if ($gameplay) {
         $plan.throwaway_save = [bool]$ThrowawaySave
+        $plan.replaced_archive = $replaced -eq 'archive'
         $plan.world_ready_seconds = $script:LoadSaveSeconds
     }
     Write-Utf8 (Join-Path $mods '_selftest\plan.json') ($plan | ConvertTo-Json -Depth 5)
