@@ -266,3 +266,54 @@ fn patch_day_pipeline_on_the_sample_pair() {
         ExitCode::SUCCESS
     );
 }
+
+/// An EXE with a table of ten `{name, function}` rows. `build` moves every function and
+/// drops that many rows from the front.
+fn exe_with_a_name_table(build: usize) -> (Vec<u8>, impl Fn(usize) -> u32) {
+    use fablex_addrlib::testing::{
+        section_rva, Blob, PeBuilder, DEFAULT_IMAGE_BASE, SCN_CODE, SCN_RDATA,
+    };
+    let function = move |i: usize| section_rva(0) + 0x100 + (0x40 * i + 0x20 * build) as u32;
+    let mut code = Blob::code(section_rva(0), 0x800);
+    let mut data = Blob::data(section_rva(1), 0x800);
+    for (row, i) in (build..10).enumerate() {
+        let name = data.put_cstr(0x401 + 0x20 * i, &format!("Command{i}"));
+        code.put((function(i) - code.rva) as usize, &[0x53, 0x5B, 0xC3]);
+        data.put_u64(16 * row, DEFAULT_IMAGE_BASE + u64::from(name));
+        data.put_u64(16 * row + 8, DEFAULT_IMAGE_BASE + u64::from(function(i)));
+    }
+    let exe = PeBuilder::new()
+        .section(".text", SCN_CODE, code.bytes)
+        .section(".rdata", SCN_RDATA, data.bytes)
+        .build_file();
+    (exe, function)
+}
+
+#[test]
+fn find_by_name_writes_an_id_that_the_next_build_resolves() {
+    use fablex_addrlib::{resolve, IdTable, PeImage, ResolveOptions, Rva};
+    let dir = tempfile::tempdir().unwrap();
+    let (exe, table) = (dir.path().join("game.exe"), dir.path().join("ids.json"));
+    let (old, _) = exe_with_a_name_table(0);
+    std::fs::write(&exe, old).unwrap();
+    let find = |name: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_fablex"))
+            .args(["addrlib", "find", "--name", name, "--exe"])
+            .arg(&exe)
+            .args(["--emit-id", "player.command", "--into"])
+            .arg(&table)
+            .output()
+            .unwrap()
+    };
+    assert!(!find("Command99").status.success());
+    assert!(!table.exists());
+    let out = find("Command5");
+    assert!(out.status.success(), "{out:?}");
+
+    let ids = IdTable::load_tolerant(&table).unwrap().0;
+    let (new, function) = exe_with_a_name_table(2);
+    let image = PeImage::from_file_bytes(&new).unwrap();
+    let sha = "a".repeat(64);
+    let found = resolve(&ids, &sha, &image, &ResolveOptions::default());
+    assert_eq!(found.resolved["player.command"].rva, Rva(function(5)));
+}

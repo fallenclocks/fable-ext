@@ -15,8 +15,9 @@ use fablex_addrlib::testing::{sample_game, sample_table_json};
 use std::collections::BTreeMap;
 
 use fablex_addrlib::{
-    discover, patch, regenerate, resolve, Accept, ApplyPolicy, BuildEntry, IdEntry, IdKind,
-    IdTable, NewBuild, PatchOptions, PeImage, ResolveOptions, ResolvedSource, Rva, Signature,
+    catalog, discover, patch, regenerate, registered, resolve, Accept, ApplyPolicy, BuildEntry,
+    IdEntry, IdKind, IdTable, NewBuild, PatchOptions, PeImage, ResolveOptions, ResolvedSource, Rva,
+    Signature,
 };
 use sha2::{Digest, Sha256};
 
@@ -816,6 +817,7 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
         exe,
         grep,
         string,
+        name,
         rva,
         rtti,
         self_check,
@@ -954,7 +956,8 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    // --string or --rva: pick one function, then propose signatures for it.
+    // --string, --name or --rva: pick one function, then propose signatures for it.
+    let catalog = catalog::harvest(&image);
     let mut anchor_hits = Vec::new();
     let function = if let Some(text) = string {
         let hit = discover::find_string(&image, text)
@@ -975,6 +978,24 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
         }
         anchor_hits.push(hit);
         functions.into_iter().next().unwrap_or(Rva(0))
+    } else if let Some(name) = name {
+        let functions = registered::functions_named(&catalog, name);
+        match functions.as_slice() {
+            [] => return Err(format!("no list in the EXE registers \"{name}\"")),
+            [only] => *only,
+            many => {
+                if *json {
+                    print_json(&serde_json::json!({ "name": name, "functions": many }))?;
+                } else {
+                    println!("\"{name}\" is registered for {} functions:", many.len());
+                    for f in many {
+                        println!("  {f}");
+                    }
+                    println!("pick one and run again with --rva");
+                }
+                return Ok(ExitCode::from(EXIT_BROKEN_IDS));
+            }
+        }
     } else if let Some(text) = rva {
         let at = parse_rva(text)?;
         image.function_start(at.0).unwrap_or_else(|| {
@@ -982,7 +1003,9 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
             at
         })
     } else {
-        return Err("give one of --grep, --string, --rva, --rtti or --self-check".to_owned());
+        return Err(
+            "give one of --grep, --string, --name, --rva, --rtti or --self-check".to_owned(),
+        );
     };
     for a in anchors {
         match discover::find_string(&image, a) {
@@ -990,7 +1013,13 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
             None => eprintln!("warning: anchor \"{a}\" is not in the EXE"),
         }
     }
-    let (proposals, notes) = discover::propose_signatures(&image, function, &anchor_hits);
+    let (others, notes) = discover::propose_signatures(&image, function, &anchor_hits);
+    let mut proposals: Vec<_> = registered::propose_registered(&image, &catalog, &[function])
+        .into_iter()
+        .flatten()
+        .take(1)
+        .collect();
+    proposals.extend(others);
     if *json {
         print_json(&serde_json::json!({
             "function": function,
