@@ -13,7 +13,7 @@
 //! Nothing here touches a game process, game files or Win32 hooks; it runs the same on Linux,
 //! macOS and Windows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -28,6 +28,7 @@ use fablex_script::{clip_text, BoundedHistory, ScriptHost, ScriptHostOptions, Te
 use fablex_sdk::CoSaveStore;
 
 use crate::hot_reload::{HotReloader, WatchedModRoot};
+use crate::isolation::dependents_closure;
 
 mod repro;
 
@@ -1432,10 +1433,14 @@ fn run_with_mods(
                 .set_declared_overrides(&m.mod_id, m.manifest.pipeline_overrides.iter().cloned());
         }
     }
+    let mut off = BTreeSet::new();
     for m in &mods {
         let (Some(dir), Some(tiers)) = (&m.mod_dir, &m.manifest.tiers) else {
             continue;
         };
+        if off.contains(&m.mod_id) {
+            continue;
+        }
         if options.no_plugins && !tiers.plugins.is_empty() {
             say!(
                 "  note   {}: native plugins are not loaded in this session",
@@ -1453,7 +1458,8 @@ fn run_with_mods(
                 );
                 eprintln!("  error  {msg}");
                 report.errors.push(msg);
-                continue;
+                off.extend(dependents_closure(&m.mod_id, &mods));
+                break;
             };
             say!("  plugin {} <- {}", m.mod_id, file.display());
             let packaged = dir.join(declared.as_str());
@@ -1469,10 +1475,23 @@ fn run_with_mods(
                     let msg = format!("[{}] {err}", m.mod_id);
                     eprintln!("  error  {msg}");
                     report.errors.push(msg);
+                    off.extend(dependents_closure(&m.mod_id, &mods));
+                    break;
                 }
             }
         }
     }
+    // As in the game: a mod whose plugin fails is off, and so is every mod that requires it.
+    for id in &off {
+        natives.unload_mod(id);
+        report.plugins.retain(|(mod_id, _)| mod_id != id);
+        report.loaded.retain(|mod_id| mod_id != id);
+        say!("  off    {id}: its plugin, or one it requires, did not load");
+    }
+    let mods: Vec<_> = mods
+        .into_iter()
+        .filter(|m| !off.contains(&m.mod_id))
+        .collect();
     printer.drain(&host, 0, &mut report);
 
     host.load_resolved_mods(&mods, None);
@@ -2208,6 +2227,36 @@ mod tests {
             .find(|l| l.message == "potions=3")
             .unwrap();
         assert_eq!(ready.frame, 1, "world ready fires on frame 1 by default");
+    }
+
+    #[test]
+    fn a_failed_plugin_turns_its_mod_and_the_mods_that_require_it_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hello = r#"fablex.log.info("hello")"#;
+        let edit = |dir: &Path, change: &dyn Fn(&mut serde_json::Value)| {
+            let path = dir.join("manifest.json");
+            let mut m = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            change(&mut m);
+            std::fs::write(&path, m.to_string()).unwrap();
+        };
+        let broken = lua_mod(tmp.path(), "broken", hello);
+        std::fs::create_dir(broken.join("plugins")).unwrap();
+        std::fs::write(broken.join("plugins/broken.dll"), "not a library").unwrap();
+        edit(&broken, &|m| {
+            m["tiers"]["plugins"] = serde_json::json!(["plugins/broken.dll"]);
+        });
+        let needs = lua_mod(tmp.path(), "needs", hello);
+        edit(&needs, &|m| {
+            m["dependencies"] = serde_json::json!({ "broken": "*" });
+        });
+        let fine = lua_mod(tmp.path(), "fine", hello);
+
+        let report = run(&opts(vec![broken, needs, fine], &["hello"]));
+        let said: Vec<&str> = report.logs.iter().map(|l| l.mod_id.as_str()).collect();
+        assert_eq!(said, ["fine"], "{:?}", report.logs);
+        assert_eq!(report.loaded, ["fine"]);
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert_eq!(report.plugins, []);
     }
 
     #[test]
