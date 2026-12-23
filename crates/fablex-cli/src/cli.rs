@@ -1425,6 +1425,11 @@ pub enum AddrlibCommand {
         /// for a `field_offset` ID instead of function signatures.
         #[arg(long, requires = "rva", value_name = "OFFSET")]
         field: Option<String>,
+        /// Another instruction that reads the same field (hex RVA; repeat for more), best in
+        /// another function. Adds its signature to the ID, so a wrong match after an update
+        /// is refused. Fields that mods can write need this before release.
+        #[arg(long, requires = "field", value_name = "RVA")]
+        also: Vec<String>,
         /// Owner type stored with --field --emit-id (`Player`, `ns::Player` or decorated).
         #[arg(long, requires = "field")]
         owner: Option<String>,

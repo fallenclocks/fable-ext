@@ -751,3 +751,64 @@ fn damaged_tables_never_panic_the_reader() {
     }
     assert!(accepted > 500, "only {accepted} damaged tables were read");
 }
+
+fn unchecked(gameplay: Value) -> Vec<String> {
+    let table = IdTable::from_json(&table_json(gameplay).to_string()).unwrap();
+    table.written_fields_without_cross_check()
+}
+
+#[test]
+fn fields_that_recipes_write_need_two_signatures() {
+    let field =
+        |id: &str| json!({ "kind": "field", "object": ["world.player_singleton"], "field": id });
+
+    // Reading alone does not need a cross-check. Setting does, and an item is always settable.
+    let get = json!({ "functions": { "player.get_health": field("character.health") } });
+    assert_eq!(unchecked(get), Vec::<String>::new());
+    assert_eq!(
+        unchecked(json!({ "items": { "fable:gold": field("player.gold") } })),
+        ["player.gold"]
+    );
+    assert_eq!(
+        MockWorld::table().written_fields_without_cross_check(),
+        ["character.health", "character.max_health", "player.gold"]
+    );
+
+    // A pointer field on the way decides where the write lands too, also for a call.
+    let through = json!({ "items": { "fable:gold": {
+        "kind": "field",
+        "object": ["world.player_singleton", "player.inventory"],
+        "field": "inventory.count"
+    } } });
+    assert_eq!(unchecked(through), ["inventory.count", "player.inventory"]);
+    let inventory = json!({ "object": ["world.player_singleton", "player.inventory"] });
+    let count = json!({
+        "kind": "call", "function": "game.count_item", "args": [inventory, "item"]
+    });
+    assert_eq!(
+        unchecked(json!({ "functions": { "inventory.get_count": count } })),
+        Vec::<String>::new()
+    );
+    let remove = json!({
+        "kind": "call", "function": "game.remove_item", "args": [inventory, "item", "count"]
+    });
+    assert_eq!(
+        unchecked(json!({ "functions": {
+            "inventory.get_count": count, "inventory.remove_item": remove
+        } })),
+        ["player.inventory"]
+    );
+
+    // The same signature twice checks nothing. A different one does.
+    let mut table = MockWorld::table();
+    let signatures = &mut table.ids.get_mut("player.gold").unwrap().signatures;
+    signatures.push(signatures[0].clone());
+    assert!(table
+        .written_fields_without_cross_check()
+        .contains(&"player.gold".to_owned()));
+    let other = table.ids["character.health"].signatures[0].clone();
+    table.ids.get_mut("player.gold").unwrap().signatures[1] = other;
+    assert!(!table
+        .written_fields_without_cross_check()
+        .contains(&"player.gold".to_owned()));
+}

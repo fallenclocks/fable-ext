@@ -705,15 +705,16 @@ fn print_hits(hits: &[discover::StringHit]) {
     }
 }
 
-/// Writes a `field_offset` ID with signature `sig` into `table_path`.
+/// Writes a `field_offset` ID with `signatures` into `table_path`.
 fn emit_field_into(
     table_path: &Path,
     id: &str,
     description: &str,
     owner: &str,
     value_type: fablex_bridge_api::ValueType,
-    sig: fablex_addrlib::Signature,
+    signatures: Vec<fablex_addrlib::Signature>,
 ) -> Result<(), String> {
+    let count = signatures.len();
     if !fablex_addrlib::table::is_valid_id_name(id) {
         return Err(format!(
             "'{id}' is not a valid ID name (lowercase dotted, like character.health)"
@@ -730,7 +731,7 @@ fn emit_field_into(
             kind: IdKind::FieldOffset,
             tier: None,
             description: description.to_owned(),
-            signatures: vec![sig],
+            signatures,
             path_arg: None,
             field: Some(fablex_addrlib::FieldSpec {
                 owner: discover::decorate_type_name(owner),
@@ -743,14 +744,20 @@ fn emit_field_into(
     table.validate().map_err(|e| e.to_string())?;
     write_text(table_path, &table.to_json().map_err(|e| e.to_string())?)?;
     println!(
-        "{} field {id} in {}. Run `fablex addrlib regen` on it to record this build's offset.",
+        "{} field {id} in {} ({count} signature{}). Run `fablex addrlib regen` on it to record this build's offset.",
         if previous.is_some() {
             "replaced"
         } else {
             "added"
         },
-        table_path.display()
+        table_path.display(),
+        if count == 1 { "" } else { "s" }
     );
+    if count == 1 {
+        println!(
+            "If mods can write this field, it needs a second signature before release: run this again with --also <another instruction that reads it>."
+        );
+    }
     Ok(())
 }
 
@@ -813,6 +820,7 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
         rtti,
         self_check,
         field,
+        also,
         owner,
         field_type,
         anchors,
@@ -897,17 +905,40 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
     if let (Some(offset), Some(text)) = (field, rva) {
         let insn = parse_rva(text)?;
         let offset = parse_rva(offset)?.0;
-        let sig = discover::propose_field_signature(&image, insn, offset)?;
+        let mut instructions = vec![insn];
+        let mut signatures = vec![discover::propose_field_signature(&image, insn, offset)?];
+        for text in also {
+            let other = parse_rva(text)?;
+            let sig = discover::propose_field_signature(&image, other, offset)
+                .map_err(|e| format!("--also {other}: {e}"))?;
+            if instructions.contains(&other) || signatures.contains(&sig) {
+                return Err(format!(
+                    "--also {other} repeats an instruction or signature: pick another instruction that reads the field"
+                ));
+            }
+            instructions.push(other);
+            signatures.push(sig);
+        }
         if *json {
-            print_json(
-                &serde_json::json!({ "instruction": insn, "offset": Rva(offset), "signature": sig }),
-            )?;
+            let more: Vec<_> = instructions[1..]
+                .iter()
+                .zip(&signatures[1..])
+                .map(|(insn, sig)| serde_json::json!({ "instruction": insn, "signature": sig }))
+                .collect();
+            print_json(&serde_json::json!({
+                "instruction": insn,
+                "offset": Rva(offset),
+                "signature": signatures[0],
+                "also": more,
+            }))?;
         } else {
-            println!("instruction {insn} reads field +0x{offset:X}");
-            println!(
-                "  {}",
-                serde_json::to_string(&sig).map_err(|e| e.to_string())?
-            );
+            for (insn, sig) in instructions.iter().zip(&signatures) {
+                println!("instruction {insn} reads field +0x{offset:X}");
+                println!(
+                    "  {}",
+                    serde_json::to_string(sig).map_err(|e| e.to_string())?
+                );
+            }
         }
         if let (Some(id), Some(path)) = (emit_id, into) {
             let owner = owner
@@ -918,7 +949,7 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
                 .ok_or("--emit-id with --field needs --type <value type>")?;
             let value_type = fablex_bridge_api::ValueType::parse(ty)
                 .ok_or_else(|| format!("unknown --type '{ty}' (i8..u64, f32, f64, bool, ptr)"))?;
-            emit_field_into(path, id, description, owner, value_type, sig)?;
+            emit_field_into(path, id, description, owner, value_type, signatures)?;
         }
         return Ok(ExitCode::SUCCESS);
     }

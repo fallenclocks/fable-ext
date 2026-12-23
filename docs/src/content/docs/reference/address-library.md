@@ -264,9 +264,13 @@ A field ID looks like this. Its stored per-build value is the offset, not an RVA
 
 `owner` is a decorated RTTI name or a readable one for types without RTTI. `type` is one of `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64`, `bool`, `ptr`. To propose the signature, find an instruction that reads the field in a disassembler or the [explorer](/reference/explorer/), then run `fablex addrlib find --exe <game.exe> --rva <instruction RVA> --field <offset> --emit-id character.health --owner game::Character --type f32 --into candidates.json`. The regeneration job re-finds the offset on every new build like any other ID.
 
+**A field that mods can write needs two different signatures.** With one, nothing notices when an update makes it match an instruction that reads another field, and a mod then writes to the wrong place. With two, the ID counts as broken when they disagree. Find another instruction that reads the field, best in another function, and add `--also <its RVA>` to the command above (repeat it for more). Don't use two copies of the same small function: an update changes them together.
+
+`readiness`, `record-evidence` and `verify-release` refuse a table where a [gameplay recipe](#gameplay-recipes) can change the game through a field with one signature. That covers the fields of setters, `items` and `stats`, and every pointer field on the way to the object. Fields that recipes only read, and fields that only `fablex.addr.write_field` uses, are not checked. Give those two signatures as well when you can.
+
 ### Globals (`data` IDs)
 
-A `data` ID is a global, such as the pointer to the player object. `addrlib find` cannot propose one, so write its signature by hand. In a disassembler, find an instruction that reads the global, such as `mov rbx, [rip+X]`. Copy its bytes and enough of the following ones to be unique, and put `??` for the four bytes of the distance:
+A `data` ID is a global, such as the pointer to the player object. `addrlib find` cannot propose one, so write its signature by hand. The two-signature rule for fields does not cover globals yet, so check these most carefully. In a disassembler, find an instruction that reads the global, such as `mov rbx, [rip+X]`. Copy its bytes and enough of the following ones to be unique, and put `??` for the four bytes of the distance:
 
 ```json nocheck
 "world.player_singleton": {
