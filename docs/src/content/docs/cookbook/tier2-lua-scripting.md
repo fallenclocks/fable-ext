@@ -134,7 +134,9 @@ Every load cancels existing world work before load callbacks, even when reloadin
 - Nothing you schedule runs in the frame you scheduled it in; the earliest is the next frame.
 - A repeating timer that falls behind (a long frame, or your mod was throttled) fires once, not in a burst.
 - `fablex.wait` and `fablex.yield` only work inside `fablex.task`.
-- Each mod can have up to 10,000 pending timers and tasks.
+- Each mod can have up to 10,000 pending timers and tasks, and up to 4,096 registered hooks, event subscriptions and other callbacks. Register once, not on every event.
+- A table that you send, save or share can be up to 64 MiB. A table that it refers to in several places counts each time.
+- `__gc` metamethods are refused, because Lua runs them without limits. Use a [`<close>` variable](https://www.lua.org/manual/5.4/manual.html#3.3.8) to clean up.
 - An error inside a timer or task counts as a strike against the mod, like an error in any other callback (`FX-E401`).
 
 **Measure.** Type `perf` in the console to see each mod's average, last and peak milliseconds per frame, how often it ran late, and whether it is throttled.

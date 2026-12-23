@@ -164,3 +164,88 @@ fn sandbox_blocks_os_io_debug_loader_escapes_and_pathological_patterns() {
     );
     assert!(rep_res.is_err(), "oversized string.rep must be blocked");
 }
+
+/// Runs `body` in the first frame of a mod next to a healthy one, and returns what the mod's
+/// `result` holds afterwards. The point is that it returns at all.
+fn result_of_one_frame(body: &str) -> serde_json::Value {
+    let host = new_host();
+    let healthy = "ticks = 0 function on_tick() ticks = ticks + 1 end";
+    host.load_inline_mod("healthy_mod", "healthy.lua", healthy, None, None)
+        .unwrap();
+    let script = format!(
+        "result = 'cut off'\nfunction on_tick()\nfunction on_tick() end\nresult = (function() {body} end)()\nend"
+    );
+    host.load_inline_mod("hostile", "hostile.lua", &script, None, None)
+        .unwrap();
+    let started = std::time::Instant::now();
+    for _ in 0..3 {
+        let _ = host.run_frame(1.0 / 60.0);
+    }
+    assert!(started.elapsed().as_secs() < 20, "{body}");
+    let ticks = host.eval_json_in_mod("healthy_mod", "check", "return ticks");
+    assert_eq!(ticks.unwrap().as_u64(), Some(3), "{body}");
+    host.eval_json_in_mod("hostile", "check", "return result")
+        .unwrap_or_default()
+}
+
+#[test]
+fn library_calls_that_never_return_are_cut_off() {
+    let huge = "local t = setmetatable({}, {__len = function() return 1 << 40 end})";
+    for call in [
+        "table.move({1}, 1, 1 << 40, 2)",
+        "table.move({1}, '1', '1e12', 2)",
+        "table.insert(t, 1, 'x')",
+        "table.insert(t, '1', 'x')",
+        "table.remove(t, 1)",
+        "table.remove(t, '1')",
+        "for i = 1, 1e6 do table.insert(big, 1, i) end",
+        "for i = 1, 1e6 do collectgarbage() end",
+    ] {
+        let body = format!(
+            "{huge} local big = {{}} for i = 1, 5000 do big[i] = {{}} end {call} return 'done'"
+        );
+        let result = result_of_one_frame(&body);
+        assert!(result.is_null() || result == "cut off", "{call}: {result}");
+    }
+    assert_eq!(
+        result_of_one_frame("return ('').rep('', 1 << 40) .. string.rep('', '1e12', '')"),
+        ""
+    );
+    let finalizer = result_of_one_frame(
+        "return select(2, pcall(setmetatable, {}, {__gc = function() while true do end end}))",
+    );
+    assert!(finalizer.as_str().unwrap().contains("__gc"), "{finalizer}");
+}
+
+#[test]
+fn payloads_that_grow_in_conversion_are_refused() {
+    // 32 tables in Lua, four billion values when written out.
+    let shared = "local t = {1} for i = 1, 30 do t = {t, t} end
+        local out = table.pack(pcall(fablex.events.emit, 'x.y', t))
+        return tostring(out[1]) .. tostring(out[2]) .. tostring(out[3])";
+    let refused = result_of_one_frame(shared);
+    assert!(refused.to_string().contains("64 MiB"), "{refused}");
+
+    // Each level has a list part and a named field, which took twice as long as the one below.
+    let nested = "local t = {name = 'leaf'} for i = 1, 28 do t = {t, name = 'n'} end
+        return fablex.events.emit('x.y', t)";
+    assert_eq!(result_of_one_frame(nested), 0);
+}
+
+#[test]
+fn a_mod_that_keeps_subscribing_is_told_so() {
+    for subscribe in [
+        "fablex.events.on('some.topic.' .. i, print)",
+        "fablex.hooks.on('asset_resolve', print)",
+    ] {
+        let body = format!(
+            "for i = 1, 10000 do local ok, e = pcall(function() {subscribe} end)
+             if not ok then return i .. ': ' .. tostring(e) end end"
+        );
+        let result = result_of_one_frame(&body);
+        assert!(
+            result.as_str().unwrap().contains("4097: ") && result.to_string().contains("off()"),
+            "{subscribe}: {result}"
+        );
+    }
+}

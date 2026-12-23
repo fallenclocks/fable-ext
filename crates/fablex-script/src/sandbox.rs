@@ -917,6 +917,7 @@ pub(crate) fn create_sandboxed_lua(
     // The VM hook cannot interrupt C functions, so pattern matching runs on a budgeted
     // port that charges matcher steps to the same instruction quota.
     crate::string_guard::install_budgeted_string_functions(&lua, quota)?;
+    crate::library_guard::install_budgeted_library_functions(&lua, quota)?;
 
     install_thread_quota_hook_on_lua(&lua, quota)?;
     Ok(lua)
@@ -1179,7 +1180,7 @@ pub(crate) fn classify_lua_error(
 /// Converts a Lua [`Value`] into a strictly serializable [`JsonValue`], rejecting
 /// functions, userdata, threads, NaN/Inf floats, and cyclic/too-deep tables.
 pub(crate) fn lua_to_json(val: &Value) -> LuaResult<JsonValue> {
-    lua_to_json_inner(val, 0, &mut BTreeSet::new(), false)
+    JsonWalk::new(false).run(val)
 }
 
 /// [`lua_to_json`] for a value that Lua reads back with [`exact_json_to_lua`]: saves, events
@@ -1188,7 +1189,7 @@ pub(crate) fn lua_to_json(val: &Value) -> LuaResult<JsonValue> {
 /// JSON has only text keys, so the number `42` is written as `"42"`. Text that would look like
 /// a number gets a leading `'` instead, as in a spreadsheet: `"42"` is written as `"'42"`.
 pub(crate) fn lua_to_exact_json(val: &Value) -> LuaResult<JsonValue> {
-    lua_to_json_inner(val, 0, &mut BTreeSet::new(), true)
+    JsonWalk::new(true).run(val)
 }
 
 /// The number that a key written by [`lua_to_exact_json`] stands for.
@@ -1201,18 +1202,57 @@ fn looks_like_number_key(key: &str) -> bool {
     number_key(key.trim_start_matches('\'')).is_some()
 }
 
-fn lua_to_json_inner(
-    val: &Value,
-    depth: usize,
-    active_ptrs: &mut BTreeSet<usize>,
+/// Largest value that can leave a VM, by the approximate size of its JSON form in memory. A
+/// table that refers to one other table many times is small in Lua but counts every time here.
+const MAX_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
+/// Approximate size of one value without its text.
+const PAYLOAD_VALUE_BYTES: usize = 64;
+
+struct JsonWalk {
+    /// The tables around the current value, to notice cycles.
+    active_ptrs: BTreeSet<usize>,
+    room: usize,
+    /// See [`lua_to_exact_json`].
     exact_keys: bool,
-) -> LuaResult<JsonValue> {
+}
+
+impl JsonWalk {
+    fn new(exact_keys: bool) -> Self {
+        Self {
+            active_ptrs: BTreeSet::new(),
+            room: MAX_PAYLOAD_BYTES,
+            exact_keys,
+        }
+    }
+
+    fn run(mut self, val: &Value) -> LuaResult<JsonValue> {
+        lua_to_json_inner(val, 0, &mut self)
+    }
+
+    fn take(&mut self, bytes: usize) -> LuaResult<()> {
+        self.room = self.room.checked_sub(bytes).ok_or_else(|| {
+            LuaError::RuntimeError(format!(
+                "Lua payload is larger than {} MiB. A table that is used in several places counts each time.",
+                MAX_PAYLOAD_BYTES >> 20
+            ))
+        })?;
+        Ok(())
+    }
+}
+
+fn lua_to_json_inner(val: &Value, depth: usize, walk: &mut JsonWalk) -> LuaResult<JsonValue> {
     const MAX_VALUE_DEPTH: usize = 32;
     if depth > MAX_VALUE_DEPTH {
         return Err(LuaError::RuntimeError(
             "Lua payload nesting exceeded maximum depth (32)".to_owned(),
         ));
     }
+
+    let text = match val {
+        Value::String(s) => s.as_bytes().len(),
+        _ => 0,
+    };
+    walk.take(PAYLOAD_VALUE_BYTES + text)?;
 
     match val {
         Value::Nil => Ok(JsonValue::Null),
@@ -1226,13 +1266,13 @@ fn lua_to_json_inner(
         Value::String(s) => Ok(JsonValue::String(s.to_string_lossy())),
         Value::Table(tbl) => {
             let ptr = tbl.to_pointer() as usize;
-            if !active_ptrs.insert(ptr) {
+            if !walk.active_ptrs.insert(ptr) {
                 return Err(LuaError::RuntimeError(
                     "cyclic Lua table reference cannot cross VM boundary".to_owned(),
                 ));
             }
-            let res = convert_lua_table(tbl, depth, active_ptrs, exact_keys);
-            active_ptrs.remove(&ptr);
+            let res = convert_lua_table(tbl, depth, walk);
+            walk.active_ptrs.remove(&ptr);
             res
         }
         Value::Function(_) => Err(LuaError::RuntimeError(
@@ -1251,12 +1291,7 @@ fn lua_to_json_inner(
     }
 }
 
-fn convert_lua_table(
-    tbl: &Table,
-    depth: usize,
-    active_ptrs: &mut BTreeSet<usize>,
-    exact_keys: bool,
-) -> LuaResult<JsonValue> {
+fn convert_lua_table(tbl: &Table, depth: usize, walk: &mut JsonWalk) -> LuaResult<JsonValue> {
     let mut raw_pairs: Vec<(Value, Value)> = Vec::new();
     for pair in tbl.clone().pairs::<Value, Value>() {
         raw_pairs.push(pair?);
@@ -1266,31 +1301,18 @@ fn convert_lua_table(
         return Ok(JsonValue::Object(JsonMap::new()));
     }
 
-    // Check if strictly contiguous 1..=N integer array.
+    // `len` different keys that all are integers in 1..=len make an array.
     let len = raw_pairs.len();
-    let mut seq: Vec<Option<JsonValue>> = vec![None; len];
-    let mut is_dense_array = true;
-    for (k, v) in &raw_pairs {
-        if let Value::Integer(idx) = k {
-            if *idx >= 1 && (*idx as usize) <= len {
-                let pos = (*idx as usize) - 1;
-                if seq[pos].is_some() {
-                    is_dense_array = false;
-                    break;
-                }
-                seq[pos] = Some(lua_to_json_inner(v, depth + 1, active_ptrs, exact_keys)?);
-            } else {
-                is_dense_array = false;
-                break;
+    let is_array = raw_pairs
+        .iter()
+        .all(|(k, _)| matches!(k, Value::Integer(i) if *i >= 1 && *i as usize <= len));
+    if is_array {
+        let mut items = vec![JsonValue::Null; len];
+        for (k, v) in &raw_pairs {
+            if let Value::Integer(i) = k {
+                items[*i as usize - 1] = lua_to_json_inner(v, depth + 1, walk)?;
             }
-        } else {
-            is_dense_array = false;
-            break;
         }
-    }
-
-    if is_dense_array && seq.iter().all(Option::is_some) {
-        let items = seq.into_iter().map(Option::unwrap).collect();
         return Ok(JsonValue::Array(items));
     }
 
@@ -1299,7 +1321,7 @@ fn convert_lua_table(
         let key_str = match k {
             Value::String(s) => {
                 let text = s.to_string_lossy();
-                if exact_keys && looks_like_number_key(&text) {
+                if walk.exact_keys && looks_like_number_key(&text) {
                     format!("'{text}")
                 } else {
                     text
@@ -1313,7 +1335,7 @@ fn convert_lua_table(
                 )))
             }
         };
-        let converted = lua_to_json_inner(&v, depth + 1, active_ptrs, exact_keys)?;
+        let converted = lua_to_json_inner(&v, depth + 1, walk)?;
         obj.insert(key_str, converted);
     }
     Ok(JsonValue::Object(obj))

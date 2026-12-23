@@ -32,6 +32,7 @@ pub mod host;
 pub mod interop;
 mod interop_lua;
 mod leases_lua;
+mod library_guard;
 mod lua_gate;
 mod lua_pattern;
 mod lua_windows;
