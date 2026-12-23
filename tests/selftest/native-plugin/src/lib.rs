@@ -11,6 +11,8 @@
 //!   never runs again once the game is up, so the detour is never called.
 //! * `native.hook_outside_exe_refused`: hooking an address outside the game EXE fails.
 //! * `native.tick`: `on_tick` fires.
+//! * `native.input`: the plugin reads input, keeps the keyboard from the game for a moment
+//!   and gives it back (skipped with the overlay off).
 //! * `canary.native`: always FAIL.
 //!
 //! With `fault_on_tick = true` in `_config/fablex_selftest_native.toml` it raises an
@@ -23,8 +25,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use fablex_abi::{
-    FablexHostApi, FablexLogLevel, FablexPluginVTable, FablexStatus, FablexStr, FABLEX_ABI_MAJOR,
-    FABLEX_ABI_MINOR,
+    FablexHostApi, FablexInputState, FablexLogLevel, FablexPluginVTable, FablexStatus, FablexStr,
+    FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR, FABLEX_INPUT_KEYBOARD,
 };
 
 /// Mod ID of this plugin (matches its folder and manifest).
@@ -130,6 +132,56 @@ fn resolve(h: &FablexHostApi, id: &str) -> Result<u64, FablexStatus> {
         Ok(addr)
     } else {
         Err(st)
+    }
+}
+
+/// Tick on which the input check starts, and the one on which it gives up.
+const INPUT_TICKS: (u32, u32) = (15, 600);
+/// Where the input check is: `0` to start, `1` waiting for the capture, `2` waiting for the
+/// input to be given back, `3` done.
+static INPUT_STEP: AtomicU32 = AtomicU32::new(0);
+
+/// One step of the input check, once per tick.
+fn input_check(h: &FablexHostApi, tick: u32) {
+    const ID: &str = "native.input";
+    let step = INPUT_STEP.load(Ordering::Relaxed);
+    if tick < INPUT_TICKS.0 || step == 3 {
+        return;
+    }
+    let finish = |status: &str, detail: &str| {
+        INPUT_STEP.store(3, Ordering::Relaxed);
+        report(h, ID, status, detail);
+    };
+    let (Some(state), Some(capture)) = (h.input_state, h.input_capture) else {
+        return finish("FAIL", "host has no input functions");
+    };
+    let me = FablexStr::from_str(MOD_ID);
+    let mut now = FablexInputState::empty();
+    // SAFETY: `now` is writable and says its own size.
+    match unsafe { state(h.host_ctx, me, &mut now) } {
+        FablexStatus::Ok => {}
+        FablexStatus::ErrDomainUnavailable => return finish("SKIP", "the overlay is off"),
+        st => return finish("FAIL", &format!("input_state returned {st:?}")),
+    }
+    let held = now.captured & FABLEX_INPUT_KEYBOARD != 0;
+    // SAFETY: The string lives for the call.
+    let set = |devices| unsafe { capture(h.host_ctx, me, devices) };
+    match step {
+        // The console check may have a window open: wait until nothing holds the keyboard.
+        0 if !held => match set(FABLEX_INPUT_KEYBOARD) {
+            FablexStatus::Ok => INPUT_STEP.store(1, Ordering::Relaxed),
+            st => finish("FAIL", &format!("input_capture returned {st:?}")),
+        },
+        1 if held => {
+            let _ = set(0);
+            INPUT_STEP.store(2, Ordering::Relaxed);
+        }
+        2 if !held => finish("PASS", "keyboard captured and given back"),
+        _ if tick > INPUT_TICKS.1 => {
+            let _ = set(0);
+            finish("FAIL", &format!("stuck at step {step}, captured={held}"));
+        }
+        _ => {}
     }
 }
 
@@ -362,6 +414,11 @@ unsafe extern "C" fn on_tick(_ctx: *mut c_void, _dt: f32) -> FablexStatus {
     if n == 10 {
         if let Some(h) = host() {
             report(&h, "native.tick", "PASS", "10 ticks");
+        }
+    }
+    if !FAULT_ON_TICK.load(Ordering::Relaxed) {
+        if let Some(h) = host() {
+            input_check(&h, n);
         }
     }
     if n == FAULT_TICK && FAULT_ON_TICK.load(Ordering::Relaxed) {

@@ -10,6 +10,9 @@
 //!   messages while captured so typing works, then restored.
 //! * Cursor: `ClipCursor`, `SetCursorPos` and `GetCursorPos` are held while the mouse is
 //!   captured, so the camera does not spin and the cursor can leave the screen centre.
+//! * Native plugins: everything is also handed to
+//!   [`PluginInput`](fablex_bridge_api::PluginInput), captured or not, except keys that a
+//!   window's toggle key used. Plugins can capture the keyboard and the mouse on their own.
 //! * Key and button releases always reach the game, so opening a window while holding a
 //!   key never leaves it stuck.
 //! * Safety: capture is only ever active while the overlay is enabled and actually
@@ -30,7 +33,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
 use fablex_bridge_api::Modifiers;
-use fablex_bridge_api::{InputCaptureState, OverlayUiRegistry};
+use fablex_bridge_api::{InputCaptureState, InputSignal, OverlayUiRegistry};
 use minhook::MinHook;
 use windows::core::{s, w, BOOL, PCSTR, PCWSTR};
 use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -43,11 +46,12 @@ use windows::Win32::UI::Input::{
     RAWINPUTDEVICE_FLAGS, RAWINPUTHEADER, RID_INPUT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, SetWindowLongPtrW, GWLP_WNDPROC, WM_ACTIVATEAPP, WM_CHAR, WM_DEADCHAR,
-    WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDPROC,
+    CallWindowProcW, PostMessageW, SetWindowLongPtrW, GWLP_WNDPROC, WM_ACTIVATEAPP, WM_CHAR,
+    WM_DEADCHAR, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NULL, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCHAR,
+    WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    WNDPROC,
 };
 
 use crate::overlay_imgui::{clear_input, push_input, InputEvent};
@@ -81,7 +85,8 @@ static RAW_TOGGLED_VK: AtomicU16 = AtomicU16::new(0);
 static RAW_TOGGLED_AT_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Capture state last applied on the window thread (raw-input registration, cursor).
-static APPLIED_KBD_OR_MOUSE: AtomicBool = AtomicBool::new(false);
+static APPLIED_KEYBOARD: AtomicBool = AtomicBool::new(false);
+static APPLIED_MOUSE: AtomicBool = AtomicBool::new(false);
 static FROZEN_CURSOR_X: AtomicI32 = AtomicI32::new(0);
 static FROZEN_CURSOR_Y: AtomicI32 = AtomicI32::new(0);
 /// Raw-input registrations changed while captured, restored afterwards.
@@ -114,6 +119,8 @@ const RIM_TYPEKEYBOARD: u32 = 1;
 /// `RI_MOUSE_*_BUTTON_UP` flags (left, right, middle, 4, 5).
 const RI_MOUSE_BUTTON_UPS: u16 = 0x0002 | 0x0008 | 0x0020 | 0x0080 | 0x0200;
 const MOUSE_MOVE_ABSOLUTE: u16 = 0x0001;
+const RI_MOUSE_WHEEL: u16 = 0x0400;
+const RI_MOUSE_HWHEEL: u16 = 0x0800;
 
 type XInputGetStateFn = unsafe extern "system" fn(u32, *mut XINPUT_STATE) -> u32;
 type GetRawInputDataFn =
@@ -143,6 +150,72 @@ fn registry() -> Option<Arc<OverlayUiRegistry>> {
         .upgrade()
 }
 
+/// Hands one piece of input to native plugins.
+fn feed_plugins(signal: InputSignal) {
+    if let Some(reg) = registry() {
+        reg.plugin_input().push(signal);
+    }
+}
+
+/// Tells native plugins whether there is input to read. It needs the overlay to be on, because
+/// that is what keeps a capture from outliving the frames.
+pub(crate) fn set_plugins_can_read(overlay_on: bool) {
+    if let Some(reg) = registry() {
+        reg.plugin_input()
+            .set_available(overlay_on && SUBCLASSED_HWND.load(Ordering::Acquire) != 0);
+    }
+}
+
+/// `true` once a mod reads input, so raw packets are worth looking at.
+fn plugins_read_input() -> bool {
+    registry().is_some_and(|reg| reg.plugin_input().has_readers())
+}
+
+/// Capture as the render thread sees it. A native plugin can start or stop a capture between
+/// two window messages, so remember the cursor before the game's cursor calls are held, and
+/// wake the window thread to do its part ([`sync_capture`]) now.
+pub(crate) fn publish_capture(capture: InputCaptureState) {
+    let before = get_capture_state();
+    if capture.mouse && !before.mouse {
+        freeze_cursor();
+    }
+    set_capture_state(capture);
+    if (capture.keyboard, capture.mouse) != (before.keyboard, before.mouse) {
+        let raw_hwnd = SUBCLASSED_HWND.load(Ordering::Acquire);
+        if raw_hwnd != 0 {
+            // SAFETY: An empty message to the subclassed game window.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(HWND(raw_hwnd as *mut c_void)),
+                    WM_NULL,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+        }
+    }
+}
+
+/// Stores the position the game's `GetCursorPos` answers while the mouse is captured.
+fn freeze_cursor() -> Option<POINT> {
+    let mut p = POINT::default();
+    if !original_get_cursor_pos(&mut p) {
+        return None;
+    }
+    FROZEN_CURSOR_X.store(p.x, Ordering::Release);
+    FROZEN_CURSOR_Y.store(p.y, Ordering::Release);
+    Some(p)
+}
+
+/// `screen` in client pixels of the game window.
+fn to_client(mut screen: POINT) -> Option<[f32; 2]> {
+    let raw_hwnd = SUBCLASSED_HWND.load(Ordering::Acquire);
+    // SAFETY: Converting a screen point for the subclassed game window.
+    (raw_hwnd != 0
+        && unsafe { ScreenToClient(HWND(raw_hwnd as *mut c_void), &mut screen) }.as_bool())
+    .then_some([screen.x as f32, screen.y as f32])
+}
+
 /// Updates input-gating flags shared across `WndProc`, RawInput (`WM_INPUT`), and `XInput`.
 pub(crate) fn set_capture_state(capture: InputCaptureState) {
     CAPTURE_KEYBOARD.store(capture.keyboard, Ordering::Release);
@@ -170,8 +243,9 @@ pub(crate) fn note_windows_drawn() {
 pub(crate) fn release_capture_now() {
     if let Some(reg) = registry() {
         reg.close_all_windows();
+        reg.plugin_input().set_available(false);
     }
-    set_capture_state(InputCaptureState::default());
+    publish_capture(InputCaptureState::default());
     clear_input();
 }
 
@@ -203,45 +277,44 @@ fn current_capture() -> InputCaptureState {
 fn sync_capture() -> InputCaptureState {
     let cap = current_capture();
     set_capture_state(cap);
+    // Windows take both devices together, but a native plugin may hold only one of them.
+    let had_keyboard = APPLIED_KEYBOARD.swap(cap.keyboard, Ordering::AcqRel);
+    let had_mouse = APPLIED_MOUSE.swap(cap.mouse, Ordering::AcqRel);
     let want = cap.keyboard || cap.mouse;
-    let had = APPLIED_KBD_OR_MOUSE.swap(want, Ordering::AcqRel);
+    let had = had_keyboard || had_mouse;
     if want && !had {
-        on_capture_begin(cap);
-    } else if !want && had {
-        on_capture_end();
+        clear_input();
+        enable_legacy_messages();
+    }
+    if cap.mouse && !had_mouse {
+        on_mouse_capture_begin();
+    }
+    if (had_keyboard && !cap.keyboard) || (had_mouse && !cap.mouse) {
+        push_input(InputEvent::ReleaseAll);
+        PENDING_HIGH_SURROGATE.store(0, Ordering::Release);
+    }
+    if had_mouse && !cap.mouse {
+        on_mouse_capture_end();
+    }
+    if !want && had {
+        restore_raw_devices();
     }
     cap
 }
 
-fn on_capture_begin(cap: InputCaptureState) {
-    clear_input();
-    if cap.mouse {
-        let mut p = POINT::default();
-        if original_get_cursor_pos(&mut p) {
-            FROZEN_CURSOR_X.store(p.x, Ordering::Release);
-            FROZEN_CURSOR_Y.store(p.y, Ordering::Release);
-        }
-        // Seed ImGui's cursor where the OS cursor is, so it shows before the mouse moves.
-        let raw_hwnd = SUBCLASSED_HWND.load(Ordering::Acquire);
-        let mut client = p;
-        // SAFETY: Converting a screen point for the subclassed game window.
-        if raw_hwnd != 0
-            && unsafe { ScreenToClient(HWND(raw_hwnd as *mut c_void), &mut client) }.as_bool()
-        {
-            push_input(InputEvent::MousePos([client.x as f32, client.y as f32]));
-        }
-        if let Some(clip) = original_clip_cursor_fn() {
-            // SAFETY: Releasing the cursor clip so the overlay cursor can move freely.
-            let _ = unsafe { clip(core::ptr::null()) };
-        }
+fn on_mouse_capture_begin() {
+    // Seed the cursor where the OS cursor is, so it shows before the mouse moves.
+    if let Some(at) = freeze_cursor().and_then(to_client) {
+        push_input(InputEvent::MousePos(at));
+        feed_plugins(InputSignal::CursorAt(at));
     }
-    enable_legacy_messages();
+    if let Some(clip) = original_clip_cursor_fn() {
+        // SAFETY: Releasing the cursor clip so the overlay cursor can move freely.
+        let _ = unsafe { clip(core::ptr::null()) };
+    }
 }
 
-fn on_capture_end() {
-    push_input(InputEvent::ReleaseAll);
-    PENDING_HIGH_SURROGATE.store(0, Ordering::Release);
-    restore_raw_devices();
+fn on_mouse_capture_end() {
     let pending = PENDING_CLIP
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -261,21 +334,10 @@ fn on_capture_end() {
 /// Raw-only keyboards/mice (`RIDEV_NOLEGACY`) send no `WM_CHAR` or `WM_MOUSEMOVE`; turn
 /// legacy messages back on for the time a window has input.
 fn enable_legacy_messages() {
-    let mut count = 0u32;
     let size = core::mem::size_of::<RAWINPUTDEVICE>() as u32;
-    // SAFETY: Size query for the registered raw input device list.
-    let _ = unsafe { GetRegisteredRawInputDevices(None, &mut count, size) };
-    if count == 0 || count > 64 {
-        return;
-    }
-    let mut list = vec![RAWINPUTDEVICE::default(); count as usize];
-    // SAFETY: `list` holds `count` entries.
-    let got = unsafe { GetRegisteredRawInputDevices(Some(list.as_mut_ptr()), &mut count, size) };
-    if got == u32::MAX {
-        return;
-    }
+    let list = registered_raw_devices();
     let mut saved = SAVED_RAW_DEVICES.lock().unwrap_or_else(|e| e.into_inner());
-    for dev in list.iter().take(got as usize) {
+    for dev in &list {
         let is_kbd_or_mouse = dev.usUsagePage == 1 && (dev.usUsage == 2 || dev.usUsage == 6);
         if !is_kbd_or_mouse || dev.dwFlags.0 & RIDEV_NOLEGACY != RIDEV_NOLEGACY {
             continue;
@@ -296,6 +358,43 @@ fn enable_legacy_messages() {
             });
         }
     }
+}
+
+/// The game's raw input registrations.
+fn registered_raw_devices() -> Vec<RAWINPUTDEVICE> {
+    let mut count = 0u32;
+    let size = core::mem::size_of::<RAWINPUTDEVICE>() as u32;
+    // SAFETY: Size query for the registered raw input device list.
+    let _ = unsafe { GetRegisteredRawInputDevices(None, &mut count, size) };
+    if count == 0 || count > 64 {
+        return Vec::new();
+    }
+    let mut list = vec![RAWINPUTDEVICE::default(); count as usize];
+    // SAFETY: `list` holds `count` entries.
+    let got = unsafe { GetRegisteredRawInputDevices(Some(list.as_mut_ptr()), &mut count, size) };
+    list.truncate(if got == u32::MAX { 0 } else { got as usize });
+    list
+}
+
+/// The mouse sends no window messages now, only raw packets.
+fn mouse_is_raw_only() -> bool {
+    registered_raw_devices().iter().any(|d| {
+        d.usUsagePage == 1 && d.usUsage == 2 && d.dwFlags.0 & RIDEV_NOLEGACY == RIDEV_NOLEGACY
+    })
+}
+
+/// A raw-only keyboard sends legacy messages for now because of [`enable_legacy_messages`].
+fn legacy_keyboard_forced() -> bool {
+    SAVED_RAW_DEVICES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|d| d.usage == 6)
+}
+
+/// Key presses reach us only as raw packets.
+fn keys_are_raw_only() -> bool {
+    !LEGACY_KEYS_SEEN.load(Ordering::Acquire) && !legacy_keyboard_forced()
 }
 
 fn restore_raw_devices() {
@@ -330,6 +429,13 @@ pub(crate) fn attach_hwnd(hwnd: HWND) {
         };
         if prev != 0 {
             ORIG_WNDPROC.store(prev, Ordering::Release);
+            let mut p = POINT::default();
+            if let Some(at) = original_get_cursor_pos(&mut p)
+                .then(|| to_client(p))
+                .flatten()
+            {
+                feed_plugins(InputSignal::CursorAt(at));
+            }
         } else {
             SUBCLASSED_HWND.store(0, Ordering::Release);
         }
@@ -340,6 +446,9 @@ pub(crate) fn attach_hwnd(hwnd: HWND) {
 pub(crate) fn detach_hwnd() {
     let raw_hwnd = SUBCLASSED_HWND.swap(0, Ordering::AcqRel);
     let orig = ORIG_WNDPROC.swap(0, Ordering::AcqRel);
+    if let Some(reg) = registry() {
+        reg.plugin_input().set_available(false);
+    }
     if raw_hwnd != 0 && orig != 0 {
         let hwnd = HWND(raw_hwnd as *mut c_void);
         // SAFETY: Restoring original WndProc when shutting down cleanly.
@@ -560,7 +669,10 @@ fn handle_message(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
 
     match msg {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
-            LEGACY_KEYS_SEEN.store(true, Ordering::Release);
+            if !legacy_keyboard_forced() {
+                // Messages we turned on ourselves say nothing about the game.
+                LEGACY_KEYS_SEEN.store(true, Ordering::Release);
+            }
             SWALLOW_NEXT_CHAR.store(false, Ordering::Release);
             let vk_code = wparam.0 as u16;
             let (scan, extended, repeat) = lparam_scan(lparam);
@@ -579,6 +691,10 @@ fn handle_message(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
                 sync_capture();
                 return consumed;
             }
+            feed_plugins(InputSignal::Key {
+                vk: vk_code,
+                down: true,
+            });
             if cap.keyboard {
                 push_input(InputEvent::Key {
                     vk: vk_code,
@@ -590,6 +706,10 @@ fn handle_message(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
             None
         }
         WM_KEYUP | WM_SYSKEYUP => {
+            feed_plugins(InputSignal::Key {
+                vk: wparam.0 as u16,
+                down: false,
+            });
             if cap.keyboard {
                 let (_, extended, _) = lparam_scan(lparam);
                 push_input(InputEvent::Key {
@@ -615,8 +735,14 @@ fn handle_message(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         }
         WM_DEADCHAR | WM_SYSDEADCHAR => cap.keyboard.then_some(LRESULT(0)),
         WM_INPUT => {
-            if !LEGACY_KEYS_SEEN.load(Ordering::Acquire) {
-                raw_toggle_check(lparam);
+            let raw_keys = keys_are_raw_only();
+            if raw_keys || plugins_read_input() {
+                if let Some(raw) = read_raw(lparam) {
+                    if !(raw_keys && raw_toggle_check(&raw)) {
+                        // SAFETY: `read_raw` returned one whole packet.
+                        unsafe { feed_raw_packet(&raw, raw_keys) };
+                    }
+                }
             }
             let hooked = ORIG_GET_RAW_INPUT_DATA.load(Ordering::Acquire) != 0;
             if hooked || !(cap.keyboard || cap.mouse) {
@@ -632,32 +758,55 @@ fn handle_message(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
             }
             None
         }
-        WM_MOUSEMOVE if cap.mouse => {
+        WM_MOUSEMOVE => {
+            feed_plugins(InputSignal::CursorAt(lparam_point(lparam)));
+            if !cap.mouse {
+                return None;
+            }
             push_input(InputEvent::MousePos(lparam_point(lparam)));
             consumed
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN
-        | WM_MBUTTONDBLCLK | WM_XBUTTONDOWN | WM_XBUTTONDBLCLK
-            if cap.mouse =>
-        {
+        | WM_MBUTTONDBLCLK | WM_XBUTTONDOWN | WM_XBUTTONDBLCLK => {
+            feed_plugins(InputSignal::CursorAt(lparam_point(lparam)));
+            feed_plugins(InputSignal::Button {
+                button: mouse_button(msg, wparam),
+                down: true,
+            });
+            if !cap.mouse {
+                return None;
+            }
             push_input(InputEvent::MousePos(lparam_point(lparam)));
             push_input(InputEvent::MouseButton(mouse_button(msg, wparam), true));
             consumed
         }
-        WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP if cap.mouse => {
-            push_input(InputEvent::MouseButton(mouse_button(msg, wparam), false));
+        WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP => {
+            feed_plugins(InputSignal::CursorAt(lparam_point(lparam)));
+            feed_plugins(InputSignal::Button {
+                button: mouse_button(msg, wparam),
+                down: false,
+            });
+            if cap.mouse {
+                push_input(InputEvent::MouseButton(mouse_button(msg, wparam), false));
+            }
             None
         }
-        WM_MOUSEWHEEL | WM_MOUSEHWHEEL if cap.mouse => {
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             let delta = f32::from(((wparam.0 >> 16) & 0xFFFF) as u16 as i16) / 120.0;
-            if msg == WM_MOUSEWHEEL {
-                push_input(InputEvent::Wheel([0.0, delta]));
+            let notches = if msg == WM_MOUSEWHEEL {
+                [0.0, delta]
             } else {
-                push_input(InputEvent::Wheel([delta, 0.0]));
+                [delta, 0.0]
+            };
+            feed_plugins(InputSignal::Wheel(notches));
+            if !cap.mouse {
+                return None;
             }
+            push_input(InputEvent::Wheel(notches));
             consumed
         }
         WM_KILLFOCUS | WM_ACTIVATEAPP => {
+            feed_plugins(InputSignal::ReleaseAll);
             if cap.keyboard || cap.mouse {
                 push_input(InputEvent::ReleaseAll);
             }
@@ -698,29 +847,85 @@ fn push_utf16_unit(unit: u16) {
     }
 }
 
+/// Button and wheel changes in a raw mouse packet's `usButtonFlags` / `usButtonData`.
+fn raw_button_signals(flags: u16, data: u16) -> impl Iterator<Item = InputSignal> {
+    // Two bits per button (down, up), in the order left, right, middle, 4, 5.
+    let buttons = (0..5u8).flat_map(move |button| {
+        [(0, true), (1, false)]
+            .into_iter()
+            .filter(move |(bit, _)| flags >> (u16::from(button) * 2 + bit) & 1 == 1)
+            .map(move |(_, down)| InputSignal::Button { button, down })
+    });
+    let notches = f32::from(data as i16) / 120.0;
+    let wheel = (flags & RI_MOUSE_WHEEL != 0).then_some(InputSignal::Wheel([0.0, notches]));
+    let sideways = (flags & RI_MOUSE_HWHEEL != 0).then_some(InputSignal::Wheel([notches, 0.0]));
+    buttons.chain(wheel).chain(sideways)
+}
+
+/// Hands one raw packet to native plugins: relative mouse movement always, and what comes in no
+/// window message (`keys`: no `WM_KEYDOWN`; the mouse of a raw-only game).
+///
+/// # Safety
+/// `raw` must point to a complete `RAWINPUT` packet of at least its header's `dwSize`.
+unsafe fn feed_raw_packet(raw: *const RAWINPUT, keys: bool) {
+    // SAFETY: Caller guarantees a full packet; only the part its type names is read.
+    match unsafe { (*raw).header.dwType } {
+        RIM_TYPEMOUSE => {
+            // SAFETY: Mouse packet per `dwType`.
+            let m = unsafe { (*raw).data.mouse };
+            if m.usFlags.0 & MOUSE_MOVE_ABSOLUTE == 0 {
+                feed_plugins(InputSignal::RawMotion([m.lLastX as f32, m.lLastY as f32]));
+            }
+            if mouse_is_raw_only() {
+                let mut p = POINT::default();
+                if let Some(at) = original_get_cursor_pos(&mut p)
+                    .then(|| to_client(p))
+                    .flatten()
+                {
+                    feed_plugins(InputSignal::CursorAt(at));
+                }
+                // SAFETY: Button flags overlay `ulButtons` in the same union.
+                let b = unsafe { m.Anonymous.Anonymous };
+                raw_button_signals(b.usButtonFlags, b.usButtonData).for_each(feed_plugins);
+            }
+        }
+        RIM_TYPEKEYBOARD if keys => {
+            // SAFETY: Keyboard packet per `dwType`.
+            let k = unsafe { (*raw).data.keyboard };
+            if k.VKey != 0 && k.VKey != 0xFF {
+                feed_plugins(InputSignal::Key {
+                    vk: k.VKey,
+                    down: k.Flags & RI_KEY_BREAK == 0,
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Raw-only games never send `WM_KEYDOWN`: detect toggle keys from keyboard packets.
-fn raw_toggle_check(lparam: LPARAM) {
-    let Some(raw) = read_raw(lparam) else {
-        return;
-    };
+/// Returns `true` when the packet was one.
+fn raw_toggle_check(raw: &RAWINPUT) -> bool {
     if raw.header.dwType != RIM_TYPEKEYBOARD {
-        return;
+        return false;
     }
     // SAFETY: `dwType` says the union holds keyboard data.
     let kb = unsafe { raw.data.keyboard };
     if kb.Flags & RI_KEY_BREAK != 0 || kb.VKey == 0 || kb.VKey == 0xFF {
-        return;
+        return false;
     }
     let scan = if kb.Flags & RI_KEY_E0 != 0 {
         0
     } else {
         kb.MakeCode
     };
-    if try_toggle(kb.VKey, scan) {
+    let toggled = try_toggle(kb.VKey, scan);
+    if toggled {
         RAW_TOGGLED_VK.store(kb.VKey, Ordering::Release);
         RAW_TOGGLED_AT_MS.store(now_ms(), Ordering::Release);
         sync_capture();
     }
+    toggled
 }
 
 /// Turns one raw packet into a harmless one while its device is captured.
@@ -809,7 +1014,10 @@ unsafe extern "system" fn get_raw_input_buffer_detour(
     let f = unsafe { core::mem::transmute::<usize, GetRawInputBufferFn>(orig) };
     let count = unsafe { f(data, size, header_size) };
     let cap = get_capture_state();
-    if (cap.keyboard || cap.mouse) && !data.is_null() && count != u32::MAX && count > 0 {
+    // Packets read here never become `WM_INPUT`, so this is the only place to see them.
+    let feed = plugins_read_input();
+    let raw_keys = feed && keys_are_raw_only();
+    if (feed || cap.keyboard || cap.mouse) && !data.is_null() && count != u32::MAX && count > 0 {
         let mut p = data.cast::<u8>();
         for _ in 0..count {
             // SAFETY: The original call wrote `count` packets, each `dwSize` bytes, 8-byte
@@ -818,6 +1026,9 @@ unsafe extern "system" fn get_raw_input_buffer_detour(
             let dw_size = unsafe { (*pkt).header.dwSize } as usize;
             if dw_size < core::mem::size_of::<RAWINPUTHEADER>() {
                 break;
+            }
+            if feed {
+                unsafe { feed_raw_packet(pkt, raw_keys) };
             }
             unsafe { neuter_packet(pkt, cap) };
             let next = (p as usize + dw_size + 7) & !7;
@@ -1049,5 +1260,142 @@ pub(crate) fn poll_gamepad_for_overlay() {
                 right_trigger: normalize_trigger(gp.bRightTrigger),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fablex_abi::{
+        FABLEX_INPUT_EVENT_BUTTON_DOWN, FABLEX_INPUT_EVENT_KEY_DOWN, FABLEX_INPUT_EVENT_KEY_UP,
+        FABLEX_INPUT_EVENT_WHEEL, FABLEX_INPUT_KEYBOARD, FABLEX_INPUT_MOUSE,
+    };
+    use fablex_bridge_api::{KeyChord, WidgetUi, WindowSpec};
+
+    /// `true` when the message was kept from the game.
+    fn send(msg: u32, w: usize, l: isize) -> bool {
+        handle_message(msg, WPARAM(w), LPARAM(l)).is_some()
+    }
+
+    fn at(x: i16, y: i16) -> isize {
+        ((y as u16 as isize) << 16) | x as u16 as isize
+    }
+
+    // The input layer's state is process-global: one test, holding the lock the ImGui tests use.
+    #[test]
+    fn window_messages_reach_plugins_and_capture_keeps_them_from_the_game() {
+        let _one = crate::IMGUI_CONTEXT_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let was_enabled = super::super::dx12_overlay::is_overlay_enabled();
+        super::super::dx12_overlay::set_overlay_enabled(true);
+        let reg = Arc::new(OverlayUiRegistry::default());
+        set_ui_registry(&reg);
+        let input = reg.plugin_input();
+        input.set_available(true);
+        assert!(input.state("editor").is_some());
+        reg.begin_input_frame();
+        let kinds = || {
+            input
+                .with_events("editor", |e| {
+                    e.iter().map(|e| (e.kind, e.code)).collect::<Vec<_>>()
+                })
+                .unwrap()
+        };
+
+        // Not captured: the game gets every message, and so does the plugin.
+        assert!(!send(WM_KEYDOWN, 0x57, 0));
+        assert!(!send(WM_MOUSEMOVE, 0, at(-5, 7)));
+        assert!(!send(WM_LBUTTONDOWN, 0, at(30, 40)));
+        assert!(!send(WM_MOUSEWHEEL, (120usize) << 16, at(500, 500)));
+        reg.begin_input_frame();
+        assert_eq!(
+            kinds(),
+            [
+                (FABLEX_INPUT_EVENT_KEY_DOWN, 0x57),
+                (FABLEX_INPUT_EVENT_BUTTON_DOWN, 0),
+                (FABLEX_INPUT_EVENT_WHEEL, 0)
+            ]
+        );
+        let s = input.state("editor").unwrap();
+        assert_eq!((s.mouse_x, s.mouse_y, s.wheel_y), (30.0, 40.0, 1.0));
+
+        // Mouse only: the mouse stops at the plugin, the keyboard does not.
+        input.set_capture("editor", FABLEX_INPUT_MOUSE).unwrap();
+        assert!(send(WM_MOUSEMOVE, 0, at(31, 41)));
+        assert!(send(WM_RBUTTONDOWN, 0, at(31, 41)));
+        assert!(!send(WM_KEYDOWN, 0x41, 0));
+        assert!(!send(WM_LBUTTONUP, 0, at(31, 41)), "releases always pass");
+        // Then the keyboard as well.
+        input
+            .set_capture("editor", FABLEX_INPUT_MOUSE | FABLEX_INPUT_KEYBOARD)
+            .unwrap();
+        assert!(send(WM_KEYDOWN, 0x42, 0));
+        assert!(!send(WM_KEYUP, 0x57, 0));
+        assert_eq!(
+            (
+                APPLIED_KEYBOARD.load(Ordering::Acquire),
+                APPLIED_MOUSE.load(Ordering::Acquire)
+            ),
+            (true, true)
+        );
+        reg.begin_input_frame();
+        assert!(kinds().contains(&(FABLEX_INPUT_EVENT_KEY_DOWN, 0x42)));
+        assert!(kinds().contains(&(FABLEX_INPUT_EVENT_KEY_UP, 0x57)));
+
+        // A window's toggle key still works, and is not the plugin's.
+        let mut spec = WindowSpec::interactive("test.window", "Test");
+        spec.toggle_key = Some(KeyChord::parse("F8").unwrap());
+        reg.register_window("test", spec, Arc::new(|_: &mut dyn WidgetUi| {}))
+            .unwrap();
+        assert!(send(WM_KEYDOWN, 0x77, 0));
+        assert!(reg.is_window_open("test.window"));
+        reg.begin_input_frame();
+        assert!(!kinds().contains(&(FABLEX_INPUT_EVENT_KEY_DOWN, 0x77)));
+        reg.close_all_windows();
+
+        // Given back: messages pass again.
+        input.set_capture("editor", 0).unwrap();
+        assert!(!send(WM_MOUSEMOVE, 0, at(1, 1)));
+        assert!(!send(WM_KEYDOWN, 0x43, 0));
+
+        // A raw-only keyboard and relative mouse movement.
+        let mut raw = RAWINPUT::default();
+        raw.header.dwType = RIM_TYPEKEYBOARD;
+        // SAFETY: Writing the union member `dwType` names.
+        unsafe {
+            raw.data.keyboard.VKey = 0x44;
+            feed_raw_packet(&raw, true);
+        }
+        let mut raw = RAWINPUT::default();
+        raw.header.dwType = RIM_TYPEMOUSE;
+        // SAFETY: As above.
+        unsafe {
+            raw.data.mouse.lLastX = -3;
+            feed_raw_packet(&raw, true);
+        }
+        reg.begin_input_frame();
+        assert!(kinds().contains(&(FABLEX_INPUT_EVENT_KEY_DOWN, 0x44)));
+        assert_eq!(input.state("editor").unwrap().mouse_dx, -3.0);
+        let button = |button, down| InputSignal::Button { button, down };
+        assert_eq!(
+            raw_button_signals(0x0001 | 0x0008 | 0x0100 | RI_MOUSE_WHEEL, (-120i16) as u16)
+                .collect::<Vec<_>>(),
+            [
+                button(0, true),
+                button(1, false),
+                button(4, true),
+                InputSignal::Wheel([0.0, -1.0])
+            ]
+        );
+
+        // Losing focus lets go of everything.
+        assert!(!send(WM_KILLFOCUS, 0, 0));
+        reg.begin_input_frame();
+        assert_eq!(input.state("editor").unwrap().keys_down, [0; 4]);
+
+        clear_input();
+        set_capture_state(InputCaptureState::default());
+        super::super::dx12_overlay::set_overlay_enabled(was_enabled);
     }
 }

@@ -181,6 +181,8 @@ fn sdk_header_is_in_sync_with_rust_abi() {
         "FablexInterfaceInvokeFn",
         "FablexPipelineOutput",
         "FablexPipelineCallbackFn",
+        "FablexInputState",
+        "FablexInputEvent",
         "FablexPluginEntryFn",
         "FablexHostApi",
         "FablexPluginVTable",
@@ -502,6 +504,31 @@ int main(void) {
     OFF(FablexHostApi, pipeline_register);
     OFF(FablexHostApi, pipeline_remove);
     OFF(FablexHostApi, pipeline_constant);
+    OFF(FablexHostApi, input_state);
+    OFF(FablexHostApi, input_events);
+    OFF(FablexHostApi, input_capture);
+
+    /* Input */
+    SIZE(FablexInputState);
+    OFF(FablexInputState, struct_size);
+    OFF(FablexInputState, captured);
+    OFF(FablexInputState, blocked);
+    OFF(FablexInputState, buttons_down);
+    OFF(FablexInputState, keys_down);
+    OFF(FablexInputState, mouse_x);
+    OFF(FablexInputState, mouse_y);
+    OFF(FablexInputState, mouse_dx);
+    OFF(FablexInputState, mouse_dy);
+    OFF(FablexInputState, wheel_x);
+    OFF(FablexInputState, wheel_y);
+    OFF(FablexInputState, client_width);
+    OFF(FablexInputState, client_height);
+    SIZE(FablexInputEvent);
+    OFF(FablexInputEvent, kind);
+    OFF(FablexInputEvent, code);
+    OFF(FablexInputEvent, modifiers);
+    OFF(FablexInputEvent, x);
+    OFF(FablexInputEvent, y);
 
     /* FablexPipelineOutput */
     SIZE(FablexPipelineOutput);
@@ -865,6 +892,98 @@ int main(void) {
             (
                 "off:FablexHostApi.pipeline_constant",
                 offset_of!(FablexHostApi, pipeline_constant) as i64,
+            ),
+            (
+                "off:FablexHostApi.input_state",
+                offset_of!(FablexHostApi, input_state) as i64,
+            ),
+            (
+                "off:FablexHostApi.input_events",
+                offset_of!(FablexHostApi, input_events) as i64,
+            ),
+            (
+                "off:FablexHostApi.input_capture",
+                offset_of!(FablexHostApi, input_capture) as i64,
+            ),
+            (
+                "size:FablexInputState",
+                size_of::<FablexInputState>() as i64,
+            ),
+            (
+                "off:FablexInputState.struct_size",
+                offset_of!(FablexInputState, struct_size) as i64,
+            ),
+            (
+                "off:FablexInputState.captured",
+                offset_of!(FablexInputState, captured) as i64,
+            ),
+            (
+                "off:FablexInputState.blocked",
+                offset_of!(FablexInputState, blocked) as i64,
+            ),
+            (
+                "off:FablexInputState.buttons_down",
+                offset_of!(FablexInputState, buttons_down) as i64,
+            ),
+            (
+                "off:FablexInputState.keys_down",
+                offset_of!(FablexInputState, keys_down) as i64,
+            ),
+            (
+                "off:FablexInputState.mouse_x",
+                offset_of!(FablexInputState, mouse_x) as i64,
+            ),
+            (
+                "off:FablexInputState.mouse_y",
+                offset_of!(FablexInputState, mouse_y) as i64,
+            ),
+            (
+                "off:FablexInputState.mouse_dx",
+                offset_of!(FablexInputState, mouse_dx) as i64,
+            ),
+            (
+                "off:FablexInputState.mouse_dy",
+                offset_of!(FablexInputState, mouse_dy) as i64,
+            ),
+            (
+                "off:FablexInputState.wheel_x",
+                offset_of!(FablexInputState, wheel_x) as i64,
+            ),
+            (
+                "off:FablexInputState.wheel_y",
+                offset_of!(FablexInputState, wheel_y) as i64,
+            ),
+            (
+                "off:FablexInputState.client_width",
+                offset_of!(FablexInputState, client_width) as i64,
+            ),
+            (
+                "off:FablexInputState.client_height",
+                offset_of!(FablexInputState, client_height) as i64,
+            ),
+            (
+                "size:FablexInputEvent",
+                size_of::<FablexInputEvent>() as i64,
+            ),
+            (
+                "off:FablexInputEvent.kind",
+                offset_of!(FablexInputEvent, kind) as i64,
+            ),
+            (
+                "off:FablexInputEvent.code",
+                offset_of!(FablexInputEvent, code) as i64,
+            ),
+            (
+                "off:FablexInputEvent.modifiers",
+                offset_of!(FablexInputEvent, modifiers) as i64,
+            ),
+            (
+                "off:FablexInputEvent.x",
+                offset_of!(FablexInputEvent, x) as i64,
+            ),
+            (
+                "off:FablexInputEvent.y",
+                offset_of!(FablexInputEvent, y) as i64,
             ),
             (
                 "size:FablexPipelineOutput",

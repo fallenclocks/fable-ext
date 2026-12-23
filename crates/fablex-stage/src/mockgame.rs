@@ -1212,6 +1212,8 @@ fn run_with_mods(
     // Lua mod windows register here; nothing draws them, but ids, hotkeys and errors show.
     let overlay = Arc::new(fablex_bridge_api::OverlayUiRegistry::default());
     host.set_overlay_ui(Some(Arc::clone(&overlay)));
+    // Native plugins can read and capture input here; nobody presses anything.
+    overlay.plugin_input().set_available(true);
     // The mock game's address library: field IDs and `deref` work on its heap
     // (`fablex explore --mock` shows the same objects), plus any IDs from the accepted
     // `fablex-ids.json` table (or `--id-table`). Hooks are refused: no code runs.
@@ -1412,6 +1414,7 @@ fn run_with_mods(
         leases: Arc::clone(host.leases()),
         morphs: Arc::clone(host.morphs()),
         pipelines: Arc::clone(host.pipelines()),
+        overlay: Arc::clone(&overlay),
         interop_state: crate::native_interop::NativeInteropState::with_save_policy(&host),
         pipeline_state: crate::native_pipelines::NativePipelineState::default(),
         actuator: Some(Arc::new(move |mod_id, name, args| {
@@ -1576,6 +1579,7 @@ fn run_with_mods(
                             report.supervisor_events.push(line);
                         }
                     }
+                    overlay.begin_input_frame();
                     natives.tick_all(*dt_seconds);
                     // A ready hook on this frame runs before the recording flushes logs.
                     if mock_replay.is_some()
@@ -1702,6 +1706,7 @@ fn run_with_mods(
                     report.supervisor_events.push(line);
                 }
             }
+            overlay.begin_input_frame();
             natives.tick_all(options.dt_seconds);
             if frame == u64::from(options.world_ready_frame) {
                 if let Some(ref rec) = recording_bridge {

@@ -25,6 +25,7 @@ pub mod lifecycle;
 pub mod memory;
 #[cfg(feature = "mockgame")]
 pub mod mockgame;
+mod native_input;
 pub mod native_interop;
 pub mod native_leases;
 pub mod native_loader;

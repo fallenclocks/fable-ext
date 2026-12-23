@@ -214,6 +214,92 @@ extern "C" {
 #define FABLEX_PIPELINE_CLAMP_HAS_MAX 2
 
 /**
+ * Input device bit: keyboard (`input_capture`, `FablexInputState::captured` / `blocked`).
+ */
+#define FABLEX_INPUT_KEYBOARD 1
+
+/**
+ * Input device bit: mouse position, buttons and wheel.
+ */
+#define FABLEX_INPUT_MOUSE 2
+
+/**
+ * `input_capture` flag: while this mod holds the mouse, do not draw FableExt's cursor (the mod
+ * draws its own, or uses only the relative movement). An open window still shows it.
+ */
+#define FABLEX_INPUT_HIDE_CURSOR 256
+
+/**
+ * `FablexInputEvent::kind`: a key went down. `code` is its Win32 virtual-key code.
+ */
+#define FABLEX_INPUT_EVENT_KEY_DOWN 1
+
+/**
+ * `FablexInputEvent::kind`: a key came up. `code` is its Win32 virtual-key code.
+ */
+#define FABLEX_INPUT_EVENT_KEY_UP 2
+
+/**
+ * `FablexInputEvent::kind`: a mouse button went down. `code` is the button, `x`/`y` the position.
+ */
+#define FABLEX_INPUT_EVENT_BUTTON_DOWN 3
+
+/**
+ * `FablexInputEvent::kind`: a mouse button came up. `code` is the button, `x`/`y` the position.
+ */
+#define FABLEX_INPUT_EVENT_BUTTON_UP 4
+
+/**
+ * `FablexInputEvent::kind`: the wheel moved by `x` (sideways) and `y` (up is positive) notches.
+ */
+#define FABLEX_INPUT_EVENT_WHEEL 5
+
+/**
+ * Mouse button number: left.
+ */
+#define FABLEX_MOUSE_LEFT 0
+
+/**
+ * Mouse button number: right.
+ */
+#define FABLEX_MOUSE_RIGHT 1
+
+/**
+ * Mouse button number: middle.
+ */
+#define FABLEX_MOUSE_MIDDLE 2
+
+/**
+ * Mouse button number: first side button.
+ */
+#define FABLEX_MOUSE_X1 3
+
+/**
+ * Mouse button number: second side button.
+ */
+#define FABLEX_MOUSE_X2 4
+
+/**
+ * `FablexInputEvent::modifiers` bit: Ctrl.
+ */
+#define FABLEX_MODIFIER_CTRL 1
+
+/**
+ * `FablexInputEvent::modifiers` bit: Shift.
+ */
+#define FABLEX_MODIFIER_SHIFT 2
+
+/**
+ * `FablexInputEvent::modifiers` bit: Alt.
+ */
+#define FABLEX_MODIFIER_ALT 4
+
+/**
+ * `FablexInputEvent::modifiers` bit: Windows key.
+ */
+#define FABLEX_MODIFIER_SUPER 8
+
+/**
  * Status code returned by FableExt C ABI host and plugin functions.
  */
 enum FablexStatus
@@ -662,6 +748,95 @@ typedef void (*FablexPipelineCallbackFn)(void *user_data,
  * Wrapped in `Option` so C callers may pass `NULL` without triggering Rust UB.
  */
 typedef void (*FablexFrameTaskFn)(void *user_data);
+
+/**
+ * Keyboard and mouse as one mod sees them this frame, filled by `input_state`.
+ *
+ * Set `struct_size` before the call. Values change only between frames.
+ */
+typedef struct FablexInputState {
+  /**
+   * In: `sizeof(FablexInputState)` of the plugin. Out: how many bytes the host filled.
+   */
+  uint32_t struct_size;
+  /**
+   * Devices (`FABLEX_INPUT_KEYBOARD`, `FABLEX_INPUT_MOUSE`) kept from the game now, whoever
+   * asked for it: this mod, another mod or an open window.
+   */
+  uint32_t captured;
+  /**
+   * Devices a FableExt window is using. This mod sees no keys, buttons, wheel or movement
+   * of them meanwhile.
+   */
+  uint32_t blocked;
+  /**
+   * Mouse buttons held: bit `1 << FABLEX_MOUSE_*`.
+   */
+  uint32_t buttons_down;
+  /**
+   * Keys held, one bit for each virtual-key code: `keys_down[vk / 64] >> (vk % 64) & 1`.
+   */
+  uint64_t keys_down[4];
+  /**
+   * Cursor position in pixels from the left of the game window's client area.
+   */
+  float mouse_x;
+  /**
+   * Cursor position in pixels from the top of the game window's client area.
+   */
+  float mouse_y;
+  /**
+   * Sideways mouse movement this frame. It goes on when the cursor is at the screen's edge
+   * if the game reads raw input (then in mouse counts, else in pixels).
+   */
+  float mouse_dx;
+  /**
+   * Downward mouse movement this frame, in the unit of `mouse_dx`.
+   */
+  float mouse_dy;
+  /**
+   * Sideways wheel movement this frame, in notches.
+   */
+  float wheel_x;
+  /**
+   * Wheel movement this frame, in notches; up is positive.
+   */
+  float wheel_y;
+  /**
+   * Width of the game window's client area in pixels (`0` until the first frame is drawn).
+   */
+  uint32_t client_width;
+  /**
+   * Height of the game window's client area in pixels.
+   */
+  uint32_t client_height;
+} FablexInputState;
+
+/**
+ * One key, button or wheel change, returned in order by `input_events`.
+ */
+typedef struct FablexInputEvent {
+  /**
+   * `FABLEX_INPUT_EVENT_*`.
+   */
+  uint32_t kind;
+  /**
+   * Virtual-key code, or `FABLEX_MOUSE_*` for a button. `0` for the wheel.
+   */
+  uint32_t code;
+  /**
+   * `FABLEX_MODIFIER_*` bits held when it happened.
+   */
+  uint32_t modifiers;
+  /**
+   * Buttons: cursor position. Wheel: sideways notches. Keys: `0`.
+   */
+  float x;
+  /**
+   * Buttons: cursor position. Wheel: notches, up is positive. Keys: `0`.
+   */
+  float y;
+} FablexInputEvent;
 
 /**
  * Pre-1.0 (`0.x`) C ABI host vtable supplied by `fablex-stage` to Tier 3 native plugins.
@@ -1118,6 +1293,49 @@ typedef struct FablexHostApi {
    * Purely additive: check `struct_size` before calling.
    */
   FablexStatus (*contract_list)(void *host_ctx, uint8_t *out_buf, size_t buf_cap, size_t *out_len);
+  /**
+   * Fills `*out_state` with the keyboard and mouse as this mod sees them this frame.
+   * Set `out_state->struct_size` first.
+   *
+   * Reading works whether or not the mod captures input. The Win32 calls
+   * (`GetAsyncKeyState`, `GetCursorPos`) answer "nothing pressed" while input is captured.
+   *
+   * `FablexStatus::ErrDomainUnavailable`: no input here (the overlay is off, or no frame has
+   * been drawn yet). `FablexStatus::ErrInvalidArg`: `struct_size` is too small. Frame thread
+   * only. Purely additive: check `struct_size` of this table before calling.
+   */
+  FablexStatus (*input_state)(void *host_ctx,
+                              struct FablexStr mod_id,
+                              struct FablexInputState *out_state);
+  /**
+   * Copies this frame's key, button and wheel changes, oldest first, into `out_events`
+   * (room for `cap`) and writes how many there are to `*out_count`. The list stays the same
+   * for the whole frame, so calling twice is safe. Key repeat is left out.
+   *
+   * `FablexStatus::ErrBufferTooSmall`: `cap` is less than `*out_count`; nothing was copied.
+   * `FablexStatus::ErrDomainUnavailable` as for `input_state`. Frame thread only. Purely
+   * additive: check `struct_size` before calling.
+   */
+  FablexStatus (*input_events)(void *host_ctx,
+                               struct FablexStr mod_id,
+                               struct FablexInputEvent *out_events,
+                               size_t cap,
+                               size_t *out_count);
+  /**
+   * Keeps `devices` (`FABLEX_INPUT_KEYBOARD`, `FABLEX_INPUT_MOUSE`, optionally with
+   * `FABLEX_INPUT_HIDE_CURSOR`) from the game until the mod calls this again. Each call
+   * replaces the mod's previous one; `0` gives everything back.
+   *
+   * Key and button releases still reach the game. FableExt's own keys (console, settings)
+   * keep working. The host gives the input back by itself when the plugin is suspended,
+   * quarantined or unloaded, and for as long as no frames arrive for 3 seconds. Several mods
+   * may capture at once and all of them see the input: take the `input` lease to agree on one.
+   *
+   * `FablexStatus::ErrDomainUnavailable` as for `input_state` (never for `0`).
+   * `FablexStatus::ErrInvalidArg`: an unknown bit. Frame thread only. Purely additive: check
+   * `struct_size` before calling.
+   */
+  FablexStatus (*input_capture)(void *host_ctx, struct FablexStr mod_id, uint32_t devices);
 } FablexHostApi;
 
 /**

@@ -258,9 +258,9 @@ fn bindable_keys() -> impl Iterator<Item = (u16, Key)> {
 
 /// Feeds queued input into ImGui and sets per-frame IO. Call before `new_frame`.
 ///
-/// `want_mouse` turns on ImGui's software cursor (games hide the OS cursor).
-pub fn begin_frame_input(io: &mut imgui::Io, want_input: bool, want_mouse: bool) {
-    io.mouse_draw_cursor = want_mouse;
+/// `draw_cursor` turns on ImGui's software cursor (games hide the OS cursor).
+pub fn begin_frame_input(io: &mut imgui::Io, want_input: bool, draw_cursor: bool) {
+    io.mouse_draw_cursor = draw_cursor;
     let events = take_input();
     if !want_input {
         // Nothing is listening: make sure no key or button stays held inside ImGui.
@@ -788,6 +788,10 @@ pub fn draw_windows_scaled(ui: &Ui, registry: &OverlayUiRegistry, ui_scale: f32)
         }
     }
     registry.set_escape_suppressed(any_escape_suppressed);
+    registry.set_window_focus(
+        ui.io().want_text_input || any_escape_suppressed,
+        ui.io().want_capture_mouse,
+    );
     *last = now_open;
     out
 }

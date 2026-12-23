@@ -419,6 +419,12 @@ pub const CATALOGUE: &[CaseDef] = &[
         Gate::Live,
         Source::Native,
     ),
+    case(
+        "native.input",
+        "Native plugin reads input, keeps the keyboard from the game and gives it back",
+        Gate::Live,
+        Source::Native,
+    ),
     canary(
         "canary.native",
         "Native canary (must FAIL)",

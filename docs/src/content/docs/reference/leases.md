@@ -161,6 +161,8 @@ static void pause_npc(const FablexHostApi *host, struct FablexStr mod_id, uint64
 
 `lease_acquire` returns `ErrConflict` when someone holds the lease, `ErrDomainUnavailable` when an effect kind is not live on this build, `ErrNotFound` for an unknown mod kind and `ErrInvalidArg` for a malformed request. The release callback receives the token and the event as JSON. These three functions were appended to `FablexHostApi` without a minor version bump: check `struct_size` before using them, as the Rust SDK does.
 
+The `input` lease only coordinates. To really keep keys and the mouse from the game, a native plugin calls [`input_capture`](/reference/plugin-input/).
+
 ## Diagnostics
 
 `actor explain` in the [console](/reference/console/) lists each lease on the actor with its holder, kind, slot, tag, priority and intent. The runtime log (and so every crash bundle's recent log) records who holds what, at most once a second when it changes.

@@ -29,6 +29,7 @@ pub mod mock_actors;
 pub mod mod_side;
 pub mod overlay_ui;
 pub mod pattern;
+pub mod plugin_input;
 pub mod recording;
 pub mod save_boundary;
 pub mod seams;
@@ -102,6 +103,7 @@ pub use mock_actors::{MockActorSpec, MockActorWorld, MockWorldSave};
 pub use mod_side::ModSide;
 pub use overlay_ui::{OpenWindow, OverlayUiRegistry};
 pub use pattern::BytePattern;
+pub use plugin_input::{CaptureError, InputSignal, PluginInput, WindowInputUse};
 pub use recording::{
     encode_flight_records, parse_flight_records, BridgeEvent, FlightRecord, MemoryRecordSink,
     RecordSink, RecordedTimeSkip, RecordingBridge, ReplayBridge, ReplayStep, FLIGHT_RECORD_SCHEMA,
