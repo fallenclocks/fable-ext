@@ -115,6 +115,12 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@param mod_id string\n\
          ---@return boolean\n\
          function FablexModInfo.is_mod_loaded(mod_id) end\n\n\
+         ---How the native plugin of a mod is doing: `\"running\"`, `\"suspended\"` (paused for a while after\n\
+         ---repeated errors), `\"quarantined\"` (off until the game restarts) or `\"disabled\"` (the mod is off for\n\
+         ---the loaded save). Returns nil when no plugin of that mod is loaded.\n\
+         ---@param mod_id? string Defaults to this mod\n\
+         ---@return \"running\"|\"suspended\"|\"quarantined\"|\"disabled\"|nil\n\
+         function FablexModInfo.plugin_state(mod_id) end\n\n\
          ---Whether an RPG domain (`\"character\"`, `\"ui\"`, `\"economy\"`, `\"npc_social\"`, `\"combat\"`, `\"world\"`)\n\
          ---is usable on this game build. Check before calling `fablex.domains.<name>`.\n\
          ---@param domain_name string\n\
@@ -179,7 +185,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@param key string\n\
          ---@return boolean\n\
          function FablexCoSave.delete(key) end\n\n\
-         ---Every co-save key this mod has stored.\n\
+         ---Every co-save key this mod has stored. World flags are not listed.\n\
          ---@return string[]\n\
          function FablexCoSave.list_keys() end\n\n\
          ---How sure the core is that the loaded co-save belongs to the active game save:\n\
@@ -231,7 +237,8 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          function FablexEvents.off(subscription_id) end\n\n\
          ---Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a\n\
          ---prefix (`\"my_mod.something\"`) so topics from different mods do not collide.\n\
-         ---`actor.*` topics are sent by the core only.\n\
+         ---Only the game and FableExt send `actor.*`, `config.changed`, `world.time_skipped` and\n\
+         ---`fablex.*` topics. The exception is `fablex.quest.event`, which moves a quest file on.\n\
          ---@param topic string\n\
          ---@param payload? FablexJsonValue\n\
          ---@return integer delivered_count\n\
@@ -960,7 +967,8 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---Optional lifecycle callback invoked before world state finishes loading.\n\
          ---@type fun()?\n\
          on_world_pre_init = nil\n\n\
-         ---Optional lifecycle callback invoked once the world is ready.\n\
+         ---Optional lifecycle callback invoked once the world is ready, after each save the player\n\
+         ---loads. A mod that is suspended at that moment gets it when it runs again.\n\
          ---@type fun()?\n\
          on_world_ready = nil\n\n\
          ---Optional callback invoked after this mod is hot-reloaded. Before it runs, the new\n\
@@ -975,7 +983,8 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---Optional callback invoked after the game loads a save and its co-save.\n\
          ---@type fun()?\n\
          on_load = nil\n\n\
-         ---Optional callback invoked when the game exits.\n\
+         ---Optional callback invoked when the player closes the game, right after the event\n\
+         ---`fablex.game.closing`. The save is already written, so co-save values set here are lost.\n\
          ---@type fun()?\n\
          on_shutdown = nil\n\n\
          ---Optional per-frame callback. Counts toward `lua_limits.max_instructions_per_tick` and the\n\

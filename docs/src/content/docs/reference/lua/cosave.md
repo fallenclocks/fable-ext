@@ -71,7 +71,7 @@ fablex.cosave.delete("visits")
 fablex.cosave.list_keys() -> string[]
 ```
 
-Every co-save key this mod has stored.
+Every co-save key this mod has stored. World flags are not listed.
 
 **Returns:** `string[]`
 

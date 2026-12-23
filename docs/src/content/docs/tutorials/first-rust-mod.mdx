@@ -96,7 +96,8 @@ How it fits together:
   `on_world_pre_init`, `on_world_ready` after each save the player loads, and `on_tick` every
   frame. Each one you don't write does nothing. `export_fablex_plugin!` generates the C entry
   point. There is also `on_unload`, but closing the game does not call it, so save data as you
-  go, as the milestones here do.
+  go, as the milestones here do. To do something when the player closes the game, subscribe to
+  the `fablex.game.closing` event.
 - **`host.keep()`** returns a `KeptHost` you can store. Only `on_register` receives the
   host, so keep it there to log, send events or write the co-save from later callbacks.
 - **`host.config::<Settings>()`** reads `config.defaults.toml` merged with the player's

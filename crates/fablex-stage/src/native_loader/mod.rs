@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{c_void, CString};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fablex_abi::{
@@ -129,6 +129,9 @@ pub struct LoadedNativePlugin {
     site_on_tick: u32,
     vtable: FablexPluginVTable,
     supervisor: Mutex<Supervisor>,
+    /// The world became ready while the plugin was suspended, so it gets `on_world_ready` when
+    /// it runs again.
+    missed_world_ready: AtomicBool,
     /// Loaded DLL handle. Kept mapped if the plugin is quarantined (Rule 5: never `FreeLibrary`
     /// code another thread could still be executing inside).
     library: Option<Library>,
@@ -357,6 +360,7 @@ impl NativePluginManager {
             site_on_tick: fablex_bridge_api::breadcrumbs::intern_site("on_tick"),
             vtable,
             supervisor: Mutex::new(Supervisor::new(policy)),
+            missed_world_ready: AtomicBool::new(false),
             library: None,
         });
         self.start_timing(mod_id);
@@ -393,6 +397,7 @@ impl NativePluginManager {
                     site_on_tick: fablex_bridge_api::breadcrumbs::intern_site("on_tick"),
                     vtable,
                     supervisor: Mutex::new(Supervisor::new(policy)),
+                    missed_world_ready: AtomicBool::new(false),
                     library: Some(lib),
                 });
                 self.start_timing(mod_id);
@@ -554,36 +559,45 @@ impl NativePluginManager {
     }
 
     /// Fires `on_world_ready` on every running loaded plugin (when the game reports a loaded world).
+    /// A suspended plugin gets it when it runs again.
     pub fn fire_world_ready(&self) {
         self.bind_current_thread();
         let frame = self.frame_counter.load(Ordering::Acquire);
         for plugin in &self.plugins {
-            if !self.is_plugin_running(plugin) {
-                continue;
+            let running = self.is_plugin_running(plugin);
+            plugin.missed_world_ready.store(!running, Ordering::Release);
+            if running {
+                self.call_world_ready(plugin, frame);
             }
-            if let Some(cb) = plugin.vtable.on_world_ready {
-                let f = unsafe {
-                    core::mem::transmute::<
-                        unsafe extern "C" fn(*mut c_void) -> FablexStatus,
-                        unsafe extern "C" fn(*mut c_void) -> i32,
-                    >(cb)
-                };
-                let rc = call_ptr1_guarded(
-                    &plugin.mod_id_c,
-                    c"on_world_ready",
-                    Some(f),
-                    plugin.vtable.plugin_ctx,
-                );
-                if rc != FablexStatus::Ok.as_i32() {
-                    self.handle_native_fault(
-                        plugin,
-                        "on_world_ready",
-                        rc,
-                        Fault::NativeStatus,
-                        frame,
-                    );
-                }
-            }
+        }
+    }
+
+    /// A save is about to load: a plugin that resumes during the loading screen waits for the
+    /// new world.
+    pub(crate) fn begin_world_load(&self) {
+        for plugin in &self.plugins {
+            plugin.missed_world_ready.store(false, Ordering::Release);
+        }
+    }
+
+    fn call_world_ready(&self, plugin: &LoadedNativePlugin, frame: u64) {
+        let Some(cb) = plugin.vtable.on_world_ready else {
+            return;
+        };
+        let f = unsafe {
+            core::mem::transmute::<
+                unsafe extern "C" fn(*mut c_void) -> FablexStatus,
+                unsafe extern "C" fn(*mut c_void) -> i32,
+            >(cb)
+        };
+        let rc = call_ptr1_guarded(
+            &plugin.mod_id_c,
+            c"on_world_ready",
+            Some(f),
+            plugin.vtable.plugin_ctx,
+        );
+        if rc != FablexStatus::Ok.as_i32() {
+            self.handle_native_fault(plugin, "on_world_ready", rc, Fault::NativeStatus, frame);
         }
     }
 
@@ -672,6 +686,12 @@ impl NativePluginManager {
                     ctx.overlay.plugin_input().release_mod(&plugin.mod_id);
                 }
                 continue;
+            }
+            if plugin.missed_world_ready.swap(false, Ordering::AcqRel) {
+                self.call_world_ready(plugin, frame);
+                if !self.is_plugin_running(plugin) {
+                    continue;
+                }
             }
             if let Some(on_tick) = plugin.vtable.on_tick {
                 let tick_fn = unsafe {
@@ -1297,8 +1317,8 @@ unsafe extern "C" fn host_emit_event(
         let Ok(payload_str) = (unsafe { json_payload.as_str() }) else {
             return FablexStatus::ErrInvalidArg;
         };
-        if topic_str.starts_with(fablex_bridge_api::ACTOR_TOPIC_PREFIX) {
-            // Actor events come from the game, as for `fablex.events.emit`.
+        if fablex_script::is_reserved_topic(topic_str) {
+            // Only the game and FableExt send these, as for `fablex.events.emit`.
             return FablexStatus::ErrPermissionDenied;
         }
         let payload = if payload_str.trim().is_empty() {

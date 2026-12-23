@@ -42,7 +42,7 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
   - `morph_set` with `MorphOptions` ([smooth body morphing](/cookbook/smooth-body-morphing/))
   - `pipeline_register` / `pipeline_register_scoped`, `pipeline_constant_*` / `pipeline_constant_*_scoped` (returns an RAII `NativePipelineGuard`), `pipeline_remove` (value pipelines, ABI 0.3)
   - `subscribe_event` / `subscribe_event_scoped` (returns an RAII `EventSubscriptionGuard`), `unsubscribe_event`, and thread-safe `run_on_frame_thread`
-  - `actuate(name, args_json)`, `content_get_json`, `content_list_ids`, `contract_ask_json`, `contract_list_json` ([Shared Contracts & Actuators](/reference/contracts/))
+  - `actuate(name, args_json)`, `world_flag(flag)`, `content_get_json`, `content_list_ids`, `contract_ask_json`, `contract_list_json` ([Shared Contracts & Actuators](/reference/contracts/))
   - `input()` (returns an `InputFrame`), `capture_input(devices)` and `release_input()` ([Input for native plugins](/reference/plugin-input/)), with key codes in `fablex_sdk::vk`
   - `cosave()` and per-actor `cosave().actor(id)`
 - **Layered TOML Config:** Reads immutable `<mod_id>/config.defaults.toml` merged with mutable `FableExtMods/_config/<mod_id>.toml` (atomic temp-file write + rename for MO2 Overwrite safety).
@@ -58,7 +58,7 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
   - `fablex.config.{get,get_all,set,reload,on_change}` (dotted keys; see [Mod settings menu](/reference/settings-menu/#for-mod-authors))
   - `fablex.cosave.{get,set,delete,list_keys,pairing}` and `fablex.cosave.actor(id)`
   - `fablex.pipeline(seam)` (phase-ordered value pipelines: `validate`, `override`, `add`, `multiply`, `clamp`, `post_commit`)
-  - `fablex.hooks.{on,off}` and `fablex.mod.{active_mods,is_mod_loaded,has_domain}`
+  - `fablex.hooks.{on,off}` and `fablex.mod.{active_mods,is_mod_loaded,plugin_state,has_domain}`
   - `fablex.interop.{provide,call,get,version}`, `fablex.contracts.{provide,ask,list}`, `fablex.act.*` ([Shared Contracts & Actuators](/reference/contracts/)), and `fablex.has(capability)`
   - `fablex.events.{on,off,emit}`, with an optional actor filter for `actor.*` topics
   - `fablex.actors.{get,player,loaded}`, `fablex.tags.{of,has,item,defined}` and `fablex.bodies.{list,get,assign,clear}` (see [Character data](/reference/character-data/#lua-api))
@@ -87,6 +87,30 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
 ```
 
 3. Open the mod folder, open `scripts/init.lua` and type `fablex.` to get completion, signatures, descriptions and type checking. After updating FableExt, run `fablex sync-sdk .` in the mod folder to refresh the API types and schemas in `.fablex/`.
+
+## Events FableExt sends
+
+Lua mods subscribe with `fablex.events.on`, native plugins with `subscribe_event` (`subscribe` in `fablex.hpp`). Mods can send any other topic, but not these, so a handler can trust them.
+
+| Topic | Payload | When |
+| :--- | :--- | :--- |
+| `fablex.game.saving` | `save_path` | The game is saving, just before the mods' save data is written. |
+| `fablex.game.loaded` | `save_path`, `had_cosave`, `pairing` | A save and the mods' data for it are loaded. |
+| `fablex.game.closing` | none | The player closes the game. |
+| `fablex.quest.transition` | see [Quest graphs](/reference/quest-graphs/) | A quest graph changed state. |
+| `config.changed` | `mod_id`, `key`, `value`, `old_value`, `source` | A mod setting changed. |
+| `world.time_skipped` | `hours`, `from_hours`, `to_hours`, `reason` | The clock jumped (sleeping, waiting, fast travel). |
+| `actor.*` | see [Character data](/reference/character-data/) | Something happened to an actor. |
+
+All other `fablex.*` topics are reserved too, except `fablex.quest.event`, which mods send to move a quest graph on.
+
+**`fablex.game.closing`** is the place to write a file of your own or to close a connection:
+
+- The game waits for your handler, so keep it short.
+- The save is already written. Data that you put in the co-save now is lost.
+- No frame follows, so timers and frame tasks that you start now never run.
+- It is not sent when the game crashes or is ended in Task Manager, or while your mod is suspended or off for the loaded save.
+- Scripts can define `on_shutdown` instead, which runs right after the event.
 
 ## Framework interop
 

@@ -1422,6 +1422,7 @@ fn run_with_mods(
             host_for_act.actuate(mod_id, name, args)
         })),
     });
+    host.set_native_states(natives.supervisor_states_handle());
     // Declared `provides` and `pipeline_overrides` of every mod, so native plugins can
     // register interfaces and declared strong overrides during `on_register`.
     host.declare_interfaces(&mods);
@@ -1573,7 +1574,7 @@ fn run_with_mods(
                             print_windows(&overlay);
                         }
                         "on_shutdown" => {
-                            let _ = host.dispatch_lifecycle_global("on_shutdown", None);
+                            host.game_closing();
                             if mock_replay.is_some() {
                                 printer.drain(&host, *f, &mut report);
                             }
@@ -1768,7 +1769,7 @@ fn run_with_mods(
                 ),
             }
         }
-        let _ = host.dispatch_lifecycle_global("on_shutdown", None);
+        host.game_closing();
         printer.drain(&host, frame, &mut report);
         natives.unload_all();
         printer.drain(&host, frame, &mut report);
@@ -3352,6 +3353,7 @@ mod tests {
             fablex.events.on("fablex.quest.transition", function(ev)
                 transitions = transitions + 1
                 fablex.log.info("transition:" .. ev.graph_id .. ":" .. tostring(ev.previous_state or "init") .. "->" .. ev.current_state)
+                fablex.log.info("flag:" .. tostring(fablex.act.get_world_flag("quest_demo:barkeep/met")))
             end)
             function on_world_ready()
                 fablex.events.emit("fablex.quest.event", {
@@ -3379,7 +3381,14 @@ mod tests {
                 "states": {
                     "start": {
                         "transitions": [
-                            { "event": "talked_to_barkeep", "to": "done" }
+                            {
+                                "event": "talked_to_barkeep",
+                                "to": "done",
+                                "effects": [{
+                                    "actuator": "SetWorldFlag",
+                                    "args": { "flag": "quest_demo:barkeep/met", "value": true }
+                                }]
+                            }
                         ]
                     },
                     "done": {
@@ -3414,7 +3423,10 @@ mod tests {
             world_ready_frame: 1,
             profile: true,
             enforce_budget: true,
-            expect: vec!["transition:quest_demo:tavern_intro:init->done".to_owned()],
+            expect: vec![
+                "transition:quest_demo:tavern_intro:init->done".to_owned(),
+                "flag:true".to_owned(),
+            ],
             ..MockOptions::default()
         });
         assert!(report.passed(), "{report:?}");

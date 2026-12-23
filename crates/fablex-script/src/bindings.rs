@@ -11,7 +11,7 @@ use fablex_bridge_api::{
     HookControl, HookPoint, HookValue, InputCaptureState, MenuEvent, MenuEventKind,
     NpcRelationshipEvent, PriceCalcEvent, QuestStageEvent, VPath, WardrobeItem,
 };
-use fablex_sdk::load_mod_config;
+use fablex_sdk::{load_mod_config, WORLD_FLAG_KEY_PREFIX};
 use mlua::{Error as LuaError, Function, MultiValue, Result as LuaResult, Table, Value};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
@@ -420,6 +420,15 @@ fn build_mod_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<T
         })?,
     )?;
 
+    let host_plugin = Arc::clone(host);
+    let own_id = vm.mod_id.clone();
+    tbl.raw_set(
+        "plugin_state",
+        lua.create_function(move |_, target_id: Option<String>| {
+            Ok(host_plugin.plugin_state(target_id.as_deref().unwrap_or(&own_id)))
+        })?,
+    )?;
+
     let host_dom = Arc::clone(host);
     tbl.raw_set(
         "has_domain",
@@ -736,7 +745,13 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                 let scoped = guard
                     .scoped(&mod_id)
                     .map_err(|e| LuaError::RuntimeError(format!("cosave.list_keys error: {e}")))?;
-                scoped.keys().into_iter().map(str::to_owned).collect()
+                // World flags have their own functions (`fablex.act.set_world_flag`).
+                scoped
+                    .keys()
+                    .into_iter()
+                    .filter(|k| !k.starts_with(WORLD_FLAG_KEY_PREFIX))
+                    .map(str::to_owned)
+                    .collect()
             };
             let out = lua_ref.create_table_with_capacity(keys.len(), 0)?;
             for (idx, k) in keys.iter().enumerate() {
@@ -1014,13 +1029,17 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
     let weak_emitter = Arc::downgrade(vm);
     let host_emit = Arc::clone(host);
     let emitter_quota = Arc::clone(&vm.quota);
+    let emitter_id = vm.mod_id.clone();
     tbl.raw_set(
         "emit",
         lua.create_function(move |_, (topic, payload): (String, Option<Value>)| {
             ensure_not_in_pure_phase("fablex.events.emit").map_err(LuaError::RuntimeError)?;
-            if topic.starts_with(fablex_bridge_api::ACTOR_TOPIC_PREFIX) {
+            if crate::events::is_reserved_topic(&topic) {
                 return Err(LuaError::RuntimeError(format!(
-                    "fablex.events.emit: '{topic}' is reserved; actor events come from the game"
+                    "fablex.events.emit: '{topic}' is reserved, because only the game and FableExt \
+                     send it; start the name of your own event with your mod ID, such as '{}.{}'",
+                    emitter_id,
+                    topic.rsplit('.').next().unwrap_or("changed")
                 )));
             }
             let json_payload = match payload {

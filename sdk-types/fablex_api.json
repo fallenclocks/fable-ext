@@ -112,6 +112,27 @@
       ]
     },
     {
+      "path": "fablex.mod.plugin_state",
+      "signature": "fablex.mod.plugin_state(mod_id)",
+      "description": "How the native plugin of a mod is doing: `\"running\"`, `\"suspended\"` (paused for a while after repeated errors), `\"quarantined\"` (off until the game restarts) or `\"disabled\"` (the mod is off for the loaded save). Returns nil when no plugin of that mod is loaded.",
+      "stability": "stable",
+      "params": [
+        {
+          "name": "mod_id",
+          "type": "string",
+          "optional": true,
+          "description": "Defaults to this mod"
+        }
+      ],
+      "returns": [
+        {
+          "type": "\"running\"|\"suspended\"|\"quarantined\"|\"disabled\"|nil",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
       "path": "fablex.mod.has_domain",
       "signature": "fablex.mod.has_domain(domain_name)",
       "description": "Whether an RPG domain (`\"character\"`, `\"ui\"`, `\"economy\"`, `\"npc_social\"`, `\"combat\"`, `\"world\"`) is usable on this game build. Check before calling `fablex.domains.<name>`.",
@@ -307,7 +328,7 @@
     {
       "path": "fablex.cosave.list_keys",
       "signature": "fablex.cosave.list_keys()",
-      "description": "Every co-save key this mod has stored.",
+      "description": "Every co-save key this mod has stored. World flags are not listed.",
       "stability": "stable",
       "params": [],
       "returns": [
@@ -404,7 +425,7 @@
     {
       "path": "fablex.events.emit",
       "signature": "fablex.events.emit(topic, payload)",
-      "description": "Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a prefix (`\"my_mod.something\"`) so topics from different mods do not collide. `actor.*` topics are sent by the core only.",
+      "description": "Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a prefix (`\"my_mod.something\"`) so topics from different mods do not collide. Only the game and FableExt send `actor.*`, `config.changed`, `world.time_skipped` and `fablex.*` topics. The exception is `fablex.quest.event`, which moves a quest file on.",
       "stability": "stable",
       "params": [
         {
@@ -3123,6 +3144,27 @@
       ]
     },
     {
+      "path": "fablex.act.get_world_flag",
+      "signature": "fablex.act.get_world_flag(flag)",
+      "description": "Reads a world flag this mod set in the current save, by a script, a plugin or a quest file. Returns nil when the flag is not set. Raises an error for a flag of the game or another mod.",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "flag",
+          "type": "string",
+          "optional": false,
+          "description": "`<mod_id>:<flag>`, with the ID of this mod"
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean|integer|string|nil",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
       "path": "fablex.act.register_interact_prompt",
       "signature": "fablex.act.register_interact_prompt(target_id, label)",
       "description": "Registers a transient interaction prompt on a target (`ephemeral`).",
@@ -3164,7 +3206,7 @@
     {
       "name": "on_world_ready",
       "type": "fun()?",
-      "description": "Optional lifecycle callback invoked once the world is ready."
+      "description": "Optional lifecycle callback invoked once the world is ready, after each save the player loads. A mod that is suspended at that moment gets it when it runs again."
     },
     {
       "name": "on_reload",
@@ -3184,7 +3226,7 @@
     {
       "name": "on_shutdown",
       "type": "fun()?",
-      "description": "Optional callback invoked when the game exits."
+      "description": "Optional callback invoked when the player closes the game, right after the event `fablex.game.closing`. The save is already written, so co-save values set here are lost."
     },
     {
       "name": "on_tick",

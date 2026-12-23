@@ -538,10 +538,10 @@ impl QuestGraphDocument {
     }
 }
 
-/// Maximum length of the sanitized part of a quest or flag co-save slug.
+/// Maximum length of the sanitized part of a quest co-save slug.
 const MAX_QUEST_SLUG_BYTES: usize = 96;
 
-/// Maps a quest graph ID or world flag (`<mod_id>:<name>`) to a co-save slug segment.
+/// Maps a quest graph ID (`<mod_id>:<name>`) to a co-save slug segment.
 ///
 /// Names that are already valid slug characters and at most [`MAX_QUEST_SLUG_BYTES`] long map
 /// to themselves. Any other name (one containing `/` or another character a slug cannot hold,
@@ -1077,19 +1077,25 @@ fn execute_quest_actuator(
         }
     };
 
-    // Mod-owned world flags (`<mod_id>:<flag>`) always persist inside the mod's isolated co-save.
+    // Mod-owned world flags (`<mod_id>:<flag>`) are stored where `fablex.act.set_world_flag`
+    // stores them, so that the mod's scripts can read them.
     if kind == ActuatorKind::SetWorldFlag && persistence == PersistenceClass::ModState {
         if let (Some(flag), Some(val)) =
             (norm.get("flag").and_then(Value::as_str), norm.get("value"))
         {
-            let slug = format!("flag.{}", sanitize_quest_slug(flag));
-            store.scoped_mut(mod_id)?.set_json(&slug, val)?;
-            if actuators.is_none() {
-                return Ok(ActuatorOutcome::accepted(
+            let key = fablex_sdk::world_flag_key(flag.trim());
+            if let Err(e) = fablex_sdk::validate_cosave_slug(&key) {
+                return Ok(ActuatorOutcome::refused(
                     persistence,
-                    json!({ "flag": flag, "value": val, "stored_in": "cosave" }),
+                    fablex_bridge_api::ActuatorRefusalReason::InvalidArgument,
+                    format!("failed storing mod world flag '{flag}': {e}"),
                 ));
             }
+            store.scoped_mut(mod_id)?.set_json(&key, val)?;
+            return Ok(ActuatorOutcome::accepted(
+                persistence,
+                json!({ "flag": flag, "value": val, "storage": "cosave" }),
+            ));
         }
     }
 
@@ -1258,7 +1264,7 @@ mod tests {
             store
                 .scoped("guild_errands")
                 .unwrap()
-                .get_json::<bool>("flag.lost_seal_done")
+                .get_json::<bool>("__world_flag.lost_seal_done")
                 .unwrap(),
             Some(true)
         );

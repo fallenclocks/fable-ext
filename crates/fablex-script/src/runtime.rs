@@ -1,6 +1,6 @@
 //! Shared host runtime state, per-mod handle registry, and quarantine teardown.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -29,6 +29,9 @@ use crate::scheduler::ModScheduler;
 
 /// Events that hooks on other threads can leave for the next frame.
 const MAX_DEFERRED_EVENTS: usize = 1024;
+
+/// Worst state of each mod's native plugins, by mod ID.
+pub type NativeStates = Arc<Mutex<BTreeMap<String, SupervisorState>>>;
 
 /// Structured log entry emitted from Lua via `fablex.log.*`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -316,6 +319,8 @@ pub(crate) struct HostShared {
     pub pending_frame_events: Mutex<Vec<FrameEvent>>,
     /// Core toast sink backing the `ShowToast` actuator (`F-75`, wired to `NoticeQueue` in runtime).
     pub toast_sink: RwLock<Option<crate::actuators::ToastSink>>,
+    /// State of each mod's native plugins, shared with the plugin loader.
+    pub native_states: RwLock<Option<NativeStates>>,
     /// Deterministic session PRNG seed used to seed each mod's `math.random` (`F-77`).
     pub session_seed: AtomicU64,
     /// Thread ID of FableExt's active frame thread (`#271`). Recorded on `run_frame`.
@@ -395,6 +400,7 @@ impl HostShared {
             content: RwLock::new(None),
             pending_frame_events: Mutex::new(Vec::new()),
             toast_sink: RwLock::new(None),
+            native_states: RwLock::new(None),
             session_seed: AtomicU64::new(crate::sandbox::DEFAULT_SESSION_SEED),
             frame_thread: RwLock::new(None),
             hook_costs: Mutex::new(HashMap::new()),
@@ -507,6 +513,26 @@ impl HostShared {
             .mods
             .get(mod_id)
             .map_or(SupervisorState::Running, |m| m.supervisor.state())
+    }
+
+    /// What `fablex.mod.plugin_state` returns. `None` when no plugin of the mod is loaded.
+    pub fn plugin_state(&self, mod_id: &str) -> Option<&'static str> {
+        let states = self
+            .native_states
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
+        let state = states
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(mod_id)
+            .copied()?;
+        Some(match state {
+            SupervisorState::Quarantined => "quarantined",
+            _ if self.is_save_disabled(mod_id) => "disabled",
+            SupervisorState::Suspended { .. } => "suspended",
+            SupervisorState::Running => "running",
+        })
     }
 
     /// Returns `(active_strikes, suspensions)` from `mod_id`'s [`Supervisor`].

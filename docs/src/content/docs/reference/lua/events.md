@@ -55,7 +55,7 @@ fablex.events.off(sub)
 fablex.events.emit(topic, payload?) -> delivered_count: integer
 ```
 
-Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a prefix (`"my_mod.something"`) so topics from different mods do not collide. `actor.*` topics are sent by the core only.
+Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a prefix (`"my_mod.something"`) so topics from different mods do not collide. Only the game and FableExt send `actor.*`, `config.changed`, `world.time_skipped` and `fablex.*` topics. The exception is `fablex.quest.event`, which moves a quest file on.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -64,7 +64,7 @@ Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID a
 
 **Returns:** `integer` delivered_count
 
-**Errors:** Raises an error for a payload that is not JSON-like, or when emits nested inside handlers go deeper than 16.
+**Errors:** Raises an error for a topic that only the game and FableExt send, for a payload that is not JSON-like, or when emits nested inside handlers go deeper than 16.
 
 ```lua
 fablex.events.emit("bounty_board:claimed", { gold = 100 })

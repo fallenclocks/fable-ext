@@ -70,7 +70,8 @@ pub use console::{Console, ConsoleView, IdEntry, IdSource, IdStatus};
 pub use crash_locals::LOCALS_HEADER;
 pub use deprecation::{Deprecation, DEPRECATED_LUA_API};
 pub use events::{
-    ActorFilter, ActorSubject, EventBus, EventEmitError, EventHandlerFn, MAX_EVENT_DISPATCH_DEPTH,
+    is_reserved_topic, ActorFilter, ActorSubject, EventBus, EventEmitError, EventHandlerFn,
+    GAME_CLOSING_TOPIC, MAX_EVENT_DISPATCH_DEPTH,
 };
 pub use frame::{
     Fault, FrameEvent, FrameReport, FrameSettings, ModFrameStats, Supervisor, SupervisorAction,
@@ -93,7 +94,7 @@ pub use mod_config::{
 pub use morphs::{
     MorphCurve, MorphError, MorphHost, MorphStats, MorphStatus, MorphWrite, MORPHS_CAPABILITY,
 };
-pub use runtime::{ModVmStatus, ScriptLogEntry};
+pub use runtime::{ModVmStatus, NativeStates, ScriptLogEntry};
 pub use scheduler::MAX_PENDING_PER_MOD;
 pub use stability::{namespace_stability, LuaApiStability};
 pub use syntax::{check_lua_syntax, check_mod_scripts};
