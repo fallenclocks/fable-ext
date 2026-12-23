@@ -264,22 +264,44 @@ pub(super) fn link_backup(path: &Path, backup: &Path) -> std::io::Result<()> {
 /// copies `path` into a newly created `backup` using `create_new` so an existing recovery
 /// file is never overwritten.
 pub(super) fn copy_backup_file(path: &Path, backup: &Path) -> std::io::Result<()> {
-    use std::io::{Read, Write};
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(std::io::Error::other("expected a regular co-save file"));
     }
     let mut src = fs::File::open(path)?;
     let mut dst = fs::File::create_new(backup)?;
-    let mut buf = [0_u8; 8192];
-    loop {
-        let n = src.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        dst.write_all(&buf[..n])?;
+    let copied = std::io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all());
+    drop(dst);
+    if copied.is_err() {
+        // This call created the file. A full disk must not leave one more piece at every attempt.
+        let _ = fs::remove_file(backup);
     }
-    dst.sync_all()?;
-    Ok(())
+    copied
+}
+
+/// Keeps `path` under the first free backup name for `extension`, and never replaces an earlier
+/// backup. A file with the same content is not kept twice. Returns where the backup is.
+fn keep_backup(path: &Path, extension: &str) -> std::io::Result<PathBuf> {
+    #[cfg(test)]
+    if FAIL_BACKUPS.get() {
+        return Err(std::io::Error::other("backup refused by a test"));
+    }
+    for backup in fablex_sdk::numbered_backup_names(path, extension) {
+        match fs::symlink_metadata(&backup) {
+            Ok(_) => {
+                if fs::read(&backup).is_ok_and(|kept| fs::read(path).is_ok_and(|b| b == kept)) {
+                    return Ok(backup);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                match link_or_copy_backup(path, &backup) {
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    result => return result.map(|()| backup),
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    unreachable!("the backup names never end")
 }
 
 /// Creates a backup via hard link when supported, falling back to an exclusive `create_new`
@@ -300,7 +322,12 @@ pub(super) fn link_or_copy_backup(path: &Path, backup: &Path) -> std::io::Result
     }
 }
 
-pub(super) fn preserve_before_write(rt: &mut StageRuntime, path: &Path) -> Result<(), String> {
+/// Keeps a co-save that could not be used before something replaces it, and returns where. `None`
+/// when nothing needs to be kept.
+pub(super) fn preserve_before_write(
+    rt: &mut StageRuntime,
+    path: &Path,
+) -> Result<Option<PathBuf>, String> {
     let resolved =
         resolved_entry(path).map_err(|e| format!("Cannot identify co-save destination: {e}"))?;
     match fs::symlink_metadata(path) {
@@ -312,50 +339,46 @@ pub(super) fn preserve_before_write(rt: &mut StageRuntime, path: &Path) -> Resul
     }
     let key = normalized_key(resolved);
     let Some(&extension) = rt.recovery_backups.get(&key) else {
-        return Ok(());
+        return Ok(None);
     };
-    let backup = path.with_extension(extension);
-    let result = link_or_copy_backup(path, &backup).and_then(|()| {
+    let result = keep_backup(path, extension).and_then(|backup| {
         if extension == "fablex.corrupt" {
             fs::remove_file(path)?;
         }
-        Ok(())
+        Ok(backup)
     });
-    if let Err(err) = result {
-        let message = format!(
-            "Could not preserve co-save backup '{}': {err}. Write skipped.",
-            backup.display()
-        );
-        rt.log(
-            &serde_json::json!({
-                "code": "FX-E403", "level": "error", "component": "fablex-cosave",
-                "path": path.to_string_lossy(), "message": message,
-            })
-            .to_string(),
-        );
-        push_cosave_notice(
-            rt,
-            "FX-E403",
-            None,
-            crate::notices::NoticeSeverity::Error,
-            message.clone(),
-        );
-        return Err(message);
-    }
+    let backup = match result {
+        Ok(backup) => backup,
+        Err(err) => {
+            let message = format!(
+                "Could not keep a backup of the co-save '{}': {err}. Write skipped.",
+                path.display()
+            );
+            rt.log(
+                &serde_json::json!({
+                    "code": "FX-E403", "level": "error", "component": "fablex-cosave",
+                    "path": path.to_string_lossy(), "message": message,
+                })
+                .to_string(),
+            );
+            push_cosave_notice(
+                rt,
+                "FX-E403",
+                None,
+                crate::notices::NoticeSeverity::Error,
+                message.clone(),
+            );
+            return Err(message);
+        }
+    };
     rt.recovery_backups.remove(&key);
-    Ok(())
+    Ok(Some(backup))
 }
 
 /// The names under which a leftover `<slot>.fablex.pending` is kept, in the order they are used:
 /// `<slot>.fablex.pending.unread`, then `<slot>.<n>.fablex.pending.unread`.
-fn pending_archive_names(pending: &Path) -> impl Iterator<Item = PathBuf> + '_ {
-    let slot = pending.with_extension("").with_extension("");
-    let numbered = (2_u32..).map(move |n| {
-        let mut name = slot.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".{n}.fablex.pending.unread"));
-        pending.with_file_name(name)
-    });
-    std::iter::once(pending.with_extension("pending.unread")).chain(numbered)
+fn pending_archive_names(pending: &Path) -> impl Iterator<Item = PathBuf> {
+    fablex_sdk::numbered_backup_names(&pending.with_extension(""), "fablex.pending.unread")
 }
 
 /// Whether the session that wrote `pending` had begun to move it out of the way. Such a snapshot
@@ -1732,14 +1755,10 @@ pub(super) fn corrupt_cosave(
         "path": path.to_string_lossy(),
     });
     match preserve_before_write(rt, path) {
-        Ok(()) => {
+        Ok(kept) => {
             line["message"] =
                 format!("Co-save corrupt, moved aside and starting empty: {err}").into();
-            line["moved_to"] = path
-                .with_extension("fablex.corrupt")
-                .to_string_lossy()
-                .into_owned()
-                .into();
+            line["moved_to"] = kept.map(|kept| kept.to_string_lossy().into_owned()).into();
         }
         Err(reason) => {
             line["message"] = format!("Co-save corrupt, starting empty: {err}. {reason}").into()
@@ -2580,6 +2599,7 @@ thread_local! {
     pub(crate) static HASH_DELAY: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
     pub(crate) static DURING_SAVE_HASH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static AFTER_PENDING_SYNC: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    pub(crate) static FAIL_BACKUPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static FAIL_NEXT_BACKUP_LINK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static BEFORE_BODY_RETRY: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     pub(crate) static FAILED_BODY_READS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };

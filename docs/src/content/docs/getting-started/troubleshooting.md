@@ -622,7 +622,7 @@ A script mod was using too much memory or slowing your game down too much, so Fa
 Mods keep their own data in one `.fablex` file for each game save, in the folder FableExtMods/_saves. A failed read can start mods with empty data. A failed backup or write can leave the previous co-save in place.
 
 1. Check that your disk has free space and that the FableExtMods folder is not read-only or blocked by antivirus or cloud sync.
-2. Move any existing `.fablex.corrupt` or `.fablex.unread` backup to a safe place before retrying. After archiving a blocked `.fablex.corrupt` backup, reload the affected slot so FableExt can move the corrupt file aside. FableExt skips writes if it cannot create a new backup. Check that the drive supports hard links.
+2. Damaged files are kept next to the co-save as `.fablex.corrupt` or `.fablex.unread`, with a number when there are several. You can move or delete them. If FableExt cannot make such a copy, it does not write to that slot.
 3. If that does not help, report the problem to FableExt with FableExtMods/_runtime/logs/fablex.jsonl: https://fablex.dev/getting-started/help/
 
 ### `FX-E404`: A Lua mod uses an old FableExt function

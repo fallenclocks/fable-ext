@@ -71,7 +71,7 @@ pub use cosave::{
     MAX_COSAVE_ENTRIES, MAX_COSAVE_FILE_BYTES, MAX_COSAVE_JOURNAL_ENTRIES, MAX_COSAVE_KEY_BYTES,
     MAX_COSAVE_SLUG_BYTES, MAX_COSAVE_VALUE_BYTES,
 };
-pub use cosave_folder::{CoSaveFolder, COSAVE_FOLDER_NAME};
+pub use cosave_folder::{numbered_backup_names, CoSaveFolder, COSAVE_FOLDER_NAME};
 pub use cosave_migration::{
     validate_cosave_migrations, CoSaveMigrationError, CoSaveMigrationOp, CoSaveMigrationScope,
     CoSaveMigrationStep, ModMigrationReport, ModMigrationStatus, MAX_COSAVE_MIGRATION_OPS,
