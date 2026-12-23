@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 
@@ -188,6 +188,33 @@ impl CoSaveFolder {
         removed
     }
 
+    /// Removes the oldest snapshots of interrupted saves, so that a game that keeps crashing cannot
+    /// fill the folder. Each slot keeps its newest `keep`.
+    pub fn prune_interrupted(&self, keep: usize) {
+        const SUFFIX: &str = ".fablex.pending.unread";
+        let mut of_slot: BTreeMap<PathBuf, Vec<(SystemTime, PathBuf)>> = BTreeMap::new();
+        for file in self.files_ending(SUFFIX) {
+            let name = file.file_name().and_then(|name| name.to_str());
+            let Some(name) = name.and_then(|name| name.strip_suffix(SUFFIX)) else {
+                continue;
+            };
+            let slot = match name.rsplit_once('.') {
+                Some((slot, number)) if number.parse::<u32>().is_ok() => slot,
+                _ => name,
+            };
+            if let Ok(modified) = fs::metadata(&file).and_then(|meta| meta.modified()) {
+                let files = of_slot.entry(file.with_file_name(slot)).or_default();
+                files.push((modified, file));
+            }
+        }
+        for mut files in of_slot.into_values() {
+            files.sort();
+            for (_, file) in files.iter().rev().skip(keep) {
+                let _ = fs::remove_file(file);
+            }
+        }
+    }
+
     /// Removes the half-written files that a crash in the middle of a write left behind.
     pub fn remove_abandoned_writes(&self) {
         for file in self.files_ending(".tmp") {
@@ -314,6 +341,26 @@ mod tests {
     }
 
     #[test]
+    fn each_slot_keeps_its_newest_interrupted_saves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = CoSaveFolder::new(tmp.path());
+        let save = tmp.path().join("hero.sav");
+        folder.prepare(&save).unwrap();
+        let dir = folder.cosave_path(&save).parent().unwrap().to_owned();
+        let names = ["hero.sav", "hero.sav.2", "hero.sav.3", "other.sav"];
+        for (age, name) in names.iter().enumerate() {
+            let path = dir.join(format!("{name}.fablex.pending.unread"));
+            let file = fs::File::create(path).unwrap();
+            let hour = Duration::from_secs(3600);
+            file.set_modified(SystemTime::now() - hour * age as u32)
+                .unwrap();
+        }
+        folder.prune_interrupted(2);
+        let left = names.map(|name| dir.join(format!("{name}.fablex.pending.unread")).exists());
+        assert_eq!(left, [true, true, false, true]);
+    }
+
+    #[test]
     fn only_old_half_written_files_are_removed() {
         let tmp = tempfile::tempdir().unwrap();
         let folder = CoSaveFolder::new(tmp.path());
@@ -324,7 +371,7 @@ mod tests {
         let new = dir.join(".hero.sav.fablex.13.0.tmp");
         fs::write(&new, b"half").unwrap();
         let file = fs::File::create(&old).unwrap();
-        file.set_modified(std::time::SystemTime::now() - 2 * ABANDONED_AFTER)
+        file.set_modified(SystemTime::now() - 2 * ABANDONED_AFTER)
             .unwrap();
         folder.remove_abandoned_writes();
         assert!(!old.exists());
