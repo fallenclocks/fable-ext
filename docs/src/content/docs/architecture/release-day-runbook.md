@@ -171,7 +171,7 @@ FableExt hooks three game functions itself and turns them into events every mod 
    .\bin\fablex.exe addrlib find --exe "<exe>" --rva 0x1A2B30 --anchor "<string>"
    ```
 
-   `--rva` proposes signatures for the function that contains the address: a `string_ref` for each anchor string used once inside it, then the shortest unique byte pattern. Every proposal is resolved before it is printed.
+   `--rva` proposes signatures for the function that contains the address: a `string_ref` for each anchor string used once inside it, then the shortest unique byte pattern. Every proposal is resolved before it is printed. If it says that another function is almost identical, prefer an anchor string or another function, because an update can swap the two.
 3. Write it into the local candidate table:
 
    ```powershell
@@ -212,7 +212,7 @@ IDs that Lua mods will hook (`fablex.addr.hook`) also need a `prototype` (argume
 
 The smallest set that can pass:
 
-1. A way to the player object: a `data` ID that holds its pointer, for example `world.player_singleton`.
+1. A way to the player object: a `data` ID that holds its pointer, for example `world.player_singleton`. `addrlib find` cannot write one, so you need a disassembler for this and the [hand-written form](/reference/address-library/#globals-data-ids).
 2. A `field_offset` ID for health, for example `character.health`, and one for gold, for example `player.gold`. [Fields](/reference/address-library/#fields-field_offset-ids) shows what they look like and how to propose a signature. The [explorer](/reference/explorer/#release-day-survey) (F9) helps to find the player object.
 3. The `gameplay` block that uses them:
 

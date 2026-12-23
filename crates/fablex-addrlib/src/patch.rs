@@ -150,9 +150,8 @@ mod tests {
         assert!(regenerate(&table, &target, &new).is_err());
         assert!(patch(&table, &target, &new, None, &opts).is_err());
         let (updated, report) = patch(&table, &target, &new, Some(&old), &opts).unwrap();
-        // #156/#297: game.zeta's stale mid-function offset is rejected at scan time and
-        // automatically repaired alongside alpha, beta, and global (4 total).
-        assert_eq!(report.count(PatchStatus::Repaired), 4);
+        // alpha, beta and global. gamma and zeta are found again without a repair.
+        assert_eq!(report.count(PatchStatus::Repaired), 3);
         let baseline = report.baseline.unwrap();
         assert_eq!(baseline.exe_sha256, previous);
         assert_eq!(baseline.steam_build_id, Some(100));
@@ -205,16 +204,10 @@ mod tests {
             .iter()
             .any(|c| c.target == expected(&pair, "game.delta")));
 
-        // #156/#297: zeta's stale signature lands 4 bytes into its function and is now
-        // rejected directly by `TargetKind::Function.check`, allowing automatic repair.
+        // Four bytes were added before zeta's string `lea`. The scan corrects the stored
+        // distance, so zeta needs no repair.
         let zeta = entry(&report, "game.zeta");
-        assert_eq!(zeta.status, PatchStatus::Repaired, "{zeta:#?}");
-        assert!(zeta
-            .attempts
-            .iter()
-            .any(|a| a.contains("not a function start")));
-        let best = &zeta.repair.as_ref().unwrap().candidates[0];
-        assert_eq!(best.target, expected(&pair, "game.zeta"));
+        assert_eq!(zeta.status, PatchStatus::Moved, "{zeta:#?}");
         assert_eq!(zeta.new_rva, Some(expected(&pair, "game.zeta")));
 
         assert_eq!(report.needs_attention, 1);
@@ -253,8 +246,8 @@ mod tests {
             accept: BTreeMap::from([
                 ("game.delta".to_owned(), Accept::Candidate(delta_pick)),
                 (
-                    "game.zeta".to_owned(),
-                    Accept::Function(expected(&pair, "game.zeta")),
+                    "game.beta".to_owned(),
+                    Accept::Function(expected(&pair, "game.beta")),
                 ),
             ]),
         };
@@ -262,7 +255,7 @@ mod tests {
             patch(&table, &build(&pair.new, 200), &new, Some(&old), &opts).unwrap();
         // delta's copies are byte-identical, so a pattern cannot tell them apart:
         // accepting it must fail loudly or produce a signature that works.
-        for id in ["game.zeta", "game.delta"] {
+        for id in ["game.beta", "game.delta"] {
             let e = entry(&report, id);
             assert_eq!(e.status, PatchStatus::Repaired, "{id}: {e:#?}");
             assert_eq!(e.applied.as_deref(), Some("accepted"));

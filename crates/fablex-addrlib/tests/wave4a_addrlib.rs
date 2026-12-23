@@ -38,40 +38,26 @@ fn table_with_old_build_listed(pair: &fablex_addrlib::testing::PatchPair) -> IdT
 }
 
 /// `#297` test 1: on `patch_pair()`, when the table lists only the old build, `game.zeta`
-/// (which shifted 4 bytes before its string ref) is refused as mid-function instead of
-/// resolving inside the function, while `game.gamma` still resolves.
+/// (four bytes were added before its string ref) resolves to its real start instead of four
+/// bytes into the function, and `game.gamma` still resolves.
 #[test]
-fn issue297_patch_pair_refuses_mid_function_zeta_and_resolves_gamma() {
+fn issue297_patch_pair_resolves_zeta_to_its_real_start() {
     let pair = patch_pair();
     let table = table_with_old_build_listed(&pair);
     let new_img = PeImage::from_file_bytes(&pair.new).unwrap();
 
     let res = resolve(&table, SHA_NEW, &new_img, &ResolveOptions::default());
     assert!(!res.known_build);
-    assert!(
-        res.rva("game.gamma").is_some(),
-        "game.gamma should still resolve on the new build: {:?}",
-        res.failed
-    );
-    let zeta_fail = res
-        .failed
-        .get("game.zeta")
-        .expect("game.zeta must fail instead of resolving mid-function");
-    let summary = zeta_fail.summary();
-    assert!(
-        summary.contains("not a function start"),
-        "expected mid-function message, got: {summary}"
-    );
-    assert!(
-        summary.contains("FX-E302"),
-        "expected FX-E302 tag on mid-function refusal, got: {summary}"
-    );
+    for id in ["game.gamma", "game.zeta"] {
+        let expected = pair.new_rvas.iter().find(|(i, _)| *i == id).unwrap().1;
+        assert_eq!(res.rva(id), Some(Rva(expected)), "{id}: {:?}", res.failed);
+    }
 }
 
 /// `#297` test 2: a scan cache file written by an older version holding a mid-function RVA
-/// is refused on the next launch instead of being served.
+/// is not served on the next launch: the ID is searched again.
 #[test]
-fn issue297_stale_cache_holding_mid_function_rva_is_refused() {
+fn issue297_stale_cache_holding_mid_function_rva_is_not_served() {
     let pair = patch_pair();
     let table = table_with_old_build_listed(&pair);
     let new_img = PeImage::from_file_bytes(&pair.new).unwrap();
@@ -107,11 +93,11 @@ fn issue297_stale_cache_holding_mid_function_rva_is_refused() {
         ignore_cache: false,
     };
     let res = resolve(&table, SHA_NEW, &new_img, &opts);
-    assert!(
-        res.rva("game.zeta").is_none(),
-        "mid-function cached RVA must never be served"
+    assert_eq!(
+        res.rva("game.zeta"),
+        Some(Rva(zeta_start)),
+        "a cached RVA inside the function must never be served"
     );
-    assert!(res.failed.contains_key("game.zeta"));
 }
 
 /// `#297` tests 3 & 4:
@@ -131,8 +117,8 @@ fn issue297_leaf_function_resolves_and_second_sig_wins_over_mid_function_first_s
     let leaf_rva = text.put(0x100, &leaf_bytes);
 
     // Function 2: covered by `.pdata` `[fn2_start, fn2_start + 0x40)`.
-    // Four extra bytes sit before the `lea` so sig #0 (with stale offset -12) lands at
-    // `fn2_start + 4` (mid-function), while sig #1 (start pattern) matches `fn2_start`.
+    // Sig #0 points four bytes past the `lea` (mid-function), while sig #1 (start pattern)
+    // matches `fn2_start`.
     let fn2_start_bytes: [u8; 16] = [
         0x48, 0x89, 0x5C, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x30, 0x0F, 0x1F, 0x44, 0x00, 0x00,
         0x90,
@@ -178,10 +164,10 @@ fn issue297_leaf_function_resolves_and_second_sig_wins_over_mid_function_first_s
             tier: None,
             description: "two-sig fallback".into(),
             signatures: vec![
-                // Stale offset -12 from 0x210 -> lands at 0x204 (inside fn2, NOT start 0x200).
+                // 0x210 + 4 lands at 0x214 (inside fn2, NOT start 0x200).
                 Signature::StringRef {
                     string: "TwoSigTargetAnchor".into(),
-                    offset: -12,
+                    offset: 4,
                     rip: None,
                 },
                 // Start pattern matches exact start 0x200.

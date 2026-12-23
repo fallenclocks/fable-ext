@@ -110,6 +110,8 @@ fn build_synthetic_forzatech_exe(build2: bool) -> SyntheticForzaBuild {
     let data_rva = section_rva(2);
 
     let mut text = Blob::code(text_rva, 0x1000);
+    // A `ret` without exception data: a leaf function nothing can confirm as a start.
+    text.put(0xF00, &[0xC3]);
     let mut rdata = Blob::data(rdata_rva, 0x800);
     let data = Blob::data(data_rva, 0x400);
 
@@ -141,6 +143,9 @@ fn build_synthetic_forzatech_exe(build2: bool) -> SyntheticForzaBuild {
     world_tail.extend_from_slice(&[0x48, 0x83, 0xC4, 0x28, 0xC3]);
     text.put(world_off + 11, &world_tail);
 
+    // Save and load return another constant in Build v2, so patterns made on v1 miss there.
+    let changed: u8 = if build2 { 0x10 } else { 0x00 };
+
     // 2. game.save_game
     let save_off = 0x180 + shift;
     let save_game = text.put(save_off, &[0x40, 0x53, 0x48, 0x83, 0xEC, 0x20]);
@@ -148,7 +153,17 @@ fn build_synthetic_forzatech_exe(build2: bool) -> SyntheticForzaBuild {
     text.put(
         save_off + 13,
         &[
-            0xB8, 0x01, 0x00, 0x00, 0x00, 0x48, 0x83, 0xC4, 0x20, 0x5B, 0xC3,
+            0xB8,
+            changed | 0x01,
+            0x00,
+            0x00,
+            0x00,
+            0x48,
+            0x83,
+            0xC4,
+            0x20,
+            0x5B,
+            0xC3,
         ],
     );
 
@@ -159,7 +174,17 @@ fn build_synthetic_forzatech_exe(build2: bool) -> SyntheticForzaBuild {
     text.put(
         load_off + 13,
         &[
-            0xB8, 0x02, 0x00, 0x00, 0x00, 0x48, 0x83, 0xC4, 0x20, 0x5D, 0xC3,
+            0xB8,
+            changed | 0x02,
+            0x00,
+            0x00,
+            0x00,
+            0x48,
+            0x83,
+            0xC4,
+            0x20,
+            0x5D,
+            0xC3,
         ],
     );
 
