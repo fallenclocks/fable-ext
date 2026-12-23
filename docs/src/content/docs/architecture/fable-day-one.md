@@ -50,7 +50,8 @@ Edit `games\fable.psd1` in the extracted bundle for today's runs, and `scripts/s
 | `SaveArg` | A launch argument that loads a save, with `{0}` for the name | Leave `''` if there is none; `-Save` is then refused. |
 | `SaveHint` | Where saves live | Runbook step 1. |
 | `SaveDir` | The same folder as a full path (`{Documents}`, `{LocalAppData}` and `%VARS%` expand) | Runbook step 1. The [gameplay tests](/architecture/gameplay-tests/) copy it before a check may change a save. |
-| `BenchFile` | A small loose file the game opens after its first frame, relative to the install folder | The `CreateFileW open` lines of `recon.log`, runbook step 4. If the game has no loose files, the release check cannot pass; see runbook step 7. |
+| `BenchFile` | A small loose file the game opens after its first frame, relative to the install folder | The `CreateFileW open` lines of `recon.log`, runbook step 4. If the game has none, leave it `TODO` and fill in `BenchArchive`. |
+| `BenchArchive` | Only without a loose file: the smallest archive the game opens after its first frame, relative to the install folder | The archive names in the `open` and `OpenFile` lines of `recon.log`, runbook step 4. It is used only while `BenchFile` is `TODO` or empty. |
 | `OtherModFiles`, `OtherModFilesNextToExe` | Files other Fable mod tools drop into the game | Add them as the first mods appear. The generic proxy DLLs and ReShade are already listed. |
 | `StorePackagePattern`, `StoreExeRel` | The Game Pass package and its EXE | `Get-AppxPackage \| Where-Object Name -like '*Fable*'` on a PC with the Game Pass copy. Only needed for the `gamepass` scenario. |
 | `CrashMayHang` | `$true` if the game's crash reporter freezes the process after a crash | The `crash` scenario of the self-test shows it: `crash.game_died` reports `outcome: hang`. |

@@ -1126,6 +1126,25 @@ pub fn validate_patch_json_schema(
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
         return;
     };
+    let target = val.get("target").and_then(|t| t.as_str()).unwrap_or("");
+    if let Some(game_path) = target
+        .get(..7)
+        .filter(|p| p.eq_ignore_ascii_case("assets/"))
+        .and_then(|_| target.get(7..))
+    {
+        diagnostics.push(
+            Diagnostic::new(
+                ErrorCode::FxE201,
+                Severity::Warning,
+                format!("Patch target '{target}' starts with the mod's own assets/ folder"),
+                vec![mod_id.to_owned()],
+                "A target is the game's path. assets/ exists only inside a mod, so this patch \
+                 would change nothing.",
+                format!("Set \"target\" to \"{game_path}\"."),
+            )
+            .with_location(loc.clone()),
+        );
+    }
     let errors = schemas.validate(SchemaKind::Patch, &val);
     if !errors.is_empty() {
         diagnostics.push(
@@ -1290,6 +1309,9 @@ pub(crate) fn should_exclude_relative(rel: &Path) -> bool {
 pub(crate) fn print_human_report(report: &CheckReport) {
     if report.load_order.is_empty() {
         println!("Load order: (none)");
+        if report.diagnostics.is_empty() {
+            println!("No mods found: pass a mod folder (with manifest.json) or a folder of mods.");
+        }
     } else {
         println!("Load order: {}", report.load_order.join(" -> "));
     }
@@ -1384,7 +1406,13 @@ pub fn validate_config_ui(
     };
     let errors = schemas.validate(SchemaKind::ConfigUi, &json);
     if !errors.is_empty() {
-        diagnostics.push(e113(errors.join("; "), fix));
+        // The schema can only say that a setting matches none of its types. The parser names the
+        // line and the wrong word, so its message goes first when it has one.
+        let why = match fablex_sdk::ConfigUiDocument::from_toml_str(&raw) {
+            Err(e) => e.to_string(),
+            Ok(_) => errors.join("; "),
+        };
+        diagnostics.push(e113(why, fix));
         return;
     }
     let doc = match fablex_sdk::ConfigUiDocument::from_toml_str(&raw) {

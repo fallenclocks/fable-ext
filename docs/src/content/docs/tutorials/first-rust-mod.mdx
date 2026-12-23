@@ -64,11 +64,10 @@ the same way the game does. There is nothing to copy while you develop.
 
 ## 3. Write the plugin
 
-Add `serde` to `Cargo.toml` for reading settings into a struct:
+Add `serde`, for reading settings into a struct:
 
-```toml
-[dependencies]
-serde = { version = "1.0", features = ["derive"] }
+```bash
+cargo add serde --features derive
 ```
 
 Replace `config.defaults.toml`:

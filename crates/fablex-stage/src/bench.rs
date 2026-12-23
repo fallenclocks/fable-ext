@@ -301,6 +301,9 @@ pub struct Options {
     pub exclude: Vec<String>,
     /// The tester said the loaded save may be changed, and it was backed up.
     pub throwaway_save: bool,
+    /// The file [`FILES_MOD_ID`] replaces is one of the game's whole archives, because the
+    /// game opens no loose files. The result says so.
+    pub replaced_archive: bool,
     /// Times each test-mod check runs.
     pub repeat: u32,
     /// Seconds to wait for a loaded world.
@@ -314,6 +317,7 @@ impl Default for Options {
             only: Vec::new(),
             exclude: Vec::new(),
             throwaway_save: false,
+            replaced_archive: false,
             repeat: 3,
             world_ready_seconds: 600,
         }
@@ -784,7 +788,12 @@ impl BenchRunner {
                 "no file to replace is chosen for this game".to_owned(),
             ),
             Some((served, total)) if served == total => {
-                (Outcome::Pass, format!("{served} of {total} files"))
+                let detail = if self.options.replaced_archive {
+                    format!("{served} of {total} whole archives; single files not tested")
+                } else {
+                    format!("{served} of {total} files")
+                };
+                (Outcome::Pass, detail)
             }
             Some((served, total)) => {
                 if !mods_done || frame < *self.files_until.get_or_insert(frame + FILE_FRAMES) {
@@ -1095,8 +1104,8 @@ mod tests {
         ))
     }
 
-    fn step(runner: &mut BenchRunner, frame: u64, world_ready: bool) -> Option<RunRequest> {
-        let tick = Tick {
+    fn tick(frame: u64, world_ready: bool) -> Tick<'static> {
+        Tick {
             frame,
             presented: frame,
             tick_cost: Duration::ZERO,
@@ -1107,8 +1116,11 @@ mod tests {
             id_resolved: &|_| true,
             knows_item: &|_| true,
             mod_active: &|_| true,
-        };
-        runner.step(&tick, Duration::from_secs(frame))
+        }
+    }
+
+    fn step(runner: &mut BenchRunner, frame: u64, world_ready: bool) -> Option<RunRequest> {
+        runner.step(&tick(frame, world_ready), Duration::from_secs(frame))
     }
 
     fn answer(attempt: u32, status: &str) -> Answer {
@@ -1173,6 +1185,36 @@ mod tests {
             assert_eq!(step(&mut runner, frame, false), None);
         }
         assert_eq!(runner.result("a.read").unwrap().0, Outcome::Skip);
+    }
+
+    #[test]
+    fn a_replaced_archive_is_named_in_the_report_and_must_still_be_opened() {
+        let run = |served: usize| {
+            let options = Options {
+                replaced_archive: true,
+                ..Options::default()
+            };
+            let list = Catalogue::parse(
+                "schema = 1\n[[check]]\nid = \"files.override_served\"\nsystem = \"files\"\n\
+                 title = \"F\"\nlevel = \"read\"\nmod = \"runtime\"\n\
+                 canary = \"vfs.override_served\"\ncaught_by = [\"x\"]\n",
+            )
+            .unwrap();
+            let mut runner = BenchRunner::new(list, options, BuildFacts::default());
+            for frame in 1..=FILE_FRAMES + 2 {
+                let tick = Tick {
+                    files_served: Some((served, 1)),
+                    ..tick(frame, true)
+                };
+                runner.step(&tick, Duration::from_secs(frame));
+            }
+            runner.canary_report()
+        };
+        let opened = run(1);
+        assert_eq!(opened["passed"], true, "{opened}");
+        let detail = opened["checks"][0]["detail"].as_str().unwrap();
+        assert_eq!(detail, "1 of 1 whole archives; single files not tested");
+        assert_eq!(run(0)["passed"], false);
     }
 
     #[test]

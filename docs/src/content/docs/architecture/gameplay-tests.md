@@ -42,7 +42,7 @@ The run folder gets two reports. They hold check names, results, counts and Fabl
 
 | Test mod | Checks |
 | :--- | :--- |
-| `bench_files` | The game opens a replaced file. |
+| `bench_files` | The game opens a replaced file: a loose file, or a whole archive in a game that has no loose files. |
 | `bench_hooks` | Calling and hooking a function: wrong arguments, unhooking, two mods on one function, an error inside a hook. |
 | `bench_vitals` | Health, max health, god mode and the damage multiplier. |
 | `bench_items` | Gold and items: exact amounts, spending more than owned, unknown items. |

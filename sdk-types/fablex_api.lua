@@ -143,6 +143,8 @@ function FablexCoSave.get(key) end
 ---Stores a JSON-like value in the co-save. It is written to disk when
 ---the game saves, and only this mod can read it.
 ---Raises an error if this mod is disabled for the current save.
+---Number keys come back as strings unless the table is a list (1, 2, 3 with no gaps):
+---after storing `{ [42] = true }`, read it with `t["42"]`.
 ---@param key string
 ---@param value FablexJsonValue
 function FablexCoSave.set(key, value) end

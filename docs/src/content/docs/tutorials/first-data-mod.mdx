@@ -29,7 +29,7 @@ fablex check .
 
 ```text
 my-prices/
-├── manifest.json                      the mod's ID and version, and which patches to load
+├── manifest.json                      the mod's ID, name and version
 ├── config.defaults.toml               settings (unused by a data mod)
 ├── patches/sample.patch.json          your changes
 └── assets/Media/Data/Sample.bxml      a small sample data file to try patches on
@@ -52,6 +52,9 @@ attribute) and changes it:
 | `add` | Adds to a number. | Yes, in any load order: every mod's amount is summed before multipliers apply. |
 | `set` | Replaces the base value. | The mod later in the load order wins the override, `fablex check` notes it (`FX-E205`), and other mods' `add`/`multiply`/`clamp` still apply on top. |
 | `upsert` | Adds an element in Pass 1, or updates its attributes as overrides in Pass 2 if it is already there. | Yes, per attribute. |
+
+FableExt loads every `*.patch.json` file under `patches/`, whether or not `manifest.json` lists
+it. To switch a patch off, move it out of that folder.
 
 `comment` is optional and shows up in traces, so players and other authors can see why a
 value changed. The full list of operations is in [Tier 1: Patches & Assets](/cookbook/tier1-patches-and-assets/).
@@ -94,6 +97,10 @@ Point `--patches` at a folder with several mods to see how they stack. Add
 </Aside>
 
 ## 4. Package it
+
+First delete the two samples, `patches/sample.patch.json` and `assets/Media/Data/Sample.bxml`, and
+put your own patch's name in `tiers.patches` in `manifest.json`. Otherwise players get the samples
+too. Put your name in `author` while you are there: mod managers show it.
 
 ```bash
 fablex pack . --fomod --out my-prices.zip
