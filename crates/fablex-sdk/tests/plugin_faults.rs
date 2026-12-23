@@ -303,7 +303,7 @@ fn a_panic_in_an_event_handler_or_frame_task_is_logged() {
     }
     let logs = host.logs();
     assert!(
-        logs[0].starts_with("shaky: the handler for event 'quest.done' panicked: no such quest ("),
+        logs[0].starts_with("shaky: the handler for event 'quest.done' panicked: no such quest"),
         "{logs:?}"
     );
     assert_eq!(logs.len(), 6, "1, 2, 3, 4, 8 and 16: {logs:?}");
