@@ -128,6 +128,9 @@ pub struct SafetyInputs {
     pub store_marker_files: Vec<String>,
     /// Lowercase base names of modules loaded in the process.
     pub loaded_modules: Vec<String>,
+    /// The module list couldn't be read, so `loaded_modules` says nothing about anti-cheat.
+    #[serde(default)]
+    pub modules_unreadable: bool,
     /// Anti-cheat files or folders found next to the EXE.
     pub anti_cheat_files: Vec<String>,
     /// Kill switch, if engaged.
@@ -269,6 +272,18 @@ pub fn anti_cheat_reason(loaded: &str) -> SafetyReason {
     }
 }
 
+/// `FX-E503`: the loaded modules couldn't be listed, so anti-cheat can't be ruled out.
+#[must_use]
+pub fn modules_unreadable_reason() -> SafetyReason {
+    SafetyReason {
+        code: FX_E503_ANTI_CHEAT.into(),
+        forces: SafetyMode::Disabled,
+        what: "fable-ext could not check whether anti-cheat is running.".into(),
+        why: "Windows did not list the DLLs loaded in the game".into(),
+        fix: "Restart the game. If it happens again, report it with the log.".into(),
+    }
+}
+
 /// `FX-W503`: anti-cheat files ship with the game but no module is loaded.
 #[must_use]
 pub fn anti_cheat_files_reason(files: &str) -> SafetyReason {
@@ -330,6 +345,8 @@ pub fn evaluate(inputs: &SafetyInputs) -> SafetyVerdict {
         .collect();
     if !ac_loaded.is_empty() {
         reasons.push(anti_cheat_reason(&ac_loaded.join(", ")));
+    } else if inputs.modules_unreadable {
+        reasons.push(modules_unreadable_reason());
     } else if !inputs.anti_cheat_files.is_empty() {
         reasons.push(anti_cheat_files_reason(&inputs.anti_cheat_files.join(", ")));
     }
@@ -420,12 +437,14 @@ pub fn probe(exe_path: &Path, mods_dir: &Path, online: OnlineState) -> SafetyInp
         .and_then(|v| v.get("fablex")?.get("recon")?.as_bool())
         .unwrap_or(false);
     let exe_dir = exe_path.parent().unwrap_or(Path::new("."));
+    let modules = platform::loaded_module_names();
 
     SafetyInputs {
         exe_path: exe_path.to_path_buf(),
         is_packaged_process: platform::is_packaged_process(),
         store_marker_files: files_present(exe_dir, STORE_MARKER_FILES),
-        loaded_modules: platform::loaded_module_names(),
+        modules_unreadable: modules.is_none(),
+        loaded_modules: modules.unwrap_or_default(),
         anti_cheat_files: files_present(exe_dir, ANTI_CHEAT_FILES),
         kill_switch: read_kill_switch(mods_dir, &config),
         online,
@@ -445,7 +464,7 @@ pub fn evaluate_current_process(mods_dir: &Path, online: OnlineState) -> SafetyV
 mod platform {
     #![allow(unsafe_code)]
 
-    use windows::Win32::Foundation::{HMODULE, MAX_PATH};
+    use windows::Win32::Foundation::{HANDLE, HMODULE, MAX_PATH};
     use windows::Win32::System::ProcessStatus::{EnumProcessModules, GetModuleBaseNameW};
     use windows::Win32::System::Threading::GetCurrentProcess;
 
@@ -462,36 +481,55 @@ mod platform {
         rc != APPMODEL_ERROR_NO_PACKAGE
     }
 
-    /// Lowercase base names of all modules loaded in this process.
-    pub(super) fn loaded_module_names() -> Vec<String> {
+    /// Windows documents that listing modules can fail while one loads or unloads.
+    const LIST_ATTEMPTS: usize = 8;
+
+    /// Lowercase base names of all modules loaded in this process, or `None` when Windows
+    /// doesn't give the whole list.
+    pub(super) fn loaded_module_names() -> Option<Vec<String>> {
         // SAFETY: Pseudo-handle for the current process.
-        let proc = unsafe { GetCurrentProcess() };
-        let mut mods = vec![HMODULE::default(); 1024];
-        let mut needed = 0u32;
-        // SAFETY: `mods` is writable for its byte size.
-        if unsafe {
-            EnumProcessModules(
-                proc,
-                mods.as_mut_ptr(),
-                (mods.len() * core::mem::size_of::<HMODULE>()) as u32,
-                &mut needed,
-            )
-        }
-        .is_err()
-        {
-            return Vec::new();
-        }
-        let count = (needed as usize / core::mem::size_of::<HMODULE>()).min(mods.len());
-        let mut out = Vec::with_capacity(count);
+        module_names(unsafe { GetCurrentProcess() })
+    }
+
+    pub(super) fn module_names(proc: HANDLE) -> Option<Vec<String>> {
+        let mods = module_handles(proc)?;
+        let mut out = Vec::with_capacity(mods.len());
         let mut buf = [0u16; MAX_PATH as usize];
-        for m in &mods[..count] {
+        for m in mods {
             // SAFETY: `m` came from EnumProcessModules; `buf` is writable.
-            let n = unsafe { GetModuleBaseNameW(proc, Some(*m), &mut buf) } as usize;
+            let n = unsafe { GetModuleBaseNameW(proc, Some(m), &mut buf) } as usize;
             if n > 0 {
                 out.push(String::from_utf16_lossy(&buf[..n]).to_ascii_lowercase());
             }
         }
-        out
+        // The EXE itself is always a module, so no name at all is a failure too.
+        (!out.is_empty()).then_some(out)
+    }
+
+    fn module_handles(proc: HANDLE) -> Option<Vec<HMODULE>> {
+        let mut mods = vec![HMODULE::default(); 1024];
+        for _ in 0..LIST_ATTEMPTS {
+            let mut needed = 0u32;
+            // SAFETY: `mods` is writable for its byte size.
+            let listed = unsafe {
+                EnumProcessModules(
+                    proc,
+                    mods.as_mut_ptr(),
+                    (mods.len() * core::mem::size_of::<HMODULE>()) as u32,
+                    &mut needed,
+                )
+            };
+            if listed.is_err() {
+                continue;
+            }
+            let total = needed as usize / core::mem::size_of::<HMODULE>();
+            if total <= mods.len() {
+                mods.truncate(total);
+                return Some(mods);
+            }
+            mods.resize(total + 64, HMODULE::default());
+        }
+        None
     }
 }
 
@@ -500,8 +538,8 @@ mod platform {
     pub(super) fn is_packaged_process() -> bool {
         false
     }
-    pub(super) fn loaded_module_names() -> Vec<String> {
-        Vec::new()
+    pub(super) fn loaded_module_names() -> Option<Vec<String>> {
+        Some(Vec::new())
     }
 }
 
@@ -563,6 +601,30 @@ mod tests {
         assert_eq!(v.mode, SafetyMode::Disabled);
         assert!(!v.mode.allows_recon());
         assert_eq!(v.reasons[0].code, FX_E503_ANTI_CHEAT);
+    }
+
+    #[test]
+    fn an_unreadable_module_list_disables_even_with_recon() {
+        let armed = evaluate(&steam_inputs());
+        let i = SafetyInputs {
+            loaded_modules: Vec::new(),
+            modules_unreadable: true,
+            recon_enabled: true,
+            ..steam_inputs()
+        };
+        let v = evaluate(&i);
+        assert_eq!(v.mode, SafetyMode::Disabled);
+        assert_eq!(v.reasons, [modules_unreadable_reason()]);
+        assert!(v.requires_disarm_from(&armed));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_module_list_windows_refuses_to_give_is_reported_as_unreadable() {
+        // No process has a null handle, so Windows refuses the call.
+        assert_eq!(platform::module_names(Default::default()), None);
+        let modules = platform::loaded_module_names().unwrap();
+        assert!(modules.iter().any(|m| m == "kernel32.dll"), "{modules:?}");
     }
 
     #[test]
