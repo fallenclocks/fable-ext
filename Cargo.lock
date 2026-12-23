@@ -658,6 +658,7 @@ dependencies = [
  "fablex-addrlib",
  "fablex-bridge-api",
  "fablex-sdk",
+ "fablex-spatial",
  "jsonschema",
  "semver",
  "serde",
@@ -726,6 +727,15 @@ dependencies = [
  "thiserror",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+]
+
+[[package]]
+name = "fablex-spatial"
+version = "0.1.0"
+dependencies = [
+ "fablex-sdk",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

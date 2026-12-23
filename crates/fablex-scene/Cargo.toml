@@ -9,6 +9,7 @@ description = "Load-order solver, keyed-path patch engine, provenance tracer, an
 [dependencies]
 fablex-abi.workspace = true
 fablex-sdk.workspace = true
+fablex-spatial.workspace = true
 fablex-bridge-api.workspace = true
 fablex-addrlib.workspace = true
 arc-swap.workspace = true

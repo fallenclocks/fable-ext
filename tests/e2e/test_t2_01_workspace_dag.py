@@ -23,6 +23,7 @@ CORE_CRATES: tuple[str, ...] = (
     "fablex-abi",
     "fablex-formats",
     "fablex-sdk",
+    "fablex-spatial",
     "fablex-bridge-api",
     "fablex-addrlib",
     "fablex-scene",

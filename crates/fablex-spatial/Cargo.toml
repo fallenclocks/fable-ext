@@ -1,0 +1,15 @@
+[package]
+name = "fablex-spatial"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+repository.workspace = true
+description = "World-change file format (fablex.spatial-delta/1) and the rules that merge it across mods"
+
+[dependencies]
+fablex-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
