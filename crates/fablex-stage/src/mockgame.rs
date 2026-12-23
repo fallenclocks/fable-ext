@@ -207,7 +207,8 @@ pub struct MockReport {
     /// Log lines and diagnostics that were dropped before they could be read, because more came
     /// at once than the mock game keeps. A finite session that lost any does not pass.
     pub lost_lines: u64,
-    /// Problems found: load-order errors, quarantined scripts, plugins that failed to load.
+    /// Problems found: load-order errors, script errors, failed plugin callbacks, plugins that
+    /// failed to load.
     pub errors: Vec<String>,
     /// `expect` strings that never appeared.
     pub missing_expectations: Vec<String>,
@@ -273,6 +274,8 @@ struct NativeLine {
     mod_id: String,
     level: String,
     message: String,
+    /// The loader reports a problem with the plugin; not a line the plugin logged.
+    fault: bool,
 }
 
 impl TextWeight for NativeLine {
@@ -303,11 +306,12 @@ impl NativeLogSink {
         self.lines.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn push(&self, mod_id: String, level: String, message: &str) {
+    fn push(&self, mod_id: String, level: String, message: &str, fault: bool) {
         self.lock().push(NativeLine {
             mod_id,
             level,
             message: clip_text(message, fablex_script::MAX_LOG_MESSAGE_BYTES).into_owned(),
+            fault,
         });
     }
 }
@@ -385,7 +389,15 @@ impl tracing::Subscriber for MockTracing {
         let message = grab.message.unwrap_or_default();
         if meta.target() == "fablex_native_mod_log" || meta.target().contains("native_loader") {
             if let Some(mod_id) = grab.mod_id {
-                native_sink().push(mod_id, level, &message);
+                // The loader only names a mod when something is wrong with it. Its fields say which
+                // callback failed.
+                let fault = meta.target() != "fablex_native_mod_log";
+                let message = if fault {
+                    format!("{message}{}", grab.rest)
+                } else {
+                    message
+                };
+                native_sink().push(mod_id, level, &message, fault);
                 return;
             }
         }
@@ -403,40 +415,45 @@ impl tracing::Subscriber for MockTracing {
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
-/// Finds a mod's built plugin: the path in `manifest.json` first, then the usual build output
-/// folders, using this platform's library name (`foo.dll`, `libfoo.so`, `libfoo.dylib`).
+/// Finds a mod's built plugin: the path in `manifest.json` or the usual build output folders,
+/// using this platform's library name (`foo.dll`, `libfoo.so`, `libfoo.dylib`).
+///
+/// When several exist, the one built last wins. `plugins/` holds the copy made for packaging, so
+/// after a rebuild it is the old one.
 #[must_use]
 pub fn find_plugin_file(mod_dir: &Path, declared: &str) -> Option<PathBuf> {
-    let direct = mod_dir.join(declared);
-    if direct.is_file() {
-        return Some(direct);
-    }
-    let stem = Path::new(declared).file_stem()?.to_str()?.to_owned();
-    let names: Vec<String> = if cfg!(windows) {
-        vec![format!("{stem}.dll")]
-    } else if cfg!(target_os = "macos") {
-        vec![format!("lib{stem}.dylib"), format!("{stem}.dylib")]
-    } else {
-        vec![format!("lib{stem}.so"), format!("{stem}.so")]
-    };
-    let dirs = [
-        "plugins",
-        "target/debug",
-        "target/release",
-        "build",
-        "build/Debug",
-        "build/Release",
-        "build/RelWithDebInfo",
-    ];
-    for dir in dirs {
-        for name in &names {
-            let candidate = mod_dir.join(dir).join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
+    let mut candidates = vec![mod_dir.join(declared)];
+    if let Some(stem) = Path::new(declared).file_stem().and_then(|s| s.to_str()) {
+        let names: Vec<String> = if cfg!(windows) {
+            vec![format!("{stem}.dll")]
+        } else if cfg!(target_os = "macos") {
+            vec![format!("lib{stem}.dylib"), format!("{stem}.dylib")]
+        } else {
+            vec![format!("lib{stem}.so"), format!("{stem}.so")]
+        };
+        for dir in [
+            "plugins",
+            "target/debug",
+            "target/release",
+            "build",
+            "build/Debug",
+            "build/Release",
+            "build/RelWithDebInfo",
+        ] {
+            candidates.extend(names.iter().map(|name| mod_dir.join(dir).join(name)));
         }
     }
-    None
+    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+    for file in candidates.into_iter().filter(|f| f.is_file()) {
+        let built = std::fs::metadata(&file)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        // On a tie the earlier candidate stays, so the declared path comes first.
+        if newest.as_ref().is_none_or(|(best, _)| built > *best) {
+            newest = Some((built, file));
+        }
+    }
+    newest.map(|(_, file)| file)
 }
 
 fn format_diag(d: &Diagnostic) -> String {
@@ -578,8 +595,12 @@ impl Printer {
         self.script_cursor = lua.next;
         self.gap(report, frame, lua.missed, "log line(s) of scripts");
         for entry in lua.entries {
+            // The host writes an uncaught script error to the mod's log with its code. The mod's
+            // own `fablex.log.error` lines do not fail the run.
+            let fault = entry.level == "error" && entry.message.starts_with("FX-E");
             self.emit(
                 report,
+                fault,
                 MockLogLine {
                     frame,
                     mod_id: entry.mod_id,
@@ -601,12 +622,14 @@ impl Printer {
                 mod_id,
                 level,
                 message,
+                fault,
             } = line;
             if !report.loaded.iter().any(|id| id == &mod_id) {
                 continue;
             }
             self.emit(
                 report,
+                fault,
                 MockLogLine {
                     frame,
                     mod_id,
@@ -649,7 +672,7 @@ impl Printer {
         }
     }
 
-    fn emit(&self, report: &mut MockReport, line: MockLogLine) {
+    fn emit(&self, report: &mut MockReport, fault: bool, line: MockLogLine) {
         say!(
             "  [frame {:>4}] {:<width$}  {:<5}  {}",
             line.frame,
@@ -659,6 +682,12 @@ impl Printer {
             width = self.width
         );
         report.log_lines += 1;
+        if fault && (!self.stream || report.errors.len() < MAX_WATCH_ERRORS) {
+            let first = line.message.lines().next().unwrap_or_default();
+            // The traceback starts on the next line.
+            let first = first.trim_end_matches(" (The call was stopped.");
+            report.errors.push(format!("[{}] {first}", line.mod_id));
+        }
         if !self.stream {
             report.logs.push(line);
         }
@@ -1295,6 +1324,13 @@ fn run_with_mods(
                 continue;
             };
             say!("  plugin {} <- {}", m.mod_id, file.display());
+            let packaged = dir.join(declared.as_str());
+            if packaged != file && packaged.is_file() {
+                say!(
+                    "  note   {} is older than this build; copy the new one there before you package",
+                    packaged.display()
+                );
+            }
             match natives.load_plugin(&m.mod_id, &file) {
                 Ok(()) => report.plugins.push((m.mod_id.clone(), file)),
                 Err(err) => {
@@ -1484,6 +1520,12 @@ fn run_with_mods(
             }
             let fr = host.run_frame(options.dt_seconds);
             for ev in fr.events.iter().filter(|_| !options.watch) {
+                if let fablex_script::FrameEvent::ModSuspended { mod_id, cause, .. } = ev {
+                    report.errors.push(format!(
+                        "[{mod_id}] suspended after repeated {} faults (FX-W430)",
+                        cause.as_str()
+                    ));
+                }
                 if let Some(line) = format_frame_event(frame, ev) {
                     report.supervisor_events.push(line);
                 }
@@ -1844,6 +1886,13 @@ fn run_with_mods(
     for missing in &report.missing_expectations {
         say!("  FAIL   expected a log line containing {missing:?}");
     }
+    if let Some(first) = report.errors.first() {
+        let line = first.lines().next().unwrap_or_default();
+        match report.errors.len() {
+            1 => say!("  FAIL   {line}"),
+            n => say!("  FAIL   {line} (and {} more, see above)", n - 1),
+        }
+    }
     if report.passed() {
         say!("  PASS");
     }
@@ -2084,6 +2133,76 @@ mod tests {
         let report = run(&opts(vec![dir], &[]));
         assert!(!report.passed());
         assert!(report.errors[0].contains("Build it first"), "{report:?}");
+    }
+
+    #[test]
+    fn an_error_in_a_callback_fails_the_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bad = lua_mod(
+            tmp.path(),
+            "typo",
+            "function on_world_ready()\n  fablex.player.set_godmode(true)\nend",
+        );
+        let report = run(&opts(vec![bad], &[]));
+        assert!(!report.passed(), "{report:?}");
+        assert_eq!(report.errors.len(), 1, "{report:?}");
+        let error = &report.errors[0];
+        assert!(error.starts_with("[typo] FX-E401"), "{error}");
+        assert!(error.ends_with("(field 'set_godmode')"), "{error}");
+        // The full line keeps the traceback, once.
+        assert_eq!(report.logs[0].message.matches("traceback").count(), 1);
+    }
+
+    #[test]
+    fn a_suspended_mod_fails_the_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bad = lua_mod(
+            tmp.path(),
+            "endless",
+            "function on_tick()\n  while true do end\nend",
+        );
+        let report = run(&opts(vec![bad], &[]));
+        assert!(
+            report.errors.iter().any(|e| e.contains("suspended")),
+            "{report:?}"
+        );
+    }
+
+    #[test]
+    fn a_mods_own_error_lines_do_not_fail_the_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ok = lua_mod(tmp.path(), "grumpy", r#"fablex.log.error("no save yet")"#);
+        let report = run(&opts(vec![ok], &["no save yet"]));
+        assert!(report.passed(), "{report:?}");
+    }
+
+    #[test]
+    fn plugin_search_prefers_the_newest_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let name = if cfg!(target_os = "macos") {
+            "libmy_mod.dylib"
+        } else if cfg!(windows) {
+            "my_mod.dll"
+        } else {
+            "libmy_mod.so"
+        };
+        let packaged = tmp.path().join("plugins").join(name);
+        let rebuilt = tmp.path().join("target/debug").join(name);
+        let now = std::time::SystemTime::now();
+        for (file, age_s) in [(&packaged, 60), (&rebuilt, 0)] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(now - Duration::from_secs(age_s))
+                .unwrap();
+        }
+        assert_eq!(
+            find_plugin_file(tmp.path(), "plugins/my_mod.dll"),
+            Some(rebuilt)
+        );
     }
 
     #[test]
@@ -2758,7 +2877,7 @@ mod tests {
     #[test]
     fn native_lines_are_bounded_and_stay_in_their_session() {
         let push = |mod_id: &str, text: &str| {
-            native_sink().push(mod_id.to_owned(), "info".to_owned(), text);
+            native_sink().push(mod_id.to_owned(), "info".to_owned(), text, false);
         };
         // Lines an earlier session left behind do not reach the next one.
         let tmp = tempfile::tempdir().unwrap();

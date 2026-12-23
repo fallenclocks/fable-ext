@@ -198,3 +198,88 @@ fn conflicts_cli_reports_json_and_respects_fail_on_conflict() {
     assert_eq!(report["has_conflicts"], true);
     assert_eq!(report["summary"]["vfs_overrides"], 1);
 }
+
+fn fablex(args: &[&str], dir: &Path) -> (bool, String) {
+    let out = Command::new(fablex_bin())
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.success(), text)
+}
+
+#[test]
+fn an_invalid_mod_id_comes_with_a_valid_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (typed, suggested) in [
+        ("My Mod", "my_mod"),
+        ("MyMod", "mymod"),
+        ("my.mod", "my_mod"),
+        ("Better  Swords!", "better_swords"),
+    ] {
+        let (ok, text) = fablex(&["new", typed, "--lang", "lua"], tmp.path());
+        assert!(!ok);
+        assert!(text.contains(&format!("Try '{suggested}'")), "{text}");
+        assert_eq!(text.matches("invalid mod_id").count(), 1, "{text}");
+    }
+    // Nothing usable is left of these, so no suggestion.
+    for typed in ["a", "___"] {
+        let (ok, text) = fablex(&["new", typed, "--lang", "lua"], tmp.path());
+        assert!(!ok);
+        assert!(!text.contains("Try '"), "{text}");
+    }
+}
+
+#[test]
+fn check_warns_when_a_patch_targets_the_mods_own_assets_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(fablex(&["new", "prices", "--tier", "asset"], tmp.path()).0);
+    let patch = tmp.path().join("prices/patches/sample.patch.json");
+    let raw = fs::read_to_string(&patch).unwrap();
+    fs::write(
+        &patch,
+        raw.replace(
+            "\"Media/Data/Sample.bxml\"",
+            "\"assets/Media/Data/Sample.bxml\"",
+        ),
+    )
+    .unwrap();
+    let (_, text) = fablex(&["check", "prices"], tmp.path());
+    assert!(
+        text.contains("Set \"target\" to \"Media/Data/Sample.bxml\""),
+        "{text}"
+    );
+}
+
+#[test]
+fn check_names_the_wrong_word_in_a_setting() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(fablex(&["new", "menu", "--lang", "lua"], tmp.path()).0);
+    let dir = tmp.path().join("menu");
+    fs::write(dir.join("config.defaults.toml"), "bonus = 5\n").unwrap();
+    fs::write(
+        dir.join("config.ui.toml"),
+        r#"schema_version = 1
+[[pages]]
+id = "general"
+label = "General"
+[[pages.sections]]
+id = "basics"
+label = "Basics"
+[[pages.sections.settings]]
+type = "slider"
+key = "bonus"
+label = "Bonus"
+"#,
+    )
+    .unwrap();
+    let (ok, text) = fablex(&["check", "menu"], tmp.path());
+    assert!(!ok);
+    assert!(text.contains("unknown variant `slider`"), "{text}");
+    assert!(!text.contains("oneOf"), "{text}");
+}

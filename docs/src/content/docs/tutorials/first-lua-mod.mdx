@@ -29,9 +29,10 @@ first-lua-mod/
 ├── manifest.json            what the mod is: ID, version, which scripts to load
 ├── config.defaults.toml     settings players can override
 ├── scripts/init.lua         your code
-├── .fablex/types/           API types for editor autocomplete (fablex_api.lua and .json)
+├── tests/smoke.test.lua     a starter unit test for `fablex test .`
+├── .fablex/                 API types and JSON schemas for editor autocomplete
 ├── .luarc.json              tells the Lua extension where those types are
-├── .vscode/                 recommends the Lua extension
+├── .vscode/                 recommends the Lua extension and adds run and package tasks
 ├── AGENTS.md                notes for AI coding assistants (CLAUDE.md points to it)
 ├── CLAUDE.md
 ├── .gitignore
@@ -56,6 +57,7 @@ fablex mock game: 120 frame(s), 2 log line(s), 0 error(s)
 
 `fablex run` is a mock game: it loads your mod against a stand-in engine, plays two seconds
 of frames, fires `on_world_ready` on the first one, and prints everything your mod logs.
+It ends with `PASS`, or with `FAIL` and the first error if a script stopped on one.
 The player, inventory and stats functions work there too, backed by in-memory values.
 
 ## 3. Turn on autocomplete
@@ -90,6 +92,9 @@ including `on_world_ready`:
   [frame  412] first-lua-mod  info   Gave 3 health potions (now 3)
   [frame  412] first-lua-mod  info   God mode on, damage x2.0
 ```
+
+The starter test in `tests/smoke.test.lua` looks for the greeting you just replaced, so
+`fablex test .` now fails. Change it to look for `Hero Boost loaded`, or delete it.
 
 <Aside type="tip" title="Typos don't break anything">
   If you save a file with a syntax error, the watch window prints the file and line, and

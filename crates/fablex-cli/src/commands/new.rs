@@ -101,6 +101,21 @@ impl Names<'_> {
     }
 }
 
+/// The closest valid mod ID to what was typed: `My Mod` becomes `my_mod`.
+fn suggest_mod_id(typed: &str) -> Option<String> {
+    let mut id = String::new();
+    for c in typed.trim().chars() {
+        match c {
+            _ if c.is_ascii_alphanumeric() || c == '-' => id.push(c.to_ascii_lowercase()),
+            // One separator for a run of spaces, dots or anything else.
+            _ if !id.ends_with(['_', '-']) => id.push('_'),
+            _ => {}
+        }
+    }
+    let id = id.trim_matches(['_', '-']).to_owned();
+    (id != typed && validate_mod_id(&id).is_ok()).then_some(id)
+}
+
 /// Executes `fablex new <mod_id> --lang <lua|rust|cpp> | --tier <asset|script|native>`.
 pub fn execute(args: &NewArgs) -> Result<(), String> {
     if args.mod_id.contains('/') || args.mod_id.contains('\\') || args.mod_id.contains("..") {
@@ -109,7 +124,10 @@ pub fn execute(args: &NewArgs) -> Result<(), String> {
             args.mod_id
         ));
     }
-    validate_mod_id(&args.mod_id).map_err(|e| format!("invalid mod_id '{}': {e}", args.mod_id))?;
+    validate_mod_id(&args.mod_id).map_err(|e| match suggest_mod_id(&args.mod_id) {
+        Some(id) => format!("{e}. Try '{id}'; the name players see is `name` in manifest.json"),
+        None => e.to_string(),
+    })?;
     let kind = Kind::resolve(args.lang, args.tier)?;
     if args.sdk_path.is_some() && kind != Kind::Rust {
         return Err("--sdk-path only applies to --lang rust".to_owned());

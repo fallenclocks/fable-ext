@@ -703,6 +703,18 @@ mod config_merge_tests {
     }
 
     #[test]
+    fn a_plugin_that_names_another_mod_is_refused() {
+        let err = super::validate_plugin_mod_id("my_mod", Some("my-mod")).unwrap_err();
+        assert!(
+            err.contains("'my-mod'") && err.contains("'my_mod'"),
+            "{err}"
+        );
+        assert!(super::validate_plugin_mod_id("my_mod", Some("my_mod")).is_ok());
+        assert!(super::validate_plugin_mod_id("my_mod", Some("")).is_ok());
+        assert!(super::validate_plugin_mod_id("my_mod", None).is_ok());
+    }
+
+    #[test]
     fn guarded_calls_return_null_callback_status_when_callback_is_none() {
         let mod_id = std::ffi::CString::new("test_mod").unwrap();
         assert_eq!(
