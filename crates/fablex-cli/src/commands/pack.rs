@@ -83,6 +83,15 @@ pub fn execute(args: &PackArgs) -> Result<ExitCode, String> {
         ));
     }
 
+    if !args.json {
+        for d in diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Warning)
+        {
+            eprintln!("{d}\n  why: {}\n  fix: {}", d.why, d.how_to_fix);
+        }
+    }
+
     let out_zip = args
         .out
         .clone()
@@ -411,8 +420,111 @@ fn run_single_mod_preflight(mod_dir: &Path) -> Result<(ModManifest, Vec<Diagnost
     ));
     validate_mod_assets(&manifest.mod_id, mod_dir, &mut diagnostics);
     let _ = crate::mesh::lint_mod_meshes(&manifest.mod_id, mod_dir, &mut diagnostics);
+    diagnostics.extend(super::check::check_native_plugin_dll_deps(
+        &manifest.mod_id,
+        mod_dir,
+        &manifest,
+        None,
+    ));
+    find_leftovers(&manifest, mod_dir, &mut diagnostics);
 
     Ok((manifest, diagnostics))
+}
+
+/// Build folders whose DLL may be newer than the copy that gets packed.
+const BUILD_DIRS: [&str; 7] = [
+    "target/release",
+    "target/x86_64-pc-windows-msvc/release",
+    "target/x86_64-pc-windows-gnu/release",
+    "build/Release",
+    "build/RelWithDebInfo",
+    "build",
+    "out",
+];
+
+/// Warns about what is easily packed by accident: files and names that `fablex new` made up,
+/// and a plugin older than its last build.
+fn find_leftovers(manifest: &ModManifest, mod_dir: &Path, diagnostics: &mut Vec<Diagnostic>) {
+    let mut warn = |code, location: &Path, what: String, why: &str, fix: String| {
+        diagnostics.push(
+            Diagnostic::new(
+                code,
+                Severity::Warning,
+                what,
+                vec![manifest.mod_id.clone()],
+                why,
+                fix,
+            )
+            .with_location(location.display().to_string()),
+        );
+    };
+    let mf_path = mod_dir.join("manifest.json");
+    if manifest.author.as_deref() == Some(super::new::PLACEHOLDER_AUTHOR) {
+        warn(
+            fablex_scene::ErrorCode::FxE101,
+            &mf_path,
+            format!("The author is still '{}'", super::new::PLACEHOLDER_AUTHOR),
+            "Players see this name in their mod manager.",
+            "Put your name in \"author\" in manifest.json.".to_owned(),
+        );
+    }
+    let sample = mod_dir.join("assets").join(super::new::SAMPLE_ASSET);
+    if sample.is_file() {
+        warn(
+            fablex_scene::ErrorCode::FxE203,
+            &sample,
+            "The sample file from `fablex new` is still in the mod".to_owned(),
+            "It is a made-up file to practice on. The game has no such file.",
+            format!("Delete '{}'.", sample.display()),
+        );
+    }
+    for patch in collect_mod_patch_files(mod_dir, manifest) {
+        let is_sample = fs::read_to_string(&patch).is_ok_and(|text| {
+            serde_json::from_str::<serde_json::Value>(&text)
+                .is_ok_and(|v| v["target"] == super::new::SAMPLE_ASSET)
+        });
+        if is_sample {
+            warn(
+                fablex_scene::ErrorCode::FxE201,
+                &patch,
+                "The sample patch from `fablex new` is still in the mod".to_owned(),
+                "It changes a made-up file that the game does not have, so it does nothing.",
+                format!(
+                    "Point it at a real game file, or delete '{}' and its line in manifest.json.",
+                    patch.display()
+                ),
+            );
+        }
+    }
+    let plugins = manifest.tiers.iter().flat_map(|t| &t.plugins);
+    for plugin in plugins {
+        let packed = mod_dir.join(plugin.as_str());
+        let (Some(name), Some(packed_at)) = (packed.file_name(), modified(&packed)) else {
+            continue;
+        };
+        let newer = BUILD_DIRS
+            .iter()
+            .map(|dir| mod_dir.join(dir).join(name))
+            .filter(|built| *built != packed)
+            .filter_map(|built| Some((modified(&built)?, built)))
+            .filter(|(at, _)| *at > packed_at)
+            .max();
+        let Some((_, built)) = newer else { continue };
+        // A copy can have a later time than its source, or the same bytes with an older one.
+        if fs::read(&built).ok() != fs::read(&packed).ok() {
+            warn(
+                fablex_scene::ErrorCode::FxE406,
+                &packed,
+                format!("'{}' is older than your last build", plugin.as_str()),
+                "The package gets the old plugin, without your latest changes.",
+                format!("Copy '{}' over it and pack again.", built.display()),
+            );
+        }
+    }
+}
+
+fn modified(file: &Path) -> Option<std::time::SystemTime> {
+    fs::metadata(file).and_then(|m| m.modified()).ok()
 }
 
 /// Validate the names actually extracted, including generated installer files.

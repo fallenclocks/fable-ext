@@ -1198,6 +1198,47 @@ mod tests {
         });
     }
 
+    #[test]
+    fn the_player_reads_on_screen_that_settings_and_mods_are_off() {
+        run_isolated("stage_player_notices", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[ui]\noverlay_enabled = yes\n",
+            )
+            .unwrap();
+            write_manifest(&mods_dir.join("lib"), "lib", serde_json::json!({}));
+            let needs = |req: &str| serde_json::json!({ "dependencies": { "lib": req } });
+            write_manifest(&mods_dir.join("new_mod"), "new_mod", needs(">=99.0.0"));
+            write_manifest(&mods_dir.join("old_mod"), "old_mod", needs(">=0.1.0"));
+
+            let _ = shutdown_runtime();
+            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+            let notices = notice_history();
+            let text = |code: &str| {
+                notices
+                    .iter()
+                    .find(|n| n.code == code)
+                    .unwrap_or_else(|| panic!("no {code} in {notices:?}"))
+                    .message
+                    .clone()
+            };
+            assert!(text("FX-W005").contains("line 2"), "{notices:?}");
+            // Only the mod that asks for too much is off, not the library it asks for.
+            let off = text("FX-E407");
+            assert!(off.contains("1 mod is switched off"), "{off}");
+            assert!(off.contains("new_mod") && off.contains("F10"), "{off}");
+            shutdown_runtime();
+
+            // Closing the game is not a failure.
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("\"FX-W005\""), "{log}");
+            assert!(!log.contains("rollback"), "{log}");
+        });
+    }
+
     fn lua_mod(mods_dir: &std::path::Path, id: &str, script: &str) {
         let dir = mods_dir.join(id);
         write_manifest(
@@ -2734,6 +2775,66 @@ mod tests {
             host.logs().last().map(|l| l.message.as_str()),
             Some("frame_3600_b")
         );
+    }
+
+    /// A misspelled setting is reported and the rest of the file counts, the newer of two copies
+    /// runs, and `last_boot.json` says in words why a mod is off.
+    #[test]
+    fn typos_copies_and_conflicts_are_reported_at_start() {
+        run_isolated("typos_copies_conflicts", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[boot]\nstage1_fallback_seconds = 0\nsafe_mod = \"no_mods\"\n",
+            )
+            .unwrap();
+            for (folder, id, version, extra) in [
+                ("swords-1.0", "swords", "1.0.0", ""),
+                ("swords-2.0", "swords", "2.0.0", ""),
+                (
+                    "zweihander",
+                    "zweihander",
+                    "1.0.0",
+                    r#","conflicts":{"swords":"*"}"#,
+                ),
+            ] {
+                let dir = mods_dir.join(folder);
+                fs::create_dir_all(dir.join("scripts")).unwrap();
+                fs::write(
+                    dir.join("manifest.json"),
+                    format!(
+                        r#"{{"schema_version":1,"mod_id":"{id}","name":"{id}","version":"{version}"{extra}}}"#
+                    ),
+                )
+                .unwrap();
+                fs::write(
+                    dir.join("scripts/init.lua"),
+                    format!("function on_init() fablex.log.info('RUNS {folder}') end\n"),
+                )
+                .unwrap();
+            }
+
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            forzatech_bridge::frame::on_present();
+            let last = crate::boot_state::read_last_boot(&mods_dir).unwrap();
+            assert_eq!(last.loaded_mods, ["swords"]);
+            assert_eq!(last.disabled_mods["zweihander"], ["FX-E209"]);
+            assert!(last.disabled_reasons["zweihander"].contains("swords"));
+
+            let _ = shutdown_runtime();
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("RUNS swords-2.0"), "{log}");
+            assert!(!log.contains("RUNS swords-1.0"), "{log}");
+            assert!(
+                log.contains(
+                    "line 3: unknown setting [boot] safe_mod, did you mean [boot] safe_mode?"
+                ),
+                "{log}"
+            );
+        });
     }
 
     /// `#276` & `#277`: `[boot] safe_mode = "no_mods"` and one-shot `_config/safe_mode_once`

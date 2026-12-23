@@ -71,6 +71,15 @@ struct Args {
     /// Run without gameplay functions, like a game build FableExt has not mapped yet.
     #[arg(long, conflicts_with_all = ["repro", "record_repro", "canary_out"])]
     no_gameplay: bool,
+    /// Save and load once during the session, so on_save and on_load run.
+    #[arg(long, conflicts_with_all = ["repro", "record_repro"])]
+    save_reload: bool,
+    /// Load the mods' save data from this file, if it exists, and save it there at the end.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["watch", "permute", "repro", "record_repro"])]
+    save_file: Option<PathBuf>,
+    /// Do not load native plugins, only Lua and data.
+    #[arg(long)]
+    no_plugins: bool,
 }
 
 fn main() -> ExitCode {
@@ -99,6 +108,9 @@ fn main() -> ExitCode {
         profile: args.profile,
         enforce_budget: args.enforce_budget,
         no_gameplay: args.no_gameplay,
+        save_reload: args.save_reload,
+        save_file: args.save_file,
+        no_plugins: args.no_plugins,
         ..MockOptions::default()
     });
     if args.json {

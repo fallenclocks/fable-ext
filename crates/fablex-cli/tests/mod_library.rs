@@ -426,3 +426,130 @@ fn nothing_is_installed_or_removed_while_the_game_runs() {
     drop(loaded);
     refuse_while_game_runs(&f.mods).unwrap();
 }
+
+#[test]
+fn a_new_mod_joins_an_existing_load_order_and_is_checked_with_it() {
+    let f = Fixture::new();
+    f.install("alpha", "1.0.0", "");
+    let order = f.mods.join("fablex_load_order.json");
+    fs::write(
+        &order,
+        r#"{"schema_version":1,"generated_by":"cli","generated_at":"2026-12-23T00:00:00Z","mods":[{"mod_id":"alpha","enabled":true,"priority":0}]}"#,
+    )
+    .unwrap();
+    f.install("beta", "1.0.0", "");
+    assert_eq!(f.state("beta"), ModState::On);
+    assert_eq!(f.state("alpha"), ModState::On);
+
+    let needy = f.mod_zip("gamma", "1.0.0", r#","dependencies":{"missing":">=1.0.0"}"#);
+    let staged = InstallPlan::read(&needy, &f.mods).unwrap().stage().unwrap();
+    assert!(!staged.preview().is_empty(), "gamma needs a missing mod");
+    drop(staged);
+    assert_eq!(f.entries(), ["alpha", "beta", "fablex_load_order.json"]);
+
+    fs::write(&order, "{ broken").unwrap();
+    let ModState::Blocked { code, reason } = f.state("alpha") else {
+        panic!("a broken load order stops every mod");
+    };
+    assert_eq!(code, "FX-E112");
+    assert!(reason.contains("Delete it"), "{reason}");
+}
+
+#[test]
+fn a_mod_unpacked_by_hand_under_another_name_is_not_installed_twice() {
+    let f = Fixture::new();
+    let by_hand = f.mods.join("alpha-1.0");
+    fs::create_dir_all(&by_hand).unwrap();
+    fs::write(
+        by_hand.join("manifest.json"),
+        manifest("alpha", "1.0.0", ""),
+    )
+    .unwrap();
+    let err = InstallPlan::read(&f.mod_zip("alpha", "2.0.0", ""), &f.mods).unwrap_err();
+    assert!(err.contains("'alpha-1.0'"), "{err}");
+}
+
+#[test]
+fn other_archive_types_are_named() {
+    let f = Fixture::new();
+    for (head, kind) in [
+        (&b"7z\xBC\xAF\x27\x1C.."[..], "7z"),
+        (b"Rar!\x1A\x07..", "RAR"),
+    ] {
+        let source = f.tmp.path().join("mod.bin");
+        fs::write(&source, head).unwrap();
+        let err = InstallPlan::read(&source, &f.mods).unwrap_err();
+        assert!(err.contains(kind) && err.contains("Unpack it"), "{err}");
+    }
+}
+
+#[test]
+fn the_newest_of_several_copies_loads_and_the_others_are_reported() {
+    let f = Fixture::new();
+    for (folder, version) in [
+        ("alpha", "1.9.0"),
+        ("alpha-1.10", "1.10.0"),
+        ("old", "1.0.0"),
+    ] {
+        let dir = f.mods.join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("manifest.json"), manifest("alpha", version, "")).unwrap();
+    }
+    let on: Vec<String> = list_installed(&f.mods)
+        .iter()
+        .filter(|m| m.state == ModState::On)
+        .map(|m| m.version.clone())
+        .collect();
+    assert_eq!(on, ["1.10.0"]);
+
+    let report = check_json(&f.mods);
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["load_order"], serde_json::json!(["alpha"]));
+    assert!(report.get("switched_off").is_none(), "{report}");
+    let d = &report["diagnostics"][0];
+    assert_eq!(
+        (&d["code"], &d["severity"]),
+        (&"FX-E101".into(), &"warning".into())
+    );
+    let fix = d["how_to_fix"].as_str().unwrap();
+    assert!(
+        fix.contains("'alpha' (1.9.0)") && fix.contains("'old' (1.0.0)") && !fix.contains("1.10.0"),
+        "{fix}"
+    );
+}
+
+#[test]
+fn check_json_says_which_mods_will_be_off_and_which_one_stays() {
+    let f = Fixture::new();
+    for (id, extra) in [
+        ("alpha", ""),
+        ("beta", r#","conflicts":{"alpha":"*"}"#),
+        ("needy", r#","dependencies":{"beta":">=1.0.0"}"#),
+    ] {
+        let dir = f.mods.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("manifest.json"), manifest(id, "1.0.0", extra)).unwrap();
+    }
+    let off = check_json(&f.mods)["switched_off"].clone();
+    assert_eq!(off["beta"]["code"], "FX-E209", "{off}");
+    assert_eq!(off["beta"]["kept"], "alpha");
+    assert_eq!(off["needy"]["code"], "FX-E102");
+    assert!(
+        off["needy"].get("kept").is_none() && off.get("alpha").is_none(),
+        "{off}"
+    );
+
+    // With the first mod switched off by the player, the others load.
+    set_mod_enabled(&f.mods, "alpha", false).unwrap();
+    assert!(check_json(&f.mods).get("switched_off").is_none());
+}
+
+fn check_json(mods: &Path) -> serde_json::Value {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_fablex"))
+        .arg("check")
+        .arg(mods)
+        .arg("--json")
+        .output()
+        .unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}

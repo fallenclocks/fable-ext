@@ -289,6 +289,17 @@ pub fn execute(args: &CheckArgs) -> Result<bool, String> {
     }
 
     if args.json {
+        let (player_off, _) = crate::commands::bisect::load_disabled_mods(&args.mods_dir);
+        report.switched_off = crate::mod_library::simulate_boot(
+            &args.mods_dir,
+            SceneCheckOptions {
+                load_order_path: args.load_order.clone(),
+                game_build: args.game_build.clone(),
+                excluded_mods: player_off,
+                ..SceneCheckOptions::default()
+            },
+        )
+        .1;
         let json_out = serde_json::to_string_pretty(&report)
             .map_err(|e| format!("failed to serialize check report JSON: {e}"))?;
         println!("{json_out}");
@@ -644,27 +655,51 @@ pub fn run_check_pipeline_with(
     strict: bool,
     capabilities: Option<BTreeSet<String>>,
 ) -> Result<CheckReport, String> {
+    run_check_pipeline_from(
+        mods_dir,
+        &SceneCheckOptions {
+            load_order_path: load_order_path.map(Path::to_path_buf),
+            game_build: game_build.map(str::to_owned),
+            available_capabilities: capabilities,
+            strict,
+            pipeline_winners: load_pipeline_winners(mods_dir),
+            ..SceneCheckOptions::default()
+        },
+    )
+}
+
+/// Checks a player's installed mods the way the game reads them: mods the player switched off
+/// are left out, and a manifest made for a newer FableExt says so (`FX-E117`) instead of being
+/// called broken.
+pub fn run_player_check_pipeline(
+    mods_dir: &Path,
+    game_build: Option<&str>,
+) -> Result<CheckReport, String> {
+    let (disabled, _) = crate::commands::bisect::load_disabled_mods(mods_dir);
+    run_check_pipeline_from(
+        mods_dir,
+        &SceneCheckOptions {
+            game_build: game_build.map(str::to_owned),
+            excluded_mods: disabled,
+            runtime_manifest_mode: true,
+            pipeline_winners: load_pipeline_winners(mods_dir),
+            ..SceneCheckOptions::default()
+        },
+    )
+}
+
+fn run_check_pipeline_from(
+    mods_dir: &Path,
+    base_opts: &SceneCheckOptions,
+) -> Result<CheckReport, String> {
     let schemas = SchemaSuite::compile()?;
 
-    let base_opts = SceneCheckOptions {
-        load_order_path: load_order_path.map(Path::to_path_buf),
-        game_build: game_build.map(str::to_owned),
-        available_domains: None,
-        available_capabilities: capabilities,
-        base_documents: BTreeMap::new(),
-        strict,
-        excluded_mods: Default::default(),
-        known_base_items: None,
-        pipeline_winners: load_pipeline_winners(mods_dir),
-        ..SceneCheckOptions::default()
-    };
-
-    let outcome = fablex_bxml::check_mods_dir(mods_dir, &base_opts);
+    let outcome = fablex_bxml::check_mods_dir(mods_dir, base_opts);
 
     let mut diagnostics = outcome.report.diagnostics;
 
     // 1. Strict JSON Schema parity validation on load_order, manifests, and patches.
-    let effective_lo = load_order_path.map(Path::to_path_buf).or_else(|| {
+    let effective_lo = base_opts.load_order_path.clone().or_else(|| {
         let candidate = mods_dir.join("fablex_load_order.json");
         candidate.is_file().then_some(candidate)
     });
@@ -763,7 +798,7 @@ pub fn run_check_pipeline_with(
     let ratings = outcome.report.content_ratings;
     let trust_levels = outcome.report.trust_levels;
     Ok(
-        CheckReport::from_parts(outcome.report.load_order, diagnostics, strict)
+        CheckReport::from_parts(outcome.report.load_order, diagnostics, base_opts.strict)
             .with_content_ratings(ratings.iter().map(|(id, r)| (id.as_str(), *r)))
             .with_trust_levels(trust_levels.iter().map(|(id, t)| (id.as_str(), *t))),
     )
@@ -865,6 +900,55 @@ pub fn validate_mod_assets(mod_id: &str, mod_dir: &Path, diagnostics: &mut Vec<D
     }
 }
 
+/// What to do with an image or model that no game loads. `None` for other file types.
+fn source_file_advice(ext: &str, file: &Path) -> Option<String> {
+    const IMAGES: [&str; 9] = [
+        "png", "jpg", "jpeg", "tga", "bmp", "tif", "tiff", "psd", "xcf",
+    ];
+    const MODELS: [&str; 7] = ["fbx", "obj", "blend", "max", "ma", "mb", "dae"];
+    let is = |list: &[&str]| list.iter().any(|e| e.eq_ignore_ascii_case(ext));
+    let compile = if is(&IMAGES) {
+        "Save it as .dds, compile that with `fablex texture pack <file.dds>`".to_owned()
+    } else if is(&MODELS) {
+        "Export it as .glb, compile that with `fablex mesh build <file.glb>`".to_owned()
+    } else if is(&["glb", "gltf"]) {
+        format!("Compile it with `fablex mesh build {}`", file.display())
+    } else {
+        return None;
+    };
+    Some(format!(
+        "{compile}, and keep the original outside the asset folders."
+    ))
+}
+
+/// Why the `.dll` cannot be loaded by the 64-bit game, or `None`. Other file types are the
+/// libraries of a Linux or macOS build for the mock game.
+fn unloadable_plugin(file: &Path) -> Option<&'static str> {
+    use std::io::Read;
+    if !file.extension()?.eq_ignore_ascii_case("dll") {
+        return None;
+    }
+    let mut head = Vec::new();
+    fs::File::open(file)
+        .ok()?
+        .take(64 * 1024)
+        .read_to_end(&mut head)
+        .ok()?;
+    let machine = head
+        .get(0x3c..0x40)
+        .filter(|_| head.starts_with(b"MZ"))
+        .and_then(|b| usize::try_from(u32::from_le_bytes(b.try_into().ok()?)).ok())
+        .and_then(|pe| head.get(pe..pe.checked_add(6)?))
+        .filter(|h| h.starts_with(b"PE\0\0"))
+        .map(|h| u16::from_le_bytes([h[4], h[5]]));
+    match machine {
+        Some(0x8664) => None,
+        Some(0x014c) => Some("it is a 32-bit DLL, and the game is 64-bit"),
+        Some(_) => Some("it was built for another processor than x64"),
+        None => Some("it is not a Windows DLL"),
+    }
+}
+
 fn validate_asset_tree(
     mod_id: &str,
     assets_dir: &Path,
@@ -894,6 +978,26 @@ fn validate_asset_tree(
                         "Compile it into a ForzaTech texture container with `fablex texture pack {}`.",
                         abs_file.display()
                     ),
+                )
+                .with_location(loc),
+            );
+            continue;
+        }
+        if let Some(advice) = source_file_advice(ext, &abs_file) {
+            diagnostics.push(
+                Diagnostic::new(
+                    ErrorCode::FxE203,
+                    Severity::Warning,
+                    format!(
+                        "The game cannot load '.{ext}' files: '{}' under {folder_label}/ in mod '{mod_id}'",
+                        abs_file.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+                    ),
+                    vec![mod_id.to_owned()],
+                    format!(
+                        "'{}' is a file for editing tools. The game reads compiled formats such as .modelbin and .swatchbin.",
+                        abs_file.display()
+                    ),
+                    advice,
                 )
                 .with_location(loc),
             );
@@ -1572,7 +1676,7 @@ pub fn keybind_conflict_diagnostics(uses: &[fablex_bridge_api::KeyUse]) -> Vec<D
 
 /// Inspects native plugin DLLs in a mod for missing DLL dependencies (`FX-E406`) and
 /// dynamic Visual C++ runtime linkage (`FX-W406`, `#280`).
-fn check_native_plugin_dll_deps(
+pub(crate) fn check_native_plugin_dll_deps(
     mod_id: &str,
     mod_dir: &Path,
     manifest: &ModManifest,
@@ -1590,6 +1694,24 @@ fn check_native_plugin_dll_deps(
     let extra: Vec<&Path> = game_dir.into_iter().collect();
     let mut out = Vec::new();
     for dll_path in dll_paths {
+        if let Some(reason) = unloadable_plugin(&dll_path) {
+            let name = dll_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("plugin.dll");
+            out.push(
+                Diagnostic::new(
+                    ErrorCode::FxE406,
+                    Severity::Error,
+                    format!("Native plugin '{name}' in mod '{mod_id}' cannot be loaded"),
+                    vec![mod_id.to_owned()],
+                    format!("'{}' cannot be loaded: {reason}.", dll_path.display()),
+                    "Build the plugin for 64-bit Windows (x86_64-pc-windows-msvc, or x64 in Visual Studio) and copy that DLL to the declared path.",
+                )
+                .with_location(dll_path.display().to_string()),
+            );
+            continue;
+        }
         let rep = fablex_scene::dll_deps::check_plugin_dependencies(&dll_path, &extra);
         if !rep.parsed {
             continue;

@@ -59,6 +59,8 @@ fablex.events.on("bounty:claimed", function(payload)
 end)
 ```
 
+Read save data in `on_world_ready` or `on_load`, not at the top of the script: scripts start before the player's save is loaded. `fablex run . --save-reload` saves and loads once, so you can see that your data comes back.
+
 Add `bounty_bonus = 50` to `config.defaults.toml` so players can change it in the settings menu.
 
 ## Sandbox Guarantees & Hot-Reload
@@ -70,7 +72,7 @@ Add `bounty_bonus = 50` to `config.defaults.toml` so players can change it in th
 
 ## Strikes, suspension and quarantine
 
-A Lua error (`FX-E401`), a per-frame overrun (`FX-W410`), a host call FableExt refuses, or a run longer than `lua_limits.max_run_ms` (off by default) is a **strike**. The failing call is dropped and the mod keeps running.
+A Lua error (`FX-E401`), a per-frame overrun (`FX-W410`), a host call FableExt refuses, or a run longer than `lua_limits.max_run_ms` (2 seconds by default) is a **strike**. The failing call is dropped and the mod keeps running.
 
 - **Three strikes within 600 frames** (about 10 seconds at 60 fps) **suspend** the mod for 600 frames (`FX-W430`): its callbacks, timers and pipeline handlers are skipped and its [leases](/reference/leases/) are released, but everything it registered stays in place. It then resumes (`FX-I430`). Each later suspension lasts twice as long.
 - **After two suspensions**, the next three strikes **quarantine** the mod: everything it registered is detached until it is reloaded. Its co-save data is kept.
@@ -93,7 +95,7 @@ Lua runs on the **frame thread** (do not rely on which OS thread that is: ticks 
 
 The host samples instruction counts. Each task or coroutine resume reserves up to 63 instructions to cover work between samples. Tighter limits reduce the reservation. Frequent yields can exhaust the allowance early.
 
-Code outside frame delivery (top-level scripts, `on_init`, console commands) still gets the `max_instructions_per_call` limit.
+Code outside frame delivery (top-level scripts, `on_init`, console commands) still gets the `max_instructions_per_call` and `max_run_ms` limits. A top-level script or `on_init` that takes longer than 2 seconds needs a higher `max_run_ms` in the manifest (up to 60,000).
 
 **Spread heavy work across frames.** Instead of a big loop in `on_tick`, run it as a task:
 
@@ -132,7 +134,9 @@ Every load cancels existing world work before load callbacks, even when reloadin
 - Nothing you schedule runs in the frame you scheduled it in; the earliest is the next frame.
 - A repeating timer that falls behind (a long frame, or your mod was throttled) fires once, not in a burst.
 - `fablex.wait` and `fablex.yield` only work inside `fablex.task`.
-- Each mod can have up to 10,000 pending timers and tasks.
+- Each mod can have up to 10,000 pending timers and tasks, and up to 4,096 registered hooks, event subscriptions and other callbacks. Register once, not on every event.
+- A table that you send, save or share can be up to 64 MiB. A table that it refers to in several places counts each time.
+- `__gc` metamethods are refused, because Lua runs them without limits. Use a [`<close>` variable](https://www.lua.org/manual/5.4/manual.html#3.3.8) to clean up.
 - An error inside a timer or task counts as a strike against the mod, like an error in any other callback (`FX-E401`).
 
 **Measure.** Type `perf` in the console to see each mod's average, last and peak milliseconds per frame, how often it ran late, and whether it is throttled.

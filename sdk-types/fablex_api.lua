@@ -56,25 +56,26 @@
 ---@class FablexLog
 local FablexLog = {}
 
----Writes a trace line to this mod's log (`[mod_id]` is added for you).
----@param message string
-function FablexLog.trace(message) end
+---Writes a trace line to this mod's log (`[mod_id]` is added for you). Takes any values, as
+---`print` does: a space goes between them, and a table is written out with its contents.
+---@param ... any
+function FablexLog.trace(...) end
 
 ---Writes a debug line to this mod's log.
----@param message string
-function FablexLog.debug(message) end
+---@param ... any
+function FablexLog.debug(...) end
 
----Writes an info line to this mod's log. `fablex run` prints these.
----@param message string
-function FablexLog.info(message) end
+---Writes an info line to this mod's log. `fablex run` prints these. `print` does the same.
+---@param ... any
+function FablexLog.info(...) end
 
 ---Writes a warning to this mod's log.
----@param message string
-function FablexLog.warn(message) end
+---@param ... any
+function FablexLog.warn(...) end
 
 ---Writes an error to this mod's log. Does not stop the script; use `error()` for that.
----@param message string
-function FablexLog.error(message) end
+---@param ... any
+function FablexLog.error(...) end
 
 ---@class FablexModInfo
 ---@field id string Active mod identifier
@@ -143,8 +144,7 @@ function FablexCoSave.get(key) end
 ---Stores a JSON-like value in the co-save. It is written to disk when
 ---the game saves, and only this mod can read it.
 ---Raises an error if this mod is disabled for the current save.
----Number keys come back as strings unless the table is a list (1, 2, 3 with no gaps):
----after storing `{ [42] = true }`, read it with `t["42"]`.
+---Number keys and text keys come back as they were: `[42]` and `["42"]` stay different.
 ---@param key string
 ---@param value FablexJsonValue
 function FablexCoSave.set(key, value) end

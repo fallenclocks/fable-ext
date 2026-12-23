@@ -164,3 +164,137 @@ fn sandbox_blocks_os_io_debug_loader_escapes_and_pathological_patterns() {
     );
     assert!(rep_res.is_err(), "oversized string.rep must be blocked");
 }
+
+/// Runs `body` in the first frame of a mod next to a healthy one, and returns what the mod's
+/// `result` holds afterwards. The point is that it returns at all.
+fn result_of_one_frame(body: &str) -> serde_json::Value {
+    let host = new_host();
+    let healthy = "ticks = 0 function on_tick() ticks = ticks + 1 end";
+    host.load_inline_mod("healthy_mod", "healthy.lua", healthy, None, None)
+        .unwrap();
+    let script = format!(
+        "result = 'cut off'\nfunction on_tick()\nfunction on_tick() end\nresult = (function() {body} end)()\nend"
+    );
+    host.load_inline_mod("hostile", "hostile.lua", &script, None, None)
+        .unwrap();
+    let started = std::time::Instant::now();
+    for _ in 0..3 {
+        let _ = host.run_frame(1.0 / 60.0);
+    }
+    assert!(started.elapsed().as_secs() < 20, "{body}");
+    let ticks = host.eval_json_in_mod("healthy_mod", "check", "return ticks");
+    assert_eq!(ticks.unwrap().as_u64(), Some(3), "{body}");
+    host.eval_json_in_mod("hostile", "check", "return result")
+        .unwrap_or_default()
+}
+
+#[test]
+fn library_calls_that_never_return_are_cut_off() {
+    let huge = "local t = setmetatable({}, {__len = function() return 1 << 40 end})";
+    for call in [
+        "table.move({1}, 1, 1 << 40, 2)",
+        "table.move({1}, '1', '1e12', 2)",
+        "table.insert(t, 1, 'x')",
+        "table.insert(t, '1', 'x')",
+        "table.remove(t, 1)",
+        "table.remove(t, '1')",
+        "for i = 1, 1e6 do table.insert(big, 1, i) end",
+        "for i = 1, 1e6 do collectgarbage() end",
+    ] {
+        let body = format!(
+            "{huge} local big = {{}} for i = 1, 5000 do big[i] = {{}} end {call} return 'done'"
+        );
+        let result = result_of_one_frame(&body);
+        assert!(result.is_null() || result == "cut off", "{call}: {result}");
+    }
+    assert_eq!(
+        result_of_one_frame("return ('').rep('', 1 << 40) .. string.rep('', '1e12', '')"),
+        ""
+    );
+    let finalizer = result_of_one_frame(
+        "return select(2, pcall(setmetatable, {}, {__gc = function() while true do end end}))",
+    );
+    assert!(finalizer.as_str().unwrap().contains("__gc"), "{finalizer}");
+}
+
+/// Lua code counts one call as one instruction, so only the time limit stops this.
+#[test]
+fn slow_library_calls_run_out_of_time() {
+    let host = ScriptHost::with_mock_bridge();
+    host.load_inline_mod(
+        "slow",
+        "init.lua",
+        "local s = string.rep('a', 4e6)
+        function on_tick() for i = 1, 30000 do local r = #s:lower() end end",
+        None,
+        None,
+    )
+    .unwrap();
+    host.load_inline_mod(
+        "good",
+        "init.lua",
+        "ticks = 0 function on_tick() ticks = ticks + 1 end",
+        None,
+        None,
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let _ = host.run_frame(1.0 / 60.0);
+    // Stopping takes until the next look at the clock, which a loaded test machine can delay.
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+    let logs = host.logs();
+    assert!(
+        logs.iter()
+            .any(|l| l.message.contains("max_run_ms (2000 ms")),
+        "{logs:?}"
+    );
+    let _ = host.run_frame(1.0 / 60.0);
+    let ticks = host
+        .eval_json_in_mod("good", "check", "return ticks")
+        .unwrap();
+    assert!(ticks.as_u64().unwrap() >= 1);
+
+    // A script that is slow while it loads says which limit it hit.
+    let limits = fablex_scene::LuaLimits {
+        max_run_ms: Some(50),
+        ..Default::default()
+    };
+    let slow_load = "local s = string.rep('a', 4e6) for i = 1, 30000 do local r = #s:lower() end";
+    let refused = host
+        .load_inline_mod("slow_load", "init.lua", slow_load, Some(limits), None)
+        .unwrap_err();
+    assert!(refused.to_string().contains("time limit"), "{refused}");
+}
+
+#[test]
+fn payloads_that_grow_in_conversion_are_refused() {
+    // 32 tables in Lua, four billion values when written out.
+    let shared = "local t = {1} for i = 1, 30 do t = {t, t} end
+        local out = table.pack(pcall(fablex.events.emit, 'x.y', t))
+        return tostring(out[1]) .. tostring(out[2]) .. tostring(out[3])";
+    let refused = result_of_one_frame(shared);
+    assert!(refused.to_string().contains("64 MiB"), "{refused}");
+
+    // Each level has a list part and a named field, which took twice as long as the one below.
+    let nested = "local t = {name = 'leaf'} for i = 1, 28 do t = {t, name = 'n'} end
+        return fablex.events.emit('x.y', t)";
+    assert_eq!(result_of_one_frame(nested), 0);
+}
+
+#[test]
+fn a_mod_that_keeps_subscribing_is_told_so() {
+    for subscribe in [
+        "fablex.events.on('some.topic.' .. i, print)",
+        "fablex.hooks.on('asset_resolve', print)",
+    ] {
+        let body = format!(
+            "for i = 1, 10000 do local ok, e = pcall(function() {subscribe} end)
+             if not ok then return i .. ': ' .. tostring(e) end end"
+        );
+        let result = result_of_one_frame(&body);
+        assert!(
+            result.as_str().unwrap().contains("4097: ") && result.to_string().contains("off()"),
+            "{subscribe}: {result}"
+        );
+    }
+}

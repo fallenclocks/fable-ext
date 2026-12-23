@@ -40,7 +40,7 @@ function main(context) {
       (files, gameId) => Promise.resolve(installer.detectSupported(files, gameId)),
       (files, destinationPath, _gameId) => {
         let manifestJsonText = '';
-        const rootMf = (files || []).find((f) => installer.normalizeRelPath(f).toLowerCase() === 'manifest.json');
+        const rootMf = installer.rootManifestPath(files);
         if (rootMf && destinationPath) {
           try {
             manifestJsonText = fs.readFileSync(path.join(destinationPath, rootMf), 'utf8');
@@ -96,12 +96,12 @@ function main(context) {
   };
 
   const showDetails = (api) => {
-    const text = [check.formatReportText(last.diagnostics, last.contentRatings), ...last.problems.map((p) => `${p.short}\n${p.long}`)].join('\n\n');
+    const text = [check.formatReportText(last.diagnostics, last.contentRatings, last.switchedOff), ...last.problems.map((p) => `${p.short}\n${p.long}`)].join('\n\n');
     return api.showDialog('info', 'FableExt conflict report', { text }, [{ label: 'Close' }]);
   };
 
   const notify = (api) => {
-    const n = check.notificationFor(last.diagnostics);
+    const n = check.notificationFor(last.diagnostics, last.switchedOff);
     if (!n) { api.dismissNotification(NOTIF_ID); return; }
     api.sendNotification({ id: NOTIF_ID, type: n.type, title: n.title, message: n.message,
       actions: [{ title: 'Details', action: () => showDetails(api) }] });
@@ -112,7 +112,7 @@ function main(context) {
   context.registerTest('fablex-check', 'gamemode-activated', async () => {
     const res = await run(context.api);
     if (!res) return undefined;
-    const failure = check.buildTestResult(res.diagnostics)
+    const failure = check.buildTestResult(res.diagnostics, res.switchedOff)
       || (res.problems[0] && { severity: 'warning', short: res.problems[0].short, long: res.problems[0].long });
     return failure ? { description: { short: failure.short, long: failure.long }, severity: failure.severity } : undefined;
   });

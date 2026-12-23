@@ -17,15 +17,15 @@ use crate::lua_pattern::{
 };
 use crate::sandbox::{QuotaState, QUOTA_SENTINEL};
 
-/// Charges matcher steps to the mod's instruction quota.
-struct QuotaBudget<'a> {
+/// Charges work done outside Lua instructions to the mod's instruction quota.
+pub(crate) struct QuotaBudget<'a> {
     quota: &'a QuotaState,
     /// Used when no budgeted call is active (e.g. a top-level chunk): a fresh per-call cap.
     local: u64,
 }
 
 impl<'a> QuotaBudget<'a> {
-    fn new(quota: &'a QuotaState) -> Self {
+    pub(crate) fn new(quota: &'a QuotaState) -> Self {
         Self { quota, local: 0 }
     }
 }

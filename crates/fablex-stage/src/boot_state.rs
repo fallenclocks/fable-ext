@@ -77,6 +77,10 @@ pub struct LastBootRecord {
     /// Disabled mod IDs and their `FX-*` diagnostic codes.
     #[serde(default)]
     pub disabled_mods: BTreeMap<String, Vec<String>>,
+    /// Why each mod is off, in a sentence for the player. Also lists the mods that the player
+    /// switched off, which have no code and are not in `disabled_mods`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub disabled_reasons: BTreeMap<String, String>,
 }
 
 fn default_safe_mode_str() -> String {
@@ -578,6 +582,7 @@ mod tests {
             boot_loop_unfinished_starts: 0,
             loaded_mods: vec!["good_mod".to_owned()],
             disabled_mods: disabled,
+            disabled_reasons: BTreeMap::from([("broken_mod".to_owned(), "a reason".to_owned())]),
         };
         write_last_boot(tmp.path(), &rec);
         assert_eq!(read_last_boot(tmp.path()), Some(rec));

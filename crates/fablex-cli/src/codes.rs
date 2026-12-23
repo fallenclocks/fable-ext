@@ -37,10 +37,10 @@ pub struct CodeHelp {
     pub audience: Audience,
 }
 
-const REPORT: &str = "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.";
+const REPORT: &str = "If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.";
 
 /// Closing step for problems in FableExt itself rather than in one mod.
-const REPORT_FABLEXT: &str = "If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/";
+const REPORT_FABLEXT: &str = "If that does not help, report the problem to FableExt with FableExtMods/_runtime/logs/fablex.jsonl: https://fablex.dev/getting-started/help/";
 
 macro_rules! help {
     ($code:literal, $aud:ident, $title:literal, $meaning:literal, [$($step:expr),* $(,)?], $author:literal) => {
@@ -58,9 +58,9 @@ macro_rules! help {
 /// Every code FableExt emits, in catalog order.
 pub const CATALOG: &[CodeHelp] = &[
     // FX-E1xx: manifests, dependencies, load order.
-    help!("FX-E101", Author, "A mod's manifest.json is broken or missing",
-        "FableExt could not read one mod's manifest.json, or the folder name does not match the mod's id. That mod is not loaded.",
-        ["Make sure the mod is installed as FableExtMods/<mod_id>/manifest.json, not one folder deeper (a common unzip mistake). `fablex doctor` spots this.",
+    help!("FX-E101", Author, "A mod is not installed correctly, or its manifest.json is broken",
+        "FableExt could not read one mod's manifest.json, the folder name does not match the mod's id, or the mod is installed more than once. A mod with a broken manifest is not loaded. Of several copies, the newest is loaded.",
+        ["Make sure the mod is installed as FableExtMods/<mod_id>/manifest.json, not one folder deeper (a common unzip mistake), and that there is only one folder for it. If the message says the mod is installed more than once, delete the folder it says is ignored.",
          "Reinstall the mod with Vortex or MO2 instead of copying files by hand.",
          REPORT],
         "Validate with `fablex check`; keep `mod_id` equal to the folder name and `schema_version` at 1."),
@@ -106,8 +106,8 @@ pub const CATALOG: &[CodeHelp] = &[
          "Until then, disable the mod named in the message.",
          REPORT],
         "Move optional capabilities out of `required_capabilities` and test them with `fablex.has` at runtime."),
-    help!("FX-E112", Player, "The load order file is damaged",
-        "FableExtMods/fablex_load_order.json could not be read. FableExt falls back to its own order.",
+    help!("FX-E112", Player, "The load order file is damaged, or lists a mod that is not installed",
+        "FableExtMods/fablex_load_order.json does not fit the installed mods. If it lists a mod that is gone, only that entry is skipped. If the file cannot be read, no mod loads.",
         ["Let your mod manager write it again: in MO2, change any mod's priority and back; in Vortex, deploy again.",
          "Or delete fablex_load_order.json; FableExt will order mods by their own rules.",
          REPORT],
@@ -152,12 +152,12 @@ pub const CATALOG: &[CodeHelp] = &[
         "Both mods set the same value. The one lower in your load order (loaded later) wins. This is normal.",
         ["Nothing to do. To let the other mod win, move it lower in your mod manager's load order."],
         "Prefer `add` / `multiply` operations when you want changes to stack with other mods."),
-    help!("FX-E209", Player, "Two mods both claim exclusive control of the same thing",
-        "Two mods each say they must be the only one changing a file or value. The one later in your load order is turned off.",
-        ["Choose one of the two mods and disable the other.",
+    help!("FX-E209", Player, "Two mods cannot be used together",
+        "One of the two mods says it does not work with the other, or both must be the only one changing the same file or value. The one that loads first stays on, and the later one is turned off.",
+        ["Choose one of the two mods and switch the other off, with your mod manager or in game under F10 > Mod Status. If you keep the later one, switch off the earlier one.",
          "Look on both mods' Nexus pages for a compatibility patch.",
          REPORT],
-        "Only mark a path `exclusive` when a merge truly cannot work."),
+        "Only list a mod under `conflicts`, or mark a path `exclusive`, when the two truly cannot work together."),
     help!("FX-E210", Player, "A mod replaces a whole file and wipes out another mod's changes",
         "A mod later in your load order replaces a whole game file, so an earlier mod's smaller changes to that file are lost.",
         ["Move the mod that replaces the whole file above (earlier than) the other mod in your load order.",
@@ -375,7 +375,7 @@ pub const CATALOG: &[CodeHelp] = &[
         "Look up the `FablexStatus` code in the log next to your `mod_id`. For a missing DLL, ship it in `plugins/` beside your plugin, or link it statically."),
     help!("FX-E407", Player, "A mod was switched off while the game started",
         "FableExt turned off one mod (and mods that need it) because of another problem. The message lists the reason code; the other mods loaded normally.",
-        ["Run `fablex explain <code>` for each code listed in the message and follow its steps.", REPORT],
+        ["Look up each code listed in the message on https://fablex.dev/getting-started/troubleshooting/ and follow its steps.", REPORT],
         "Fix the cause code listed with the disabled mod."),
     help!("FX-E408", Player, "FableExt stopped after an internal error",
         "Something inside FableExt itself failed while the game started or ran, so FableExt switched off for this session. No mods run until you restart the game.",
@@ -510,6 +510,11 @@ pub const CATALOG: &[CodeHelp] = &[
         "`[core] runtime` in FableExtMods/_config/fablex.toml has a value that isn't \"fablex\" or \"sledgehammer\". FableExt runs on the default (\"sledgehammer\"), and mods work as usual.",
         ["Remove `runtime` under `[core]` in FableExtMods/_config/fablex.toml, or set it to \"sledgehammer\"."],
         ""),
+    help!("FX-W005", Player, "The settings file has a mistake",
+        "FableExt could not read FableExtMods/_config/fablex.toml, so it runs with its default settings, or the file has a setting that FableExt does not know, which does nothing. The message says which. Mods work as usual.",
+        ["Open FableExtMods/_config/fablex.toml in Notepad and fix the line named in the message. If it suggests a name, use that one. Text needs \"quotes\"; true, false and numbers don't.",
+         "Not sure what is wrong? Rename the file; FableExt makes a new one with the default settings at the next start."],
+        ""),
     help!("FX-W050", Player, "The console hotkey setting is invalid",
         "The key in `ui.console_hotkey` is not valid or is already used, so the default key (Grave / `~`) is used.",
         ["Fix `console_hotkey` under `[ui]` in FableExtMods/_config/fablex.toml, for example \"F1\"."],
@@ -588,6 +593,10 @@ pub const CATALOG: &[CodeHelp] = &[
         "The named mod changes a game function, but other Lua code was running when the game called it. Those calls went on without the mod's change.",
         ["Nothing to do unless the mod misbehaves; then report the log to its author."],
         "Run `hooks` in the console to see how many calls were skipped. Keep callbacks short, move heavy work into tasks, and don't hook functions that the game calls thousands of times per frame."),
+    help!("FX-W415", Author, "A Lua function looks like a callback but is never called",
+        "FableExt calls a mod's callbacks by their exact global name. The named function has a different name, or is `local`, so its code never runs.",
+        ["Nothing to do. Report it to the mod's author if a feature of the mod seems to be missing."],
+        "Use the exact name from the message, such as `on_world_ready` or `on_tick`, without `local` in front. If it is your own function, call it somewhere or give it a name that does not look like a callback."),
     help!("FX-W420", Author, "A mod exceeded a co-save data limit",
         "The mod's save data per character, or in total, hit FableExt's limit, so that write was refused. Your saves are fine.",
         ["If a mod misbehaves, report it. Advanced: limits are `actor_limit_kib`, `mod_actor_limit_mib` and `mod_total_limit_mib` under `[cosave]` in FableExtMods/_config/fablex.toml."],

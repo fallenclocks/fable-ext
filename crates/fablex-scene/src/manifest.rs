@@ -259,8 +259,8 @@ pub struct LuaLimits {
     /// overruns close together quarantine it (`FX-E402`).
     #[serde(default = "default_lua_max_instructions_per_tick")]
     pub max_instructions_per_tick: u64,
-    /// Optional hard wall-clock time limit per callback run in milliseconds (`1..=60_000`).
-    /// Off (`None`) by default.
+    /// Wall-clock time limit per callback run in milliseconds (`1..=60_000`, default `2000`).
+    /// It stops work that costs few instructions but much time, such as joining long texts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_run_ms: Option<u32>,
 }
@@ -327,6 +327,9 @@ pub struct ContractsManifestConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uses: Vec<String>,
 }
+
+/// Default `lua_limits.max_run_ms`: far above what a healthy call needs, even on a slow PC.
+pub const DEFAULT_LUA_MAX_RUN_MS: u32 = 2_000;
 
 /// Maximum wall-clock limit accepted for `lua_limits.max_run_ms` (60 seconds).
 pub const MAX_LUA_RUN_MS: u32 = 60_000;
@@ -541,7 +544,7 @@ pub struct ModManifest {
     pub dependencies: BTreeMap<String, String>,
     /// Optional mod dependencies ordered earlier and SemVer-checked when installed.
     pub optional_dependencies: BTreeMap<String, String>,
-    /// Declared incompatible mods mapped from `mod_id` to conflicting SemVer range (`FX-E102`).
+    /// Declared incompatible mods mapped from `mod_id` to conflicting SemVer range (`FX-E209`).
     pub conflicts: BTreeMap<String, String>,
     /// Soft ordering hints naming `mod_id`s that should load earlier when installed.
     pub load_after: Vec<String>,

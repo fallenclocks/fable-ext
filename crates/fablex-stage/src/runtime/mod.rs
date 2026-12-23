@@ -1024,6 +1024,47 @@ pub(crate) fn stage0_armed(
             .to_string(),
         );
     }
+    let mut settings_problem = BootConfig::problem(&mods_dir)
+        .map(|why| format!("FableExt ignores your settings in _config/fablex.toml: {why}"));
+    let unknown_settings = if settings_problem.is_none() {
+        fablex_scene::config_keys::unknown_settings(&fablex_scene::safety_config::read_config_text(
+            &mods_dir,
+        ))
+    } else {
+        Vec::new()
+    };
+    if let Some(message) = &settings_problem {
+        emit_log(
+            &mods_dir,
+            cw,
+            &serde_json::json!({
+                "code": "FX-W005",
+                "level": "warn",
+                "component": "fablex-stage",
+                "message": message,
+            })
+            .to_string(),
+        );
+    }
+    for unknown in &unknown_settings {
+        emit_log(
+            &mods_dir,
+            cw,
+            &serde_json::json!({
+                "code": "FX-W005",
+                "level": "warn",
+                "component": "fablex-stage",
+                "message": format!("FableExt ignores a setting in _config/fablex.toml: {unknown}"),
+            })
+            .to_string(),
+        );
+    }
+    // On screen only for a likely typo: a setting of a newer FableExt is not worth a warning.
+    if let Some(typo) = unknown_settings.iter().find(|u| u.suggestion.is_some()) {
+        settings_problem = Some(format!(
+            "FableExt ignores a setting in _config/fablex.toml: {typo}"
+        ));
+    }
     emit_log(&mods_dir, cw, &build_identity_log_line(&identity));
     if flags.overlay_safe_mode {
         emit_log(
@@ -1275,8 +1316,10 @@ pub(crate) fn stage0_armed(
             .collect();
         for id in &user_disabled_mods {
             if installed_save_owners.ids.contains(id) && disabled_mods.insert(id.clone()) {
-                disabled_reasons
-                    .insert(id.clone(), "Disabled by player in Mod Settings".to_owned());
+                disabled_reasons.insert(
+                    id.clone(),
+                    fablex_settings_menu::SWITCHED_OFF_BY_PLAYER.to_owned(),
+                );
                 emit_log(
                     &mods_dir,
                     cw,
@@ -1378,7 +1421,7 @@ pub(crate) fn stage0_armed(
             let mut disabled_mods = disabled_mods;
             for id in &required.disabled {
                 if disabled_mods.insert(id.clone()) {
-                    let reason = "required address-library IDs did not resolve for this game build";
+                    let reason = "it needs game functions that FableExt does not know in this version of the game";
                     disabled_codes.insert(id.clone(), vec!["FX-E304".to_owned()]);
                     disabled_reasons.insert(id.clone(), reason.to_owned());
                     emit_log(
@@ -1485,6 +1528,9 @@ pub(crate) fn stage0_armed(
     ) {
         let report = tx.rollback(err.clone(), load_order.clone());
         bridge.shutdown();
+        if !crate::player_message::can_write(&mods_dir) {
+            crate::player_message::queue(crate::player_message::cannot_write_text(&mods_dir));
+        }
         return Err(format!(
             "FX-E407: cache/VFS mount failed ({err}); rolled back {} steps",
             report.reverted_steps.len()
@@ -1629,6 +1675,16 @@ pub(crate) fn stage0_armed(
     if let Some((code, msg)) = boot_notice {
         rt.notices.push_with_duration(
             code,
+            None,
+            crate::notices::NoticeSeverity::Warn,
+            msg,
+            0,
+            Duration::from_secs(12),
+        );
+    }
+    if let Some(msg) = settings_problem {
+        rt.notices.push_with_duration(
+            "FX-W005",
             None,
             crate::notices::NoticeSeverity::Warn,
             msg,
@@ -2328,11 +2384,46 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
             boot_loop_unfinished_starts: rt.boot_loop_unfinished_starts,
             loaded_mods,
             disabled_mods: rt.disabled_codes.clone(),
+            disabled_reasons: rt.disabled_reasons.clone(),
         },
     );
+    if let Some(msg) = mods_off_notice(&rt.disabled_codes) {
+        let frame = rt.notices.current_frame();
+        rt.notices.push_with_duration(
+            "FX-E407",
+            None,
+            crate::notices::NoticeSeverity::Warn,
+            msg,
+            frame,
+            Duration::from_secs(15),
+        );
+    }
     rt.log_startup_step("Stage 1: on_init", init_t0.elapsed());
     info!("FableExt Stage 1 complete ({trigger})");
     crate::runtime_log::flush_active();
+}
+
+/// What the player reads on screen when FableExt switched mods off because of a problem.
+/// `codes` does not hold the mods the player switched off.
+fn mods_off_notice(codes: &BTreeMap<String, Vec<String>>) -> Option<String> {
+    const NAMED: usize = 4;
+    if codes.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = codes.keys().take(NAMED).map(String::as_str).collect();
+    let more = match codes.len() - names.len() {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    let what = if codes.len() == 1 {
+        "1 mod is".to_owned()
+    } else {
+        format!("{} mods are", codes.len())
+    };
+    Some(format!(
+        "{what} switched off because of a problem: {}{more}. Press F10 and open Mod Status to see why.",
+        names.join(", ")
+    ))
 }
 
 fn spawn_stage1_fallback(generation: u64, after: Duration) {
@@ -3434,7 +3525,7 @@ pub(crate) fn shutdown_runtime_locked() -> FablexStatus {
         // the original prologues and the signatures still match.
         crate::addressing::deactivate();
         if let Some(tx) = rt.transaction_log.take() {
-            let _ = tx.rollback("runtime shutdown cleanup", std::iter::empty::<String>());
+            tx.undo();
         }
         crate::console_window::detach();
         crate::explorer_window::detach();
@@ -3500,6 +3591,7 @@ pub extern "C" fn fablex_bootstrap() -> i32 {
         }
         Err(err) => {
             error!("{err}");
+            crate::player_message::show_waiting();
             FablexStatus::ErrInternal.as_i32()
         }
     })

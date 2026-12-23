@@ -42,7 +42,7 @@ use crate::core_runtime::{RuntimeSelection, SledgehammerPart};
 use crate::runtime::{self, ArmedStage0};
 use crate::safety_gate::{
     self, KillSwitchSource, SafetyConfig, SafetyMode, SafetyReason, SafetyVerdict, KILL_SWITCH_ENV,
-    KILL_SWITCH_FILE,
+    KILL_SWITCH_FILE, KILL_SWITCH_TXT_FILE,
 };
 
 /// Register the staged boot with `sledgehammer_io::frame` (`BootOptions::io_callbacks`).
@@ -246,7 +246,10 @@ pub fn gate_profile(mods_dir: &Path) -> GateProfile {
         .unwrap_or(false);
     GateProfile {
         kill_switch_env: Some(KILL_SWITCH_ENV.to_owned()),
-        kill_switch_files: vec![mods_dir.join("_config").join(KILL_SWITCH_FILE)],
+        kill_switch_files: [KILL_SWITCH_FILE, KILL_SWITCH_TXT_FILE]
+            .iter()
+            .map(|name| mods_dir.join("_config").join(name))
+            .collect(),
         kill_switch_config: config.kill_switch,
         policy: GatePolicy {
             recon_enabled,
@@ -560,7 +563,8 @@ mod tests {
         assert_eq!(p.kill_switch_env.as_deref(), Some("FABLEX_DISABLE"));
         assert_eq!(
             p.kill_switch_files,
-            vec![dir.path().join("_config").join("DISABLE_FABLEX")]
+            ["DISABLE_FABLEX", "DISABLE_FABLEX.txt"]
+                .map(|name| dir.path().join("_config").join(name))
         );
         assert!(p.kill_switch_config);
         assert!(p.policy.recon_enabled);

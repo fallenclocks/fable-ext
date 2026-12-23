@@ -356,6 +356,19 @@ impl ScriptHost {
         let _ = self.migrate_loaded_cosave();
     }
 
+    /// Records each mod's declared `cosave.schema` with its data, as a save in the game does.
+    pub(crate) fn stamp_cosave_schemas(&self) {
+        let disabled = self.save_disabled_mods();
+        let specs = self.specs.read().unwrap_or_else(|e| e.into_inner());
+        let mut store = self.shared.cosave.lock().unwrap_or_else(|e| e.into_inner());
+        for mod_id in store.mods_with_data() {
+            if let Some(spec) = specs.get(&mod_id).filter(|_| !disabled.contains(&mod_id)) {
+                let schema = spec.manifest.cosave.map_or(1, |c| c.schema.max(1));
+                let _ = store.set_mod_schema_version(&mod_id, schema);
+            }
+        }
+    }
+
     /// Executes declarative `cosave.migrations` step chains declared by resolved manifests
     /// against the active [`CoSaveStore`] for all mods not disabled for the current save.
     pub fn migrate_loaded_cosave(&self) -> Vec<fablex_sdk::ModMigrationReport> {

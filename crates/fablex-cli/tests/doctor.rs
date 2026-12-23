@@ -413,13 +413,32 @@ fn config_kill_switch_is_reported_like_the_runtime_reads_it() {
         write(&config, text.as_bytes());
         let c = check(&doctor(&game), "config").clone();
         assert_eq!(c.status, Status::Fail, "{text}");
-        assert_eq!(c.codes, vec!["FX-E501".to_owned()], "{text}");
+        assert!(c.codes.contains(&"FX-E501".to_owned()), "{text}");
     }
     write(&config, b"[safety]\nkill_switch = \"true\"\n");
     let c = check(&doctor(&game), "config").clone();
     assert_eq!(c.status, Status::Warn);
     assert!(c.codes.is_empty());
     assert!(text(&c).contains("does not switch FableExt off"));
+}
+
+#[test]
+fn a_misspelled_setting_warns_with_the_right_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let config = game.join("FableExtMods/_config/fablex.toml");
+    write(&config, b"[ui]\noverlay_enable = false\n");
+    let r = doctor(&game);
+    let c = check(&r, "config");
+    assert_eq!(c.status, Status::Warn);
+    assert!(text(c).contains("line 2") && text(c).contains("[ui] overlay_enabled"));
+
+    // A name that looks like no known setting may come from a newer FableExt: shown, no warning.
+    write(&config, b"[ui]\nsparkle = 1\n");
+    let r = doctor(&game);
+    let c = check(&r, "config");
+    assert_eq!(c.status, Status::Ok);
+    assert!(text(c).contains("[ui] sparkle"));
 }
 
 #[test]
@@ -614,7 +633,7 @@ fn missing_dependency_is_reported_with_plain_text() {
     let c = check(&r, "mods");
     assert_eq!(c.status, Status::Fail, "{c:#?}");
     assert!(c.codes.contains(&"FX-E102".to_owned()));
-    assert!(text(c).contains("Requirements tab"), "{c:#?}");
+    assert!(text(c).contains("Install 'not_installed'"), "{c:#?}");
 }
 
 #[test]
@@ -1520,4 +1539,196 @@ fn startup_times_of_the_last_run_are_listed() {
             "Lua scripts of 'hello_mod': 31 ms"
         ]
     );
+}
+
+fn mod_with(mods: &Path, folder: &str, id: &str, version: &str, dependencies: serde_json::Value) {
+    let mut v: serde_json::Value = serde_json::from_str(&manifest(id)).unwrap();
+    v["version"] = serde_json::json!(version);
+    v["dependencies"] = dependencies;
+    write(
+        &mods.join(folder).join("manifest.json"),
+        serde_json::to_string(&v).unwrap().as_bytes(),
+    );
+}
+
+#[test]
+fn a_bare_bundle_flag_writes_the_support_bundle() {
+    // What Create-Support-Bundle.cmd runs.
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let out = Command::new(env!("CARGO_BIN_EXE_fablex"))
+        .args(["doctor", "--game-dir"])
+        .arg(&game)
+        .arg("--bundle")
+        .output()
+        .unwrap();
+    assert_ne!(out.status.code(), Some(2), "{out:?}");
+    let bundle = fs::read_dir(game.join("FableExtMods/_runtime"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .find(|n| n.starts_with("fablex_bug_bundle_") && n.ends_with(".zip"));
+    assert!(bundle.is_some(), "{out:?}");
+}
+
+#[test]
+fn the_diagnostics_license_folder_is_not_a_mod() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    write(
+        &game.join("FableExtMods/licenses-diagnostics/LICENSE-MIT"),
+        b"MIT",
+    );
+    let c = check(&doctor(&game), "mods").clone();
+    assert_eq!(c.status, Status::Ok, "{c:#?}");
+}
+
+#[test]
+fn one_mod_that_needs_a_newer_library_does_not_blame_the_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let mods = game.join("FableExtMods");
+    let none = serde_json::json!({});
+    mod_with(&mods, "lib", "lib", "1.0.0", none);
+    let needs = |req: &str| serde_json::json!({ "lib": req });
+    mod_with(&mods, "new_mod", "new_mod", "1.0.0", needs(">=2.0.0"));
+    mod_with(&mods, "old_mod", "old_mod", "1.0.0", needs(">=1.0.0"));
+    let c = check(&doctor(&game), "mods").clone();
+    let t = text(&c);
+    assert!(t.contains("FX-E102 [new_mod]"), "{t}");
+    assert!(t.contains("Update 'lib'"), "{t}");
+    let states = fablex_cli::mod_library::list_installed(&mods);
+    let on: Vec<&str> = states
+        .iter()
+        .filter(|m| m.state == fablex_cli::mod_library::ModState::On)
+        .map(|m| m.mod_id.as_str())
+        .collect();
+    assert!(on.contains(&"lib") && on.contains(&"old_mod"), "{on:?}");
+    assert!(!on.contains(&"new_mod"), "{on:?}");
+}
+
+#[test]
+fn two_folders_for_one_mod_are_both_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let mods = game.join("FableExtMods");
+    mod_with(
+        &mods,
+        "swords-1.0",
+        "swords",
+        "1.0.0",
+        serde_json::json!({}),
+    );
+    mod_with(
+        &mods,
+        "swords-2.0",
+        "swords",
+        "2.0.0",
+        serde_json::json!({}),
+    );
+    let r = doctor(&game);
+    for id in ["mod_layout", "mods"] {
+        let t = text(check(&r, id));
+        assert!(t.contains("swords-1.0") && t.contains("swords-2.0"), "{t}");
+        assert!(t.contains("older"), "{t}");
+    }
+}
+
+#[test]
+fn a_mod_that_is_still_packed_is_spotted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    write(&game.join("FableExtMods/Better Swords-12-1-0.zip"), b"PK");
+    let c = check(&doctor(&game), "mod_layout").clone();
+    assert_eq!(c.status, Status::Fail);
+    assert!(text(&c).contains("still packed"), "{c:#?}");
+}
+
+#[test]
+fn a_mod_outside_the_load_order_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let mods = game.join("FableExtMods");
+    mod_with(&mods, "extra", "extra", "1.0.0", serde_json::json!({}));
+    write(
+        &mods.join("fablex_load_order.json"),
+        br#"{"schema_version":1,"generated_by":"cli","generated_at":"2026-12-23T00:00:00Z","mods":[{"mod_id":"hello_mod","enabled":true,"priority":0}]}"#,
+    );
+    let c = check(&doctor(&game), "load_order").clone();
+    assert_eq!(c.status, Status::Warn);
+    assert!(text(&c).contains("extra"), "{c:#?}");
+    assert!(!text(&c).contains("hello_mod"), "{c:#?}");
+
+    // Switched off by the player: nothing to warn about.
+    fablex_cli::mod_library::set_mod_enabled(&mods, "extra", false).unwrap();
+    assert!(!doctor(&game).checks.iter().any(|c| c.id == "load_order"));
+}
+
+#[test]
+fn names_that_windows_ended_in_txt_are_spotted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let config = game.join("FableExtMods/_config");
+    write(&config.join("fablex.toml.txt"), b"[ui]\n");
+    let c = check(&doctor(&game), "config").clone();
+    assert_eq!(c.status, Status::Warn, "{c:#?}");
+    assert!(text(&c).contains("rename fablex.toml.txt"), "{c:#?}");
+    write(&config.join("DISABLE_FABLEX.txt"), b"");
+    let c = check(&doctor(&game), "config").clone();
+    assert_eq!(c.status, Status::Fail, "{c:#?}");
+    assert!(text(&c).contains("DISABLE_FABLEX.txt"), "{c:#?}");
+}
+
+#[test]
+fn a_folder_fableext_cannot_write_to_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let runtime = game.join("FableExtMods/_runtime");
+    fs::remove_dir_all(&runtime).unwrap();
+    write(&runtime, b"a file where the folder should be");
+    let c = check(&doctor(&game), "write_access").clone();
+    assert_eq!(c.status, Status::Fail, "{c:#?}");
+}
+
+#[test]
+fn fableext_unpacked_into_its_own_folder_says_where_the_game_is() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let inner = game.join("fable-ext-win64-runtime");
+    write(&inner.join("version.dll"), b"MZ");
+    fs::create_dir_all(inner.join("FableExtMods/_bin")).unwrap();
+    let c = check(&doctor(&inner), "game_dir").clone();
+    assert_eq!(c.status, Status::Fail);
+    assert!(text(&c).contains("next to Fable.exe"), "{c:#?}");
+}
+
+#[test]
+fn a_mod_for_a_newer_fableext_is_not_called_broken() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let mut v: serde_json::Value = serde_json::from_str(&manifest("from_the_future")).unwrap();
+    v["holograms"] = serde_json::json!(true);
+    write(
+        &game.join("FableExtMods/from_the_future/manifest.json"),
+        serde_json::to_string(&v).unwrap().as_bytes(),
+    );
+    let c = check(&doctor(&game), "mods").clone();
+    assert!(text(&c).contains("Update FableExt"), "{c:#?}");
+    assert!(!c.codes.contains(&"FX-E101".to_owned()), "{c:#?}");
+}
+
+#[test]
+fn log_lines_without_a_code_are_shown_as_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let log = game.join("FableExtMods/_runtime/logs/fablex.jsonl");
+    let mut text_log = fs::read_to_string(&log).unwrap();
+    text_log.push_str("{\"level\":\"warn\",\"message\":\"the disk is slow\"}\n");
+    text_log.push_str("{\"level\":\"warn\",\"message\":\"copy (code=FX-W070 frame=0)\"}\n");
+    fs::write(&log, text_log).unwrap();
+    let c = check(&doctor(&game), "logs").clone();
+    let t = text(&c);
+    assert!(t.contains("1 problem(s)"), "{t}");
+    assert!(t.contains("No code: the disk is slow"), "{t}");
+    assert!(!t.contains("unknown code"), "{t}");
+    assert!(c.codes.is_empty(), "{c:#?}");
 }

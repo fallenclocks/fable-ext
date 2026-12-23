@@ -1,10 +1,14 @@
 -- Timers and Saves: small patterns every Lua mod ends up needing.
--- Quick check in the mock game:  fablex run examples/lua-timers-and-saves
+-- Quick check in the mock game:  fablex run examples/lua-timers-and-saves --save-reload
 
 -- Co-save: per-save storage only this mod can read. It is written next to the game save.
-local visits = (fablex.cosave.get("visits") or 0) + 1
-fablex.cosave.set("visits", visits)
-fablex.log.info(("Visit number %d in this save"):format(visits))
+-- Read it here or in on_load. The script itself starts before the player's save is loaded.
+local visits = 0
+function on_world_ready()
+  visits = (fablex.cosave.get("visits") or 0) + 1
+  fablex.cosave.set("visits", visits)
+  fablex.log.info(("Visit number %d in this save"):format(visits))
+end
 
 -- One-shot timer: runs once, half a second of game time from now.
 fablex.after(0.5, function()

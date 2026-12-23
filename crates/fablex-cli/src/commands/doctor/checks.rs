@@ -301,6 +301,7 @@ pub(super) fn rel(base: &Path, path: &Path) -> String {
 pub(super) fn check_mod_layout(game_dir: &Path, mods_dir: &Path) -> DoctorCheck {
     let mut problems: Vec<(String, String)> = Vec::new(); // (what, fix)
     let mut mod_count = 0usize;
+    let mut folder_of: BTreeMap<String, String> = BTreeMap::new();
 
     for entry in list_dir(mods_dir) {
         let name = entry
@@ -314,6 +315,14 @@ pub(super) fn check_mod_layout(game_dir: &Path, mods_dir: &Path) -> DoctorCheck 
                 problems.push((
                     format!("A mod's files ({name}) were unpacked straight into FableExtMods."),
                     "Each mod needs its own folder: FableExtMods/<mod_id>/manifest.json. Reinstall the mod with your mod manager, or with `fablex install` and its download.".to_owned(),
+                ));
+            } else if [".zip", ".7z", ".rar"]
+                .iter()
+                .any(|ext| lower.ends_with(ext))
+            {
+                problems.push((
+                    format!("{name} is still packed, so FableExt does not see the mod in it."),
+                    format!("Unpack {name} so that FableExtMods/<mod_id>/manifest.json exists, then delete the archive. If the mod already works, just delete the archive."),
                 ));
             }
             continue;
@@ -330,6 +339,14 @@ pub(super) fn check_mod_layout(game_dir: &Path, mods_dir: &Path) -> DoctorCheck 
         }
         if entry.join("manifest.json").is_file() {
             mod_count += 1;
+            if let Some(id) = read_mod_id(&entry) {
+                if let Some(other) = folder_of.insert(id.clone(), name.clone()) {
+                    problems.push((
+                        format!("The mod \"{id}\" is installed twice, in the folders \"{other}\" and \"{name}\". Only the newer one is used."),
+                        format!("Delete the older of the two folders (\"{other}\" or \"{name}\") from FableExtMods."),
+                    ));
+                }
+            }
             continue;
         }
         if let Some(inner) = find_manifest_below(&entry, 2) {
@@ -391,6 +408,45 @@ pub(super) fn check_mod_layout(game_dir: &Path, mods_dir: &Path) -> DoctorCheck 
         c = c.detail(what).fix(fix);
     }
     c
+}
+
+/// Warns about installed mods that `fablex_load_order.json` does not list: the game then never
+/// loads them, and says nothing. `None` when there is no such mod.
+pub(super) fn check_load_order(mods_dir: &Path, manager: ModManager) -> Option<DoctorCheck> {
+    if manager == ModManager::Mo2 {
+        return None;
+    }
+    let order = fs::read_to_string(mods_dir.join("fablex_load_order.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<LoadOrderFile>(&raw).ok())?;
+    let (disabled, _) = crate::commands::bisect::load_disabled_mods(mods_dir);
+    let unlisted: BTreeSet<String> = list_dir(mods_dir)
+        .iter()
+        .filter(|dir| !is_reserved_mods_entry(&file_name_lower(dir)))
+        .filter_map(|dir| read_mod_id(dir))
+        .filter(|id| !disabled.contains(id) && !order.mods.iter().any(|m| &m.mod_id == id))
+        .collect();
+    if unlisted.is_empty() {
+        return None;
+    }
+    let names = unlisted.into_iter().collect::<Vec<_>>();
+    let c = DoctorCheck::new(
+        "load_order",
+        Status::Warn,
+        format!(
+            "{} installed mod(s) are not in the load order, so the game does not load them",
+            names.len()
+        ),
+    )
+    .detail(format!(
+        "Not listed in fablex_load_order.json: {}",
+        names.join(", ")
+    ));
+    Some(match order.generated_by.as_str() {
+        "mo2" => c.fix("Install the mod in Mod Organizer 2 instead of copying it into FableExtMods."),
+        "vortex" => c.fix("Install the mod in Vortex instead of copying it into FableExtMods, then click Deploy Mods."),
+        _ => c.fix("Delete FableExtMods/fablex_load_order.json. FableExt then orders all installed mods itself."),
+    })
 }
 
 /// One `files[]` entry of Vortex's `vortex.deployment*.json` manifest.
@@ -563,18 +619,13 @@ pub(super) fn check_mods(
             "No FableExtMods folder, so no mods to check",
         );
     }
-    let report =
-        match crate::commands::check::run_check_pipeline(mods_dir, None, game_version, false) {
-            Ok(r) => r,
-            Err(e) => {
-                return DoctorCheck::new(
-                    "mods",
-                    Status::Warn,
-                    "Could not check the installed mods",
-                )
+    let report = match crate::commands::check::run_player_check_pipeline(mods_dir, game_version) {
+        Ok(r) => r,
+        Err(e) => {
+            return DoctorCheck::new("mods", Status::Warn, "Could not check the installed mods")
                 .detail(e);
-            }
-        };
+        }
+    };
     let s = &report.summary;
     if s.errors == 0 && s.warnings == 0 {
         return DoctorCheck::new(
@@ -616,11 +667,15 @@ pub(super) fn check_mods(
         };
         let plain = codes::lookup(code).map_or("", |h| h.title);
         c = c.detail(format!("{code}{mods}: {plain}. {}", d.what));
-        if fixes.insert(code) {
-            if let Some(h) = codes::lookup(code) {
-                if let Some(first) = h.player_steps.first() {
-                    c = c.fix(format!("{code}: {first}"));
-                }
+        // For these codes the check knows which mod to install, update or switch on.
+        let step = if matches!(code, "FX-E102" | "FX-E110") {
+            Some(d.how_to_fix.as_str())
+        } else {
+            codes::lookup(code).and_then(|h| h.player_steps.first().copied())
+        };
+        if let Some(step) = step {
+            if fixes.insert((code, step)) {
+                c = c.fix(format!("{code}: {step}"));
             }
         }
         c = c.code(code);
@@ -1281,10 +1336,22 @@ pub(super) fn check_logs(mods_dir: &Path, proxy_ok: bool) -> DoctorCheck {
     let when = age_text(&log).unwrap_or_else(|| "at an unknown time".to_owned());
 
     let mut problems: BTreeMap<String, (String, Vec<String>, usize)> = BTreeMap::new();
+    // Lines without a code cannot be looked up, so they are shown as written.
+    let mut uncoded: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut uncoded_error = false;
     for l in session {
         let level = l.level.to_ascii_lowercase();
         let is_problem = level == "error" || level.starts_with("warn");
         if !is_problem || l.code == "FX-E310" || l.code == "FX-W503" {
+            continue;
+        }
+        // A copy of an on-screen notice, whose own line has the code.
+        if l.code.is_empty() && l.message.contains("(code=FX-") {
+            continue;
+        }
+        if l.code.is_empty() {
+            *uncoded.entry(l.message.as_str()).or_default() += 1;
+            uncoded_error |= level == "error";
             continue;
         }
         let e = problems
@@ -1314,10 +1381,10 @@ pub(super) fn check_logs(mods_dir: &Path, proxy_ok: bool) -> DoctorCheck {
         .iter()
         .find(|c| problems.contains_key(**c));
 
-    let any_error = problems.values().any(|(lvl, _, _)| lvl == "error");
+    let any_error = uncoded_error || problems.values().any(|(lvl, _, _)| lvl == "error");
     let status = if blocked.is_some() || any_error {
         Status::Fail
-    } else if !problems.is_empty() || !has("FX-I003") {
+    } else if !problems.is_empty() || !uncoded.is_empty() || !has("FX-I003") {
         Status::Warn
     } else {
         Status::Ok
@@ -1330,7 +1397,7 @@ pub(super) fn check_logs(mods_dir: &Path, proxy_ok: bool) -> DoctorCheck {
         (Status::Ok, _) => format!("Last game start ({when}): FableExt ran normally"),
         _ => format!(
             "Last game start ({when}): {} problem(s) in the log",
-            problems.len()
+            problems.len() + uncoded.len()
         ),
     };
     let mut c = DoctorCheck::new("logs", status, title).detail(format!("Got as far as: {stage}."));
@@ -1357,6 +1424,15 @@ pub(super) fn check_logs(mods_dir: &Path, proxy_ok: bool) -> DoctorCheck {
             c = c.fix(format!("{code}: {step}"));
         }
         c = c.code(code);
+    }
+    for (message, count) in uncoded.iter().take(5) {
+        let times = if *count > 1 {
+            format!(" (x{count})")
+        } else {
+            String::new()
+        };
+        let short: String = message.chars().take(200).collect();
+        c = c.detail(format!("No code{times}: {short}"));
     }
     if status != Status::Ok && blocked.is_none() && !has("FX-I003") && has("FX-I001") {
         c = c.fix("If the game is still on the title screen this is normal. If it closed or froze, check the crash reports below and try without other overlays.");

@@ -10,7 +10,7 @@ FableExt is a requirement for other mods. It doesn't change the game by itself. 
 [*]You need [b]one file[/b] from the Files tab (plus the MO2 plugin if you use Mod Organizer 2): the [b]FableExt runtime[/b] (DLLs and data only — no [font=Courier New].exe[/font] files). It includes the ID table for the current game version and built-in crash reporting.
 [*]Install with Mod Organizer 2, Vortex, or by hand. [b]Read the install guide first:[/b] [url=https://fablex.dev/getting-started/install-for-players/]Install FableExt[/url].
 [*]After a game update, check [url=https://fablex.dev/getting-started/game-updates/]When Fable updates[/url]. Usually you only need the small [b]Address Library update[/b] file in Optional Files here, not a new FableExt.
-[*]Something wrong? Drop [font=Courier New]FableExtMods\_runtime\logs\fablex.jsonl[/font] or a [font=Courier New]crash_report_*.zip[/font] onto [url=https://fablex.dev/getting-started/read-a-log/]Read a log[/url] for an instant plain-English check (or install the optional Diagnostics & Crash Watcher add-on from GitHub Releases for [font=Courier New]Run-FableExt-Doctor.cmd[/font]).
+[*]Something wrong? Drop [font=Courier New]FableExtMods\_runtime\logs\fablex.jsonl[/font] or a [font=Courier New]crash_report_*.zip[/font] onto [url=https://fablex.dev/getting-started/read-a-log/]Read a log[/url] for an instant plain-English check. Still stuck? Get the free [url=https://github.com/fallenclocks/fable-ext/releases][b]Diagnostics add-on[/b][/url] from GitHub Releases: it checks your install and makes one support file you can attach when you ask for help.
 [/list]
 
 [size=4][b]For mod authors[/b][/size]
@@ -34,7 +34,8 @@ FableExt is a requirement for other mods. It doesn't change the game by itself. 
 [*][b]Address Library update[/b] (Optional): only needed after a game update, until the next FableExt release. Overrides the table included with FableExt with zero file conflicts.
 [*][b]MO2 plugin[/b]: needed if you use Mod Organizer 2, which doesn't know Fable without it. Also adds conflict checks.
 [*][b]Blender add-on[/b] (Optional, for mesh authors): exports and builds meshes with the FableExt CLI from Blender 4.5 or newer. Players never need it. Licensed GPL-3.0-or-later, as Blender requires.
-[*][b]Diagnostics & Crash Watcher / Mod Author SDK[/b] ([url=https://github.com/fallenclocks/fable-ext/releases]GitHub Releases[/url]): optional [font=Courier New].exe[/font] tools ([font=Courier New]fablex-crashwatch.exe[/font] for out-of-process [font=Courier New]crash.dmp[/font] minidumps, [font=Courier New]fablex.exe[/font] doctor/CLI, helper scripts, and the full developer SDK) are hosted on GitHub Releases so runtime updates are never delayed by executable quarantine.
+[*][b]Diagnostics add-on[/b] (Optional, on [url=https://github.com/fallenclocks/fable-ext/releases]GitHub Releases[/url]: the file ending in [font=Courier New]-win64-diagnostics.zip[/font]): for when something goes wrong. Extract it into the game folder like the runtime, then double-click [font=Courier New]Run-FableExt-Doctor.cmd[/font] to check your install or [font=Courier New]Create-Support-Bundle.cmd[/font] to make a support file. Both are in [font=Courier New]FableExtMods[/font]. It also adds [font=Courier New]fablex-crashwatch.exe[/font] for full crash dumps. It contains [font=Courier New].exe[/font] files, so it is kept apart from the runtime.
+[*][b]Mod Author SDK[/b] (on [url=https://github.com/fallenclocks/fable-ext/releases]GitHub Releases[/url]): the command line tools, headers and examples. Players never need it.
 [/list]
 
 [size=4][b]Safety and transparency[/b][/size]
@@ -43,6 +44,7 @@ FableExt loads through a small [font=Courier New]version.dll[/font] next to the 
 [size=4][b]Support[/b][/size]
 [list]
 [*][b]Bugs and crashes:[/b] [url=https://github.com/fallenclocks/fable-ext/issues/new/choose]GitHub Issues[/url]. Attach the newest [font=Courier New]crash_report_*.zip[/font] from [font=Courier New]FableExtMods\_runtime\crash_reports\[/font] (if you installed the optional Crash Watcher add-on, delete [font=Courier New]crash.dmp[/font] from the zip first) and your [font=Courier New]fablex.jsonl[/font] log.
+[*][b]Not sure what is wrong?[/b] Install the [url=https://github.com/fallenclocks/fable-ext/releases]Diagnostics add-on[/url], double-click [font=Courier New]Create-Support-Bundle.cmd[/font] and attach the file it makes to your report.
 [*][b]Questions:[/b] the Posts tab.
 [*][b]A mod that needs FableExt is broken:[/b] report it on that mod's page. The crash report names the mod at fault.
 [*][b]Mod authors:[/b] [url=https://fablex.dev]fablex.dev[/url] and the examples in the repository.

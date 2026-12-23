@@ -175,7 +175,7 @@ pub(crate) fn discover_with_owners(
             continue;
         };
         // `_bin`, `_config`, `_runtime`, `_selftest`, ... belong to FableExt, and a mod id can
-        // never start with `_`. Release archives also ship a `licenses/` folder here.
+        // never start with `_`. Release archives also ship license folders here.
         let mf_path = entry_path.join("manifest.json");
         if dir_name.starts_with('.') || dir_name.starts_with('_') {
             continue;
@@ -190,7 +190,7 @@ pub(crate) fn discover_with_owners(
         }
 
         if !owners.has_manifest(&mf_path) {
-            if dir_name.eq_ignore_ascii_case("licenses") {
+            if is_license_folder(dir_name) {
                 continue;
             }
             let nested = nested_manifest_dir(&entry_path, owners);
@@ -250,6 +250,135 @@ pub(crate) fn discover_with_owners(
     }
 
     Ok(out)
+}
+
+/// `true` for the license folders FableExt's own downloads put in `FableExtMods/`: `licenses/`
+/// (runtime) and `licenses-diagnostics/` (diagnostics add-on). Without a `manifest.json` they
+/// are not mods.
+#[must_use]
+pub fn is_license_folder(name: &str) -> bool {
+    name.eq_ignore_ascii_case("licenses") || name.eq_ignore_ascii_case("licenses-diagnostics")
+}
+
+/// The copy to load when a mod is installed more than once: the highest version, and of equal
+/// versions the one in the folder named after the mod.
+fn newest_copy(copies: &[ModCandidate]) -> usize {
+    let rank = |c: &ModCandidate| {
+        (
+            parse_strict_semver(&c.manifest.version).ok(),
+            folder_name(c) == c.manifest.mod_id,
+        )
+    };
+    let mut best = 0;
+    for (i, copy) in copies.iter().enumerate().skip(1) {
+        if rank(copy) > rank(&copies[best]) {
+            best = i;
+        }
+    }
+    best
+}
+
+fn folder_name(candidate: &ModCandidate) -> String {
+    candidate
+        .mod_dir
+        .as_deref()
+        .and_then(Path::file_name)
+        .map_or_else(
+            || candidate.manifest.mod_id.clone(),
+            |n| n.to_string_lossy().into_owned(),
+        )
+}
+
+/// `FX-E101` warning for a mod installed more than once. It names the folder that is used and
+/// the ones to delete.
+fn duplicate_mod_diagnostic(copies: &[ModCandidate], used: usize) -> Diagnostic {
+    let id = &copies[used].manifest.mod_id;
+    let describe = |c: &ModCandidate| format!("'{}' ({})", folder_name(c), c.manifest.version);
+    let others: Vec<String> = copies
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != used)
+        .map(|(_, c)| describe(c))
+        .collect();
+    let others = others.join(" and ");
+    let used = describe(&copies[used]);
+    Diagnostic::new(
+        ErrorCode::FxE101,
+        Severity::Warning,
+        format!("Mod '{id}' is installed more than once: {used} is used, {others} is ignored"),
+        vec![id.clone()],
+        format!("More than one folder in FableExtMods/ declares mod_id '{id}'. The newest version is loaded."),
+        format!("Delete {others} from FableExtMods/."),
+    )
+}
+
+/// A mod that an error switches off, from [`mods_to_disable`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModToDisable<'a> {
+    /// The mod to leave out.
+    pub mod_id: String,
+    /// The error that names it.
+    pub diagnostic: &'a Diagnostic,
+    /// For a conflict between two mods (`FX-E209`): the one that stays on.
+    pub kept: Option<&'a str>,
+}
+
+/// Which mods to leave out of the next check, given the errors of the last one. Callers repeat
+/// the check with these mods excluded until the list is empty.
+///
+/// Every mod an error names is left out, with two exceptions. Content record errors
+/// (`FX-E240` to `FX-E242`) drop the record only. For a conflict between two mods (`FX-E209`)
+/// the one that loads first stays on. Conflicts wait until no other error is left and are then
+/// settled one at a time in load order, so a mod is never left out because of another mod that
+/// does not load either.
+#[must_use]
+pub fn mods_to_disable<'a>(
+    diagnostics: &'a [Diagnostic],
+    load_order: &[String],
+    excluded: &BTreeSet<String>,
+) -> Vec<ModToDisable<'a>> {
+    let mut out = Vec::new();
+    let mut first_conflict: Option<(usize, ModToDisable<'a>)> = None;
+    for diagnostic in diagnostics {
+        if diagnostic.severity != Severity::Error
+            || matches!(
+                diagnostic.code,
+                ErrorCode::FxE240 | ErrorCode::FxE241 | ErrorCode::FxE242
+            )
+        {
+            continue;
+        }
+        if diagnostic.code == ErrorCode::FxE209 {
+            let mut active: Vec<(usize, &str)> = diagnostic
+                .mods
+                .iter()
+                .filter_map(|id| Some((load_order.iter().position(|l| l == id)?, id.as_str())))
+                .collect();
+            active.sort_unstable();
+            if let [(_, kept), .., (position, later)] = active[..] {
+                if first_conflict.as_ref().is_none_or(|(p, _)| position < *p) {
+                    let entry = ModToDisable {
+                        mod_id: later.to_owned(),
+                        diagnostic,
+                        kept: Some(kept),
+                    };
+                    first_conflict = Some((position, entry));
+                }
+                continue;
+            }
+        }
+        for id in diagnostic.mods.iter().filter(|id| !excluded.contains(*id)) {
+            out.push(ModToDisable {
+                mod_id: id.clone(),
+                diagnostic,
+                kept: None,
+            });
+        }
+    }
+    if out.is_empty() {
+        out.extend(first_conflict.map(|(_, entry)| entry));
+    }
+    out
 }
 
 /// Optional load-order source supplied to [`LoadOrderSolver::solve`].
@@ -324,7 +453,7 @@ impl LoadOrderSolver {
         options: &SolveOptions,
     ) -> SolvedLoadOrder {
         let mut diagnostics = pre_diagnostics;
-        let mut by_id: BTreeMap<String, ModCandidate> = BTreeMap::new();
+        let mut copies: BTreeMap<String, Vec<ModCandidate>> = BTreeMap::new();
         let mut invalid_mod_ids: HashSet<String> = HashSet::new();
 
         for d in &diagnostics {
@@ -352,18 +481,18 @@ impl LoadOrderSolver {
                 diagnostics.push(diag);
                 continue;
             }
-            if by_id.contains_key(id) {
-                diagnostics.push(Diagnostic::new(
-                    ErrorCode::FxE101,
-                    Severity::Error,
-                    format!("Duplicate mod_id '{id}' detected across staged folders"),
-                    vec![id.clone()],
-                    format!("Multiple staged folders declare mod_id '{id}'."),
-                    "Keep only one active copy of each mod_id in FableExtMods/.",
-                ));
-                continue;
+            copies
+                .entry(id.clone())
+                .or_default()
+                .push(candidate.clone());
+        }
+        let mut by_id: BTreeMap<String, ModCandidate> = BTreeMap::new();
+        for (id, mut copies) in copies {
+            let used = newest_copy(&copies);
+            if copies.len() > 1 && !options.excluded_mods.contains(&id) {
+                diagnostics.push(duplicate_mod_diagnostic(&copies, used));
             }
-            by_id.insert(id.clone(), candidate.clone());
+            by_id.insert(id, copies.swap_remove(used));
         }
 
         // 2. Parse explicit load order if provided (FX-E112).
@@ -745,7 +874,9 @@ impl LoadOrderSolver {
                                     format!(
                                         "Mod '{id}' requires '{dep_id}' {req_str}, found {dep_ver}"
                                     ),
-                                    vec![id.clone(), dep_id.clone()],
+                                    // Only the mod that asks. Naming the library too would switch
+                                    // it off, and every other mod that uses it.
+                                    vec![id.clone()],
                                     format!(
                                         "Installed version {dep_ver} of '{dep_id}' does not satisfy requirement '{req_str}'."
                                     ),
@@ -774,7 +905,7 @@ impl LoadOrderSolver {
                                 format!(
                                     "Mod '{id}' has incompatible optional dependency '{opt_id}' (requires {req_str}, found {opt_ver})"
                                 ),
-                                vec![id.clone(), opt_id.clone()],
+                                vec![id.clone()],
                                 format!(
                                     "Optional dependency '{opt_id}' is active at version {opt_ver}, violating '{req_str}'."
                                 ),
@@ -791,23 +922,22 @@ impl LoadOrderSolver {
                 }
             }
 
-            // Declared incompatibilities (`conflicts`): FX-E102 when a matching version is active.
+            // Declared incompatibilities (`conflicts`): FX-E209 when a matching version is active,
+            // so only the later of the two is switched off (see `mods_to_disable`).
             for (conflict_id, req_str) in &mf.conflicts {
                 if let Some(other_ver) = active_versions.get(conflict_id) {
                     if let Ok(req) = parse_semver_req("conflicts", req_str) {
                         if req.matches(other_ver) {
                             let mut diag = Diagnostic::new(
-                                ErrorCode::FxE102,
+                                ErrorCode::FxE209,
                                 Severity::Error,
-                                format!(
-                                    "Mod '{id}' declares an incompatibility with '{conflict_id}' ({req_str}, installed {other_ver})"
-                                ),
+                                format!("Mods '{id}' and '{conflict_id}' cannot be used together"),
                                 vec![id.clone(), conflict_id.clone()],
                                 format!(
-                                    "Mod '{id}' lists '{conflict_id}' ({req_str}) in manifest.json `conflicts`, and version {other_ver} is active."
+                                    "Mod '{id}' says it does not work with '{conflict_id}' ({req_str}), and version {other_ver} is installed. The one that loads first stays on."
                                 ),
                                 format!(
-                                    "Disable either '{id}' or '{conflict_id}', or install a version of '{conflict_id}' outside '{req_str}'."
+                                    "Choose one: switch '{id}' or '{conflict_id}' off, or install a version of '{conflict_id}' outside '{req_str}'."
                                 ),
                             );
                             if let Some(ref l) = loc {

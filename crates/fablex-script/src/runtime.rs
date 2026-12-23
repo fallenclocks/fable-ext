@@ -69,6 +69,11 @@ pub(crate) enum DomainCallbackHandle {
     WorldAudio(OverrideHandle),
 }
 
+/// Limit on the hooks, event subscriptions and other callbacks that one mod can have registered
+/// at a time. A mod that subscribes again on every event reaches it, and its own error says so,
+/// before the lists slow down the game for everyone.
+pub const MAX_REGISTRATIONS_PER_MOD: usize = 4_096;
+
 /// Per-mod inventory of registered external hooks and event subscriptions.
 #[derive(Debug, Default)]
 pub(crate) struct ModOwnedHandles {
@@ -172,11 +177,17 @@ impl ModVmHandle {
         handle: DomainCallbackHandle,
         token: Option<u64>,
     ) -> LuaResult<()> {
+        let mut refusal = "mod VM unloaded".to_owned();
         {
             let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
             if self.alive.load(Ordering::Acquire) {
-                handles.items.push(handle);
-                return Ok(());
+                if handles.items.len() < MAX_REGISTRATIONS_PER_MOD {
+                    handles.items.push(handle);
+                    return Ok(());
+                }
+                refusal = format!(
+                    "too many registered callbacks ({MAX_REGISTRATIONS_PER_MOD}): register once, or remove the old ones with off()"
+                );
             }
         }
         host.detach_recorded_handles(vec![handle]);
@@ -184,7 +195,7 @@ impl ModVmHandle {
             self.release_lua_value(token);
         }
         self.expire_callbacks();
-        Err(mlua::Error::RuntimeError("mod VM unloaded".to_owned()))
+        Err(mlua::Error::RuntimeError(refusal))
     }
 
     pub fn take_handle(&self, handle: DomainCallbackHandle) -> bool {
@@ -594,6 +605,11 @@ impl HostShared {
                 );
             }
             SupervisorAction::Suspend { until_frame } => {
+                self.record_log(
+                    &vm.mod_id,
+                    "error",
+                    format!("{}: {} ({})", diag.code, diag.what, diag.why),
+                );
                 self.suspend_mod_runtime(&vm.mod_id, until_frame, fault);
                 self.pending_frame_events
                     .lock()
@@ -1018,7 +1034,7 @@ impl HostShared {
                     took.as_secs_f64() * 1000.0,
                     vm.quota.max_run_ms
                 ),
-                "Avoid blocking host calls or long synchronous loops inside callbacks.",
+                "Avoid blocking host calls and long loops in callbacks, or set a higher lua_limits.max_run_ms in manifest.json.",
             );
             self.report_mod_fault(&vm, Fault::SlowRun, diag);
             return None;

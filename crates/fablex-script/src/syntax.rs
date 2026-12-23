@@ -105,7 +105,47 @@ pub fn check_mod_scripts(mod_id: &str, mod_dir: &Path, manifest: &ModManifest) -
         }
     }
 
+    diagnostics.extend(check_mod_callbacks(mod_id, mod_dir, manifest));
     diagnostics
+}
+
+/// `FX-W415` warnings for the functions of a mod's scripts that look like lifecycle callbacks
+/// but are never called. Unreadable files are left to [`check_mod_scripts`].
+#[must_use]
+pub fn check_mod_callbacks(
+    mod_id: &str,
+    mod_dir: &Path,
+    manifest: &ModManifest,
+) -> Vec<Diagnostic> {
+    let scripts = read_scripts(mod_dir, manifest);
+    crate::callback_names::scan_unused_callbacks(mod_id, &scripts)
+}
+
+/// Whether a script of the mod defines a global function with one of these `names`.
+#[must_use]
+pub fn defines_any(mod_dir: &Path, manifest: &ModManifest, names: &[&str]) -> bool {
+    read_scripts(mod_dir, manifest)
+        .iter()
+        .any(|(_, source)| crate::callback_names::defines_any(source, names))
+}
+
+/// `(path in the mod, source)` of every readable script of a mod.
+fn read_scripts(mod_dir: &Path, manifest: &ModManifest) -> Vec<(String, String)> {
+    let mut paths: BTreeSet<PathBuf> = manifest
+        .tiers
+        .iter()
+        .flat_map(|tiers| &tiers.scripts)
+        .map(|rel| mod_dir.join(rel.as_str()))
+        .collect();
+    paths.extend(collect_lua_files_sorted(&mod_dir.join("scripts")));
+    paths
+        .into_iter()
+        .filter_map(|abs| {
+            let label = abs.strip_prefix(mod_dir).unwrap_or(&abs);
+            let label = label.to_string_lossy().replace('\\', "/");
+            Some((label, std::fs::read_to_string(&abs).ok()?))
+        })
+        .collect()
 }
 
 fn check_single_script_file(
