@@ -2286,6 +2286,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     );
     if !rt.in_recovery() {
         rt.cosave_folder().prune(COSAVES_KEPT_WITHOUT_SAVE);
+        rt.cosave_folder().remove_abandoned_writes();
     }
     if save_folder.is_some() {
         discover_pending_cosaves(rt);

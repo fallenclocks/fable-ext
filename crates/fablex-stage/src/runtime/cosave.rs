@@ -346,13 +346,102 @@ pub(super) fn preserve_before_write(rt: &mut StageRuntime, path: &Path) -> Resul
     Ok(())
 }
 
-pub(super) const PENDING_COLLISION: &str = "Cannot safely recover .fablex.pending alongside .fablex.pending.unread. Please archive both files together before retrying.";
+/// The names under which a leftover `<slot>.fablex.pending` is kept, in the order they are used:
+/// `<slot>.fablex.pending.unread`, then `<slot>.<n>.fablex.pending.unread`.
+fn pending_archive_names(pending: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    let slot = pending.with_extension("").with_extension("");
+    let numbered = (2_u32..).map(move |n| {
+        let mut name = slot.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".{n}.fablex.pending.unread"));
+        pending.with_file_name(name)
+    });
+    std::iter::once(pending.with_extension("pending.unread")).chain(numbered)
+}
 
-pub(super) fn pending_backup_blocked(pending: &Path) -> bool {
-    !matches!(
-        fs::symlink_metadata(pending.with_extension("pending.unread")),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound
-    )
+/// Whether the session that wrote `pending` had begun to move it out of the way. Such a snapshot
+/// belongs to a save that never happened, so it must not be bound to a later one. The move first
+/// links or copies the file and then deletes it, so a stopped one leaves a full or a partial copy.
+/// An archived snapshot of another save says nothing about this one.
+fn retirement_started(pending: &Path) -> bool {
+    pending_archive_names(pending)
+        .map_while(|kept| match fs::symlink_metadata(&kept) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            _ => Some(kept),
+        })
+        .any(|kept| {
+            CoSaveStore::load_from_file(&kept).is_err() || same_pending_bytes(&kept, pending)
+        })
+}
+
+fn same_pending_bytes(kept: &Path, pending: &Path) -> bool {
+    fs::read(kept).is_ok_and(|bytes| verify_pending_bytes(pending, &bytes).is_ok())
+}
+
+/// Moves a leftover pending co-save to the first free archive name, where nothing binds it. Never
+/// replaces an archived file. A snapshot that is already archived is only removed.
+fn archive_pending(pending: &Path) -> std::io::Result<PathBuf> {
+    for kept in pending_archive_names(pending) {
+        match link_backup(pending, &kept) {
+            Ok(()) => {}
+            Err(_) if fs::symlink_metadata(&kept).is_ok() => {
+                if !same_pending_bytes(&kept, pending) {
+                    continue;
+                }
+            }
+            // FAT and some sync folders do not support links.
+            Err(_) => copy_pending(pending, &kept)?,
+        }
+        fs::remove_file(pending)?;
+        return Ok(kept);
+    }
+    unreachable!("the archive names never end")
+}
+
+/// Copies the exact bytes, without reserializing them or replacing a backup.
+fn copy_pending(pending: &Path, kept: &Path) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    let mut bytes = Vec::new();
+    fs::File::open(pending)?
+        .take(fablex_sdk::MAX_COSAVE_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    let mut backup = fs::File::create_new(kept)?;
+    // Never unlink by backup name on failure. It might already belong to
+    // another writer, and even a partial copy blocks automatic adoption.
+    backup.write_all(&bytes)?;
+    backup.sync_all()?;
+    drop(backup);
+    #[cfg(test)]
+    if let Some(after_sync) = AFTER_PENDING_SYNC.take() {
+        after_sync(kept);
+    }
+    verify_pending_bytes(kept, &bytes)?;
+    verify_pending_bytes(pending, &bytes)
+}
+
+/// Clears the way for a new snapshot of a slot. Whatever an earlier write left there can no longer
+/// be bound, because the game is about to replace the save that it could belong to.
+fn archive_leftover_pending(rt: &StageRuntime, pending: &Path) -> Result<(), String> {
+    match archive_pending(pending) {
+        Ok(kept) => {
+            log_archived_pending(rt, &kept);
+            Ok(())
+        }
+        Err(err) => Err(format!(
+            "Could not move the co-save of an interrupted save out of the way: {err}. Move {} to another folder, then save again.",
+            pending.display()
+        )),
+    }
+}
+
+fn log_archived_pending(rt: &StageRuntime, kept: &Path) {
+    rt.log(
+        &serde_json::json!({
+            "code": "FX-W060", "level": "warn", "component": "fablex-cosave",
+            "message": "An interrupted save left a co-save that belongs to no save. Kept a copy and went on.",
+            "path": kept.to_string_lossy(),
+        })
+        .to_string(),
+    );
 }
 
 // Reopen the directory entries after syncing: the writer's handle can still
@@ -424,12 +513,9 @@ impl PendingSaveRecord {
     // The game bytes still match the pre-save hash. Only remove our own
     // validated snapshot. Preserve crash leftovers outside discovery.
     fn discard_unchanged(&self) -> Result<bool, String> {
-        if self.pending_header.version != fablex_sdk::COSAVE_FORMAT_VERSION
-            || self.pending_header.save_hash.is_some()
-            || (self.generation.is_none()
-                && self
-                    .previous_sidecar
-                    .is_some_and(|h| h.save_hash != self.replaces))
+        if self.generation.is_some()
+            && (self.pending_header.version != fablex_sdk::COSAVE_FORMAT_VERSION
+                || self.pending_header.save_hash.is_some())
         {
             return Ok(false);
         }
@@ -441,7 +527,7 @@ impl PendingSaveRecord {
         if self.generation.is_some() {
             fs::remove_file(&self.pending_path).map_err(|e| e.to_string())?;
         } else {
-            self.park_pending().map_err(|e| e.to_string())?;
+            archive_pending(&self.pending_path).map_err(|e| e.to_string())?;
         }
         Ok(true)
     }
@@ -471,62 +557,15 @@ impl PendingSaveRecord {
             return false;
         }
         if self.generation.is_none() {
-            // An earlier attempt to retire this snapshot may have failed at
-            // either link or unlink. Across restarts we cannot distinguish it
-            // from a later interrupted write. Never bind either automatically.
-            return !pending_backup_blocked(&self.pending_path);
+            return !retirement_started(&self.pending_path);
         }
         if self.retired_stat.is_some() && self.retired_stat == file_stat_key(&self.save_path) {
             return true;
         }
         // This is our snapshot, but the slot changed again after the load.
         // Keep the bytes outside boot discovery. Never replace a recovery file.
-        let _ = self.park_pending();
+        let _ = archive_pending(&self.pending_path);
         false
-    }
-
-    fn park_pending(&self) -> std::io::Result<()> {
-        let kept = self.pending_path.with_extension("pending.unread");
-        if let Err(err) = link_backup(&self.pending_path, &kept) {
-            if pending_backup_blocked(&self.pending_path) {
-                return Err(err);
-            }
-            // FAT and some sync folders do not support links. Copy the exact
-            // validated bytes, without reserializing or replacing a backup.
-            self.copy_pending(&kept)?;
-        }
-        fs::remove_file(&self.pending_path)
-    }
-
-    fn copy_pending(&self, kept: &Path) -> std::io::Result<()> {
-        use std::io::{Error, Read, Write};
-        if !self.files_match() {
-            return Err(Error::other("Pending co-save changed before retirement"));
-        }
-        let mut bytes = Vec::new();
-        fs::File::open(&self.pending_path)?
-            .take(fablex_sdk::MAX_COSAVE_FILE_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        CoSaveStore::from_bytes(&bytes).map_err(Error::other)?;
-        if CoSaveStore::read_header_from_bytes(&bytes).map_err(Error::other)? != self.pending_header
-        {
-            return Err(Error::other("Pending co-save changed during retirement"));
-        }
-        let mut backup = fs::File::create_new(kept)?;
-        // Never unlink by backup name on failure. It might already belong to
-        // another writer, and even a partial copy blocks automatic adoption.
-        backup.write_all(&bytes)?;
-        backup.sync_all()?;
-        drop(backup);
-        #[cfg(test)]
-        if let Some(after_sync) = AFTER_PENDING_SYNC.take() {
-            after_sync(kept);
-        }
-        if !self.files_match() {
-            return Err(Error::other("Pending co-save changed after backup"));
-        }
-        verify_pending_bytes(kept, &bytes)?;
-        verify_pending_bytes(&self.pending_path, &bytes)
     }
 
     fn restore_items(&mut self, rt: &mut StageRuntime) {
@@ -736,8 +775,9 @@ pub(super) fn resolve_settled_snapshot(
     rec: &PendingSaveRecord,
     outcome: Finalize,
 ) -> Result<bool, String> {
-    if rec.generation.is_none() && pending_backup_blocked(&rec.pending_path) {
-        return Err(PENDING_COLLISION.into());
+    if rec.generation.is_none() && retirement_started(&rec.pending_path) {
+        archive_leftover_pending(rt, &rec.pending_path)?;
+        return Ok(false);
     }
     if !rec.can_recover() {
         return Err("Pending co-save, game save or destination changed. Skipped binding.".into());
@@ -752,6 +792,14 @@ pub(super) fn resolve_settled_snapshot(
                 Some(&rec.pending_path),
             );
             if decision != Pairing::AdoptPending {
+                // Left in place, it could be bound to a later save of this slot. A damaged
+                // destination is different: once the player repairs it, the snapshot can fit.
+                if !rt
+                    .recovery_backups
+                    .contains_key(&path_key(&rec.sidecar_path))
+                {
+                    archive_leftover_pending(rt, &rec.pending_path)?;
+                }
                 return Ok(false);
             }
         }
@@ -973,17 +1021,7 @@ pub(super) fn game_saving_locked_with_replaces(
     let game_build = parse_hex_sha256(rt.identity.info.exe_sha256.as_deref());
     let now_ms = unix_now_ms();
     let key = path_key(save_path);
-    if let Some(record) = rt.pending_saves.get(&key) {
-        if rt.recovery_boundary.is_some() && !record.files_match() {
-            return Err(
-                "The pending co-save or its destination changed. Left both files untouched.".into(),
-            );
-        }
-    } else {
-        check_recovery_pending(rt, &pending_path)?;
-    }
-    // A failed retirement can leave a valid, untracked snapshot on disk.
-    // Only a second capture of our own unchanged live transaction can replace it.
+    // Only a second capture of our own unchanged live transaction can replace a snapshot.
     match fs::symlink_metadata(&pending_path) {
         Ok(meta)
             if meta.is_file()
@@ -992,8 +1030,7 @@ pub(super) fn game_saving_locked_with_replaces(
                         && rec.files_match()
                         && CoSaveStore::load_from_file(&pending_path).is_ok()
                 }) => {}
-        Ok(_) if pending_backup_blocked(&pending_path) => return Err(PENDING_COLLISION.into()),
-        Ok(_) => return Err("Unresolved pending co-save. Left both files untouched.".into()),
+        Ok(_) => archive_leftover_pending(rt, &pending_path)?,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => return Err(err.to_string()),
     }
@@ -1849,21 +1886,24 @@ pub(super) fn game_loaded_locked(rt: &mut StageRuntime, path: Option<&Path>) -> 
     let sidecar = folder.cosave_path(save_path);
     let pending_path = folder.pending_path(save_path);
     let key = path_key(save_path);
-    let interrupted = if pending_path.is_file()
-        && pending_backup_blocked(&pending_path)
+    let left_pending = pending_path.is_file();
+    let interrupted = if left_pending
+        && retirement_started(&pending_path)
         && rt
             .pending_saves
             .get(&key)
             .is_none_or(|record| record.generation.is_none())
     {
         rt.pending_saves.remove(&key);
-        rt.log(
-            &serde_json::json!({
-                "code": "FX-E403", "level": "error", "component": "fablex-cosave",
-                "message": PENDING_COLLISION, "path": pending_path.to_string_lossy(),
-            })
-            .to_string(),
-        );
+        if let Err(err) = archive_leftover_pending(rt, &pending_path) {
+            rt.log(
+                &serde_json::json!({
+                    "code": "FX-E403", "level": "error", "component": "fablex-cosave",
+                    "message": err, "path": pending_path.to_string_lossy(),
+                })
+                .to_string(),
+            );
+        }
         None
     } else if let Some(record) = rt.pending_saves.remove(&key) {
         Some(record)
@@ -1873,7 +1913,7 @@ pub(super) fn game_loaded_locked(rt: &mut StageRuntime, path: Option<&Path>) -> 
         None
     };
 
-    let had_pending = interrupted.is_some() || pending_path.is_file();
+    let had_pending = interrupted.is_some() || left_pending;
     let mut slot_header = None;
     let (store, had_cosave, pairing_state, line) = {
         let mut sidecar_io_err: Option<std::io::Error> = None;
@@ -1933,6 +1973,19 @@ pub(super) fn game_loaded_locked(rt: &mut StageRuntime, path: Option<&Path>) -> 
 
         if matches!(decision, Pairing::Paired | Pairing::Stale { .. }) {
             slot_header = finalized_header;
+        }
+        // Another session's snapshot that does not fit now could fit a later save by accident.
+        // Keep it for a damaged destination, which the player may repair.
+        if eligible
+            && decision != Pairing::AdoptPending
+            && interrupted
+                .as_ref()
+                .is_some_and(|record| record.generation.is_none())
+            && !rt.recovery_backups.contains_key(&path_key(&sidecar))
+        {
+            if let Err(err) = archive_leftover_pending(rt, &pending_path) {
+                warn!(code = "FX-W060", "{err}");
+            }
         }
 
         match decision {
@@ -2325,8 +2378,8 @@ pub(super) fn capture_level0_writes(rt: &mut StageRuntime, ambiguous: bool) -> B
                         observed_hash.or_else(|| hash_file_on_worker(path.clone())),
                     ),
                 );
-                let lifecycle_error = rt.inventory_untrusted || err == RECOVERY_PENDING;
-                let message = if lifecycle_error || err == PENDING_COLLISION {
+                let lifecycle_error = rt.inventory_untrusted;
+                let message = if lifecycle_error {
                     err
                 } else {
                     format!("Level 0 co-save capture failed: {err} Check folder permissions and archive unresolved pending files and backups together before retrying.")

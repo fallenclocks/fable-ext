@@ -291,11 +291,20 @@ fn interrupted_destination(f: Fixture, scan: bool) {
         .as_str()
         .unwrap()
         .contains("destination"));
-    assert!(notify_game_saving(&f.b).is_err());
-    fs::write(&f.b, b"later game digest").unwrap();
-    assert!(notify_game_saved(&f.b).is_err());
+    // Until the next save, repairing the destination can still bring the snapshot back.
     assert_eq!(fs::read(&pending).unwrap(), captured);
     assert_eq!(fs::read(&sidecar).unwrap(), damaged);
+    notify_game_saving(&f.b).unwrap();
+    fs::write(&f.b, b"later game digest").unwrap();
+    notify_game_saved(&f.b).unwrap();
+    assert_eq!(
+        fs::read(pending.with_extension("pending.unread")).unwrap(),
+        captured
+    );
+    assert_eq!(
+        fs::read(sidecar.with_extension("fablex.corrupt")).unwrap(),
+        damaged
+    );
 }
 
 fn replaced_during_retry(f: Fixture) {
@@ -387,6 +396,14 @@ fn replaced_after_sync(f: Fixture) {
     assert_eq!(fs::read(&backup).unwrap(), replacement);
 }
 
+/// The second name for the leftovers of one slot.
+fn second_archive(pending: &std::path::Path) -> PathBuf {
+    let slot = pending.with_extension("").with_extension("");
+    slot.with_extension("sav.2.fablex.pending.unread")
+}
+
+/// Whether the earlier move had got as far as this snapshot cannot be told from a damaged archive,
+/// so the snapshot is not bound. It must not stand in the way of later saves either.
 fn blocked_retirement(f: Fixture) {
     let sidecar = seed(&f);
     let original = fs::read(&sidecar).unwrap();
@@ -395,36 +412,83 @@ fn blocked_retirement(f: Fixture) {
     let older = pending.with_extension("pending.unread");
     fs::write(&older, b"older recovery").unwrap();
     restart_with_scan(&f.mods, f.core, &f.saves);
-    assert!(load_error(&f)["message"]
-        .as_str()
-        .unwrap()
-        .contains("archive both files together"));
-    let observer = fablex_bridge_api::level0_save_observer();
-    observer.set_save_dir(Some(&f.saves));
-    assert!(observer.observe_path(&f.b, true).is_some());
-    fs::write(&f.b, b"later game digest").unwrap();
-    tick();
-    observer.set_save_dir(None);
-    let line = load_error(&f);
-    assert_eq!(line["path"], f.b.to_string_lossy().as_ref());
-    assert!(line["message"].as_str().unwrap().contains("archive"));
-    // A direct veto suppresses later observer replays, so exercise it second.
-    assert!(notify_game_saving(&f.b).is_err());
+    assert!(!pending.exists());
+    assert_eq!(fs::read(second_archive(&pending)).unwrap(), snapshot);
 
     // The new digest is still within the adoption window. Neither a boot
     // scan nor a later load may bind the cancelled snapshot to this write.
+    fs::write(&f.b, b"later game digest").unwrap();
     restart_with_scan(&f.mods, f.core, &f.saves);
-    assert_eq!(fs::read(&sidecar).unwrap(), original);
     notify_game_loaded(&f.b).unwrap();
-    let line = load_error(&f);
-    assert_eq!(line["path"], pending.to_string_lossy().as_ref());
-    assert!(line["message"]
-        .as_str()
-        .unwrap()
-        .contains("archive both files together"));
     assert_eq!(fs::read(&sidecar).unwrap(), original);
-    assert_eq!(fs::read(&pending).unwrap(), snapshot);
     assert_eq!(fs::read(&older).unwrap(), b"older recovery");
+    save_again(&f, b"after the collision");
+}
+
+/// Saves the slot and expects its co-save to belong to the new game save.
+fn save_again(f: &Fixture, game: &[u8]) {
+    notify_game_saving(&f.b).unwrap();
+    fs::write(&f.b, game).unwrap();
+    let sidecar = notify_game_saved(&f.b).unwrap();
+    assert_eq!(
+        CoSaveStore::load_from_file(&sidecar).unwrap().save_hash(),
+        Some(fablex_sdk::hash_file_sha256(&f.b).unwrap())
+    );
+}
+
+/// Each crash before the game touched its save leaves a snapshot behind. None of them may stop the
+/// slot from being saved, and each stays available.
+fn crashes_do_not_block_a_slot(f: Fixture) {
+    let pending = seed(&f).with_extension("fablex.pending");
+    let mut snapshots = Vec::new();
+    for round in 0_u8..3 {
+        // A healthy start, so that the boot-loop guard stays out of this.
+        for _ in 0..crate::boot_state::BOOT_HEALTHY_FRAMES {
+            tick();
+        }
+        assert_eq!(notify_game_saving(&f.b).unwrap(), pending);
+        snapshots.push(fs::read(&pending).unwrap());
+        restart_with_scan(&f.mods, f.core, &f.saves);
+        assert!(!pending.exists());
+        notify_game_loaded(&f.b).unwrap();
+        save_again(&f, &[round; 64]);
+    }
+    let folder = fs::read_dir(pending.parent().unwrap()).unwrap();
+    let mut kept: Vec<_> = folder
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().ends_with(".fablex.pending.unread"))
+        .map(|path| fs::read(path).unwrap())
+        .collect();
+    kept.sort();
+    snapshots.sort();
+    assert_eq!(kept, snapshots);
+}
+
+/// A crash right after the game emptied its save leaves a snapshot and nothing to bind it to. It
+/// must not wait there for the next save of the slot, which it knows nothing about.
+fn empty_save_retires_the_snapshot(f: Fixture) {
+    let sidecar = seed(&f);
+    // An empty save of another slot has the same bytes.
+    let other = f.saves.join("other.sav");
+    fs::write(&other, b"").unwrap();
+    notify_game_saved(&other).unwrap();
+    let pending = notify_game_saving(&f.b).unwrap();
+    let snapshot = fs::read(&pending).unwrap();
+    fs::write(&f.b, b"").unwrap();
+    restart_with_scan(&f.mods, f.core, &f.saves);
+    assert!(!pending.exists());
+    assert_eq!(
+        fs::read(pending.with_extension("pending.unread")).unwrap(),
+        snapshot
+    );
+    fs::write(&f.b, b"written without a snapshot").unwrap();
+    restart_with_scan(&f.mods, f.core, &f.saves);
+    notify_game_loaded(&f.b).unwrap();
+    let hash = fablex_sdk::hash_file_sha256(&f.b).unwrap();
+    assert_ne!(
+        CoSaveStore::load_from_file(&sidecar).unwrap().save_hash(),
+        Some(hash)
+    );
 }
 
 enum Refusal {
@@ -478,17 +542,12 @@ fn archived_collision(f: Fixture, refusal: Refusal) {
             observer.set_save_dir(None);
             if matches!(refusal, Refusal::Loaded) {
                 notify_game_loaded(&a).unwrap();
-                assert!(load_error(&f)["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("archive both"));
             } else {
-                assert!(notify_game_saved(&a).unwrap_err().contains("archive both"));
+                notify_game_saved(&a).unwrap();
             }
-            assert_eq!(fs::read(&pending).unwrap(), snapshot);
+            assert!(!pending.exists());
+            assert_eq!(fs::read(second_archive(&pending)).unwrap(), snapshot);
             assert_eq!(fs::read(&older).unwrap(), b"older recovery");
-            fs::rename(&pending, f.mods.join("archived-pending")).unwrap();
-            fs::rename(&older, f.mods.join("archived-older")).unwrap();
         }
     }
     notify_game_loaded(&f.b).unwrap();
@@ -630,6 +689,8 @@ macro_rules! recovery_cases {
                             retirement_without_links,
                             replaced_after_sync,
                             blocked_retirement,
+                            crashes_do_not_block_a_slot,
+                            empty_save_retires_the_snapshot,
                             blocked_observer,
                         ],
                     )

@@ -20,6 +20,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
@@ -186,7 +187,21 @@ impl CoSaveFolder {
         }
         removed
     }
+
+    /// Removes the half-written files that a crash in the middle of a write left behind.
+    pub fn remove_abandoned_writes(&self) {
+        for file in self.files_ending(".tmp") {
+            let modified = fs::metadata(&file).and_then(|meta| meta.modified());
+            let age = modified.ok().and_then(|at| at.elapsed().ok());
+            if age.is_some_and(|age| age > ABANDONED_AFTER) {
+                let _ = fs::remove_file(file);
+            }
+        }
+    }
 }
+
+/// How old a half-written file must be before nothing can still be writing it.
+const ABANDONED_AFTER: Duration = Duration::from_secs(60 * 60);
 
 /// Removes the numbered backups (`<cosave>.bak.1`, ...) of a co-save.
 fn remove_backups(cosave: &Path) {
@@ -296,6 +311,24 @@ mod tests {
         let other = kept.iter().find(|p| **p != path).unwrap();
         let header = CoSaveStore::read_header_from_file(other).unwrap();
         assert_eq!((header.lineage, header.save_hash), (1, Some([1; 32])));
+    }
+
+    #[test]
+    fn only_old_half_written_files_are_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = CoSaveFolder::new(tmp.path());
+        let save = tmp.path().join("hero.sav");
+        folder.prepare(&save).unwrap();
+        let dir = folder.cosave_path(&save).parent().unwrap().to_owned();
+        let old = dir.join(".hero.sav.fablex.12.0.tmp");
+        let new = dir.join(".hero.sav.fablex.13.0.tmp");
+        fs::write(&new, b"half").unwrap();
+        let file = fs::File::create(&old).unwrap();
+        file.set_modified(std::time::SystemTime::now() - 2 * ABANDONED_AFTER)
+            .unwrap();
+        folder.remove_abandoned_writes();
+        assert!(!old.exists());
+        assert!(new.exists());
     }
 
     #[test]

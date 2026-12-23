@@ -224,19 +224,21 @@ fn recovery_quarantines_no_files_and_never_adopts_an_earlier_pending_save() {
                     active_script_host().unwrap().cosave_pairing(),
                     fablex_sdk::PairingState::Stale
                 );
-                assert!(notify_game_saving(&slot).is_err());
                 assert_eq!(fs::read(&pending).unwrap(), snapshot);
                 assert_eq!(fs::read(&sidecar).unwrap(), original);
             }
-            fs::rename(&pending, pending.with_extension("review")).unwrap();
+            // The next save archives the old snapshot and goes on.
             notify_game_saving(&slot).unwrap();
+            let archived = pending.with_extension("pending.unread");
+            assert_eq!(fs::read(&archived).unwrap(), snapshot);
             fs::write(&slot, b"new normal save").unwrap();
             notify_game_saved(&slot).unwrap();
             assert!(!pending.exists());
             notify_game_saving(&slot).unwrap();
             fs::write(&pending, &snapshot).unwrap();
-            assert!(notify_game_saving(&slot).is_err());
-            assert_eq!(fs::read(&pending).unwrap(), snapshot);
+            notify_game_saving(&slot).unwrap();
+            assert_ne!(fs::read(&pending).unwrap(), snapshot);
+            assert_eq!(fs::read(&archived).unwrap(), snapshot);
             shutdown_runtime();
         }
     });
