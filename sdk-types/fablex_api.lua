@@ -92,6 +92,13 @@ function FablexModInfo.active_mods() end
 ---@return boolean
 function FablexModInfo.is_mod_loaded(mod_id) end
 
+---How the native plugin of a mod is doing: `"running"`, `"suspended"` (paused for a while after
+---repeated errors), `"quarantined"` (off until the game restarts) or `"disabled"` (the mod is off for
+---the loaded save). Returns nil when no plugin of that mod is loaded.
+---@param mod_id? string Defaults to this mod
+---@return "running"|"suspended"|"quarantined"|"disabled"|nil
+function FablexModInfo.plugin_state(mod_id) end
+
 ---Whether an RPG domain (`"character"`, `"ui"`, `"economy"`, `"npc_social"`, `"combat"`, `"world"`)
 ---is usable on this game build. Check before calling `fablex.domains.<name>`.
 ---@param domain_name string
@@ -155,7 +162,7 @@ function FablexCoSave.set(key, value) end
 ---@return boolean
 function FablexCoSave.delete(key) end
 
----Every co-save key this mod has stored.
+---Every co-save key this mod has stored. World flags are not listed.
 ---@return string[]
 function FablexCoSave.list_keys() end
 
@@ -216,7 +223,8 @@ function FablexEvents.off(subscription_id) end
 
 ---Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a
 ---prefix (`"my_mod.something"`) so topics from different mods do not collide.
----`actor.*` topics are sent by the core only.
+---Only the game and FableExt send `actor.*`, `config.changed`, `world.time_skipped` and
+---`fablex.*` topics. The exception is `fablex.quest.event`, which moves a quest file on.
 ---@param topic string
 ---@param payload? FablexJsonValue
 ---@return integer delivered_count
@@ -1033,7 +1041,8 @@ on_init = nil
 ---@type fun()?
 on_world_pre_init = nil
 
----Optional lifecycle callback invoked once the world is ready.
+---Optional lifecycle callback invoked once the world is ready, after each save the player
+---loads. A mod that is suspended at that moment gets it when it runs again.
 ---@type fun()?
 on_world_ready = nil
 
@@ -1052,7 +1061,8 @@ on_save = nil
 ---@type fun()?
 on_load = nil
 
----Optional callback invoked when the game exits.
+---Optional callback invoked when the player closes the game, right after the event
+---`fablex.game.closing`. The save is already written, so co-save values set here are lost.
 ---@type fun()?
 on_shutdown = nil
 
@@ -1543,6 +1553,13 @@ function FablexAct.play_stock_emote(actor, emote_id) end
 ---@param value boolean|integer|string
 ---@return FablexActuatorOutcome
 function FablexAct.set_world_flag(flag, value) end
+
+---Reads a world flag this mod set in the current save, by a script, a plugin or a quest file.
+---Returns nil when the flag is not set. Raises an error for a flag of the game or another mod.
+--- Stability: Preview until verified in game (see stability policy).
+---@param flag string `<mod_id>:<flag>`, with the ID of this mod
+---@return boolean|integer|string|nil
+function FablexAct.get_world_flag(flag) end
 
 ---Registers a transient interaction prompt on a target (`ephemeral`).
 --- Stability: Preview until verified in game (see stability policy).

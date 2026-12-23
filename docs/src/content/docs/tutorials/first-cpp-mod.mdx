@@ -93,7 +93,8 @@ How it fits together:
   `on_world_pre_init`, `on_world_ready` (after each save the player loads), `on_tick` (every
   frame, with the frame time) and `on_unload`. Override the ones you need. Keep state in your
   class. The mock game calls `on_unload` at the end, but closing the real game does not, so
-  save data as you go.
+  save data as you go. To do something when the player closes the game, subscribe to the
+  `fablex.game.closing` event.
 - **`host()`** is a `fablex::Host`: `info`/`warn`/`error` log lines, `emit` and `subscribe`
   for events (any Lua or native mod can listen), `config_int`/`config_float`/`config_bool`/`config_value`
   for flat settings (`config_toml()` gives the whole file), `cosave_get`/`cosave_set` for

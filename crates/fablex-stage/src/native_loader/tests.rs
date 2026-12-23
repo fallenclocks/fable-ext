@@ -1354,7 +1354,11 @@ mod plugin_calls_tests {
             // SAFETY: valid strings.
             unsafe { (api.emit_event.unwrap())(api.host_ctx, s(MOD), s(topic), s(payload)) }
         };
-        // Only the game reports about actors.
+        // Only the game reports about actors, and only FableExt about saves.
+        assert_eq!(
+            emit("fablex.game.loaded", "{}"),
+            FablexStatus::ErrPermissionDenied
+        );
         assert_eq!(
             emit("actor.died", r#"{"handle":1}"#),
             FablexStatus::ErrPermissionDenied
@@ -1568,5 +1572,151 @@ mod plugin_calls_tests {
         f.mgr.tick_all_at_frame(17, 0.016);
         assert_eq!((price, answer.unwrap()), (1.0, json!(1)));
         assert_eq!(counts(), (7, 2, 4));
+    }
+
+    static WORLDS: AtomicUsize = AtomicUsize::new(0);
+    static WORLD_TICKS: AtomicUsize = AtomicUsize::new(0);
+    static WORLD_TICK_FAILS: AtomicUsize = AtomicUsize::new(0);
+
+    #[allow(unsafe_code)]
+    unsafe extern "C" fn count_world(_ctx: *mut c_void) -> FablexStatus {
+        // The tick of the same frame comes later.
+        assert_eq!(WORLD_TICKS.load(Ordering::SeqCst), 0);
+        WORLDS.fetch_add(1, Ordering::SeqCst);
+        FablexStatus::Ok
+    }
+
+    #[allow(unsafe_code)]
+    unsafe extern "C" fn world_tick(_ctx: *mut c_void, _dt: f32) -> FablexStatus {
+        if WORLD_TICK_FAILS.load(Ordering::SeqCst) != 0 {
+            return FablexStatus::ErrInternal;
+        }
+        WORLD_TICKS.fetch_add(1, Ordering::SeqCst);
+        FablexStatus::Ok
+    }
+
+    /// A plugin that was suspended when the player loaded a save hears of it once it runs again,
+    /// but not while a later save is still loading.
+    #[test]
+    fn a_suspended_plugin_gets_the_world_ready_it_missed() {
+        let _runtime_guard = crate::RUNTIME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let worlds = || WORLDS.load(Ordering::SeqCst);
+        let mut f = Fixture::new();
+        f.mgr
+            .set_supervisor_policy(fablex_script::SupervisorPolicy {
+                window_frames: 600,
+                strikes_to_suspend: 1,
+                suspend_frames: 10,
+                max_suspensions: 5,
+                forgive_frames: 36_000,
+            });
+        let mut vtable = FablexPluginVTable::empty();
+        vtable.on_tick = Some(world_tick);
+        vtable.on_world_ready = Some(count_world);
+        f.mgr.register_in_memory_plugin_for_tests(MOD, vtable);
+        // Suspends the plugin in `frame`. It runs again 10 frames later.
+        let suspend = |frame: u64| {
+            WORLD_TICKS.store(0, Ordering::SeqCst);
+            WORLD_TICK_FAILS.store(1, Ordering::SeqCst);
+            f.mgr.tick_all_at_frame(frame, 0.016);
+            WORLD_TICK_FAILS.store(0, Ordering::SeqCst);
+        };
+
+        f.mgr.fire_world_ready();
+        assert_eq!(worlds(), 1);
+
+        suspend(10);
+        f.mgr.fire_world_ready();
+        f.mgr.tick_all_at_frame(19, 0.016);
+        assert_eq!(worlds(), 1, "still suspended");
+        f.mgr.tick_all_at_frame(20, 0.016);
+        f.mgr.tick_all_at_frame(21, 0.016);
+        assert_eq!(worlds(), 2, "once");
+        assert_eq!(WORLD_TICKS.load(Ordering::SeqCst), 2);
+
+        // The player loads another save, and the plugin resumes during the loading screen.
+        suspend(100);
+        f.mgr.fire_world_ready();
+        f.mgr.begin_world_load();
+        f.mgr.tick_all_at_frame(120, 0.016);
+        assert_eq!(worlds(), 2);
+        WORLD_TICKS.store(0, Ordering::SeqCst);
+        f.mgr.fire_world_ready();
+        assert_eq!(worlds(), 3);
+    }
+
+    /// Scripts see how the plugin of a mod is doing.
+    #[test]
+    fn plugin_state_follows_the_plugin() {
+        let _runtime_guard = crate::RUNTIME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        WORLD_TICK_FAILS.store(1, Ordering::SeqCst);
+        let mut f = Fixture::new();
+        f.mgr
+            .set_supervisor_policy(fablex_script::SupervisorPolicy {
+                window_frames: 600,
+                strikes_to_suspend: 1,
+                suspend_frames: 10,
+                max_suspensions: 1,
+                forgive_frames: 36_000,
+            });
+        f.scripts
+            .load_inline_mod("viewer", "main.lua", "", None, None)
+            .unwrap();
+        let state = |f: &Fixture| {
+            f.scripts
+                .eval_json_in_mod(
+                    "viewer",
+                    "probe",
+                    "return { fablex.mod.plugin_state('editor') or 'none', \
+                     fablex.mod.plugin_state() or 'none' }",
+                )
+                .unwrap()
+        };
+        assert_eq!(state(&f), json!(["none", "none"]), "no plugin loader yet");
+        f.scripts
+            .set_native_states(f.mgr.supervisor_states_handle());
+        assert_eq!(state(&f), json!(["none", "none"]));
+
+        let mut vtable = FablexPluginVTable::empty();
+        vtable.on_tick = Some(world_tick);
+        f.mgr.register_in_memory_plugin_for_tests(MOD, vtable);
+        assert_eq!(state(&f), json!(["running", "none"]));
+        f.scripts
+            .set_save_disabled_mods(BTreeSet::from([MOD.to_owned()]));
+        assert_eq!(state(&f), json!(["disabled", "none"]));
+        f.scripts.set_save_disabled_mods(BTreeSet::new());
+        f.mgr.tick_all_at_frame(1, 0.016);
+        assert_eq!(state(&f), json!(["suspended", "none"]));
+        f.mgr.tick_all_at_frame(11, 0.016);
+        assert_eq!(state(&f), json!(["quarantined", "none"]));
+        f.mgr.unload_all();
+        assert_eq!(state(&f), json!(["none", "none"]));
+    }
+
+    /// The plugin reads the flag that the mod's script set, and no other mod's.
+    #[test]
+    fn a_plugin_reads_the_world_flags_of_its_mod() {
+        let f = Fixture::new();
+        f.scripts
+            .load_inline_mod(
+                MOD,
+                "main.lua",
+                "fablex.act.set_world_flag('editor:act1/gate', 3)",
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            f.api().world_flag("editor:act1/gate").unwrap(),
+            Some(json!(3))
+        );
+        assert_eq!(f.api().world_flag("editor:act1_gate").unwrap(), None);
+        for foreign in ["other:gate", "fable:gate", "gate"] {
+            assert!(f.api().world_flag(foreign).is_err(), "{foreign}");
+        }
     }
 }

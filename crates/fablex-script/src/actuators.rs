@@ -15,8 +15,10 @@
 use std::sync::Arc;
 
 use fablex_bridge_api::{
-    breadcrumbs, ensure_not_in_pure_phase, validate_actuator_request, ActuatorKind,
-    ActuatorOutcome, ActuatorRefusalReason, PersistenceClass, CAPABILITY_COSAVE_ISOLATION,
+    breadcrumbs, ensure_not_in_pure_phase,
+    gameplay::{validate_gameplay_id, BASE_GAME_NAMESPACE},
+    validate_actuator_request, ActuatorKind, ActuatorOutcome, ActuatorRefusalReason,
+    PersistenceClass, CAPABILITY_COSAVE_ISOLATION,
 };
 use mlua::{Result as LuaResult, Table, Value};
 use serde_json::{json, Value as JsonValue};
@@ -28,8 +30,7 @@ use crate::sandbox::{json_to_lua, lua_to_json};
 /// Callback invoked by the `ShowToast` actuator (`(mod_id, title_or_empty, message)`).
 pub type ToastSink = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
-/// Co-save key prefix used by `SetWorldFlag` for mod-owned flags (`<mod_id>:<flag>`).
-pub const MOD_WORLD_FLAG_PREFIX: &str = "__world_flag.";
+pub use fablex_sdk::WORLD_FLAG_KEY_PREFIX as MOD_WORLD_FLAG_PREFIX;
 
 /// Executes one validated actuator call through the single actuator door (`F-75`).
 #[must_use]
@@ -131,8 +132,7 @@ pub(crate) fn execute_actuator(
                 .and_then(JsonValue::as_str)
                 .unwrap_or_default()
                 .trim();
-            let local_key = flag.split_once(':').map_or(flag, |(_, rest)| rest);
-            let cosave_key = format!("{MOD_WORLD_FLAG_PREFIX}{local_key}");
+            let cosave_key = fablex_sdk::world_flag_key(flag);
             let value = args.get("value").cloned().unwrap_or(JsonValue::Null);
             let Ok(encoded) = serde_json::to_vec(&value) else {
                 return ActuatorOutcome::refused(
@@ -251,6 +251,33 @@ pub(crate) fn execute_actuator(
             kind.name()
         ),
     )
+}
+
+/// Reads the world flag `<mod_id>:<name>` that `mod_id` set with `SetWorldFlag`; `None` when it
+/// is not set in this save.
+fn mod_world_flag(
+    host: &HostShared,
+    mod_id: &str,
+    flag: &str,
+) -> Result<Option<JsonValue>, String> {
+    let flag = flag.trim();
+    validate_gameplay_id("flag", flag).map_err(|e| e.to_string())?;
+    let owner = flag.split_once(':').map_or("", |(owner, _)| owner);
+    if owner == BASE_GAME_NAMESPACE {
+        return Err(format!(
+            "'{flag}' belongs to the game, and reading the game's own flags is not supported yet"
+        ));
+    }
+    if owner != mod_id {
+        return Err(format!(
+            "'{flag}' belongs to another mod; a mod can only read its own flags ('{mod_id}:<flag>')"
+        ));
+    }
+    let store = host.cosave.lock().unwrap_or_else(|e| e.into_inner());
+    store
+        .scoped(mod_id)
+        .and_then(|scoped| scoped.get_json(&fablex_sdk::world_flag_key(flag)))
+        .map_err(|e| e.to_string())
 }
 
 fn outcome_to_lua(lua: &mlua::Lua, outcome: &ActuatorOutcome) -> LuaResult<Value> {
@@ -402,6 +429,20 @@ pub(crate) fn build_act_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> 
         )?;
     }
 
+    {
+        let h = Arc::clone(host);
+        let m = mod_id.clone();
+        tbl.raw_set(
+            "get_world_flag",
+            lua.create_function(move |lua_ref, flag: String| {
+                let value = mod_world_flag(&h, &m, &flag).map_err(|why| {
+                    mlua::Error::RuntimeError(format!("fablex.act.get_world_flag: {why}"))
+                })?;
+                value.map_or(Ok(Value::Nil), |v| json_to_lua(lua_ref, &v))
+            })?,
+        )?;
+    }
+
     // RegisterInteractPrompt
     {
         let h = Arc::clone(host);
@@ -495,6 +536,11 @@ function FablexAct.play_stock_emote(actor, emote_id) end\n\n\
 ---@param value boolean|integer|string\n\
 ---@return FablexActuatorOutcome\n\
 function FablexAct.set_world_flag(flag, value) end\n\n\
+---Reads a world flag this mod set in the current save, by a script, a plugin or a quest file.\n\
+---Returns nil when the flag is not set. Raises an error for a flag of the game or another mod.\n\
+---@param flag string `<mod_id>:<flag>`, with the ID of this mod\n\
+---@return boolean|integer|string|nil\n\
+function FablexAct.get_world_flag(flag) end\n\n\
 ---Registers a transient interaction prompt on a target (`ephemeral`).\n\
 ---@param target_id string\n\
 ---@param label string\n\

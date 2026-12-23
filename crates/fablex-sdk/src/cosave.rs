@@ -400,6 +400,19 @@ pub fn validate_cosave_slug(slug: &str) -> Result<(), CoSaveError> {
     Ok(())
 }
 
+/// Start of the co-save keys that hold a mod's own world flags (`SetWorldFlag`).
+pub const WORLD_FLAG_KEY_PREFIX: &str = "__world_flag.";
+
+/// The co-save key that holds the mod's own world flag `<mod_id>:<name>` as JSON.
+///
+/// Flag names are lowercase and may contain `/`, which a key cannot hold. It is stored as `S`,
+/// so two different flags never share a key.
+#[must_use]
+pub fn world_flag_key(flag: &str) -> String {
+    let name = flag.split_once(':').map_or(flag, |(_, name)| name);
+    format!("{WORLD_FLAG_KEY_PREFIX}{}", name.replace('/', "S"))
+}
+
 /// Validates a full `<mod_id>:<slug>` namespaced key and returns `(mod_id, slug)`.
 pub fn validate_namespaced_key(full_key: &str) -> Result<(&str, &str), CoSaveError> {
     if full_key.len() > MAX_COSAVE_KEY_BYTES {

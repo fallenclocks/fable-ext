@@ -1960,8 +1960,8 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
             }
         }
     }
-    // Wire `QuestGraphEngine` to the shared event bus so `fablex.quest.event` and
-    // `fablex.quest.attach` execute deterministic co-save-backed quest transitions.
+    // Wire `QuestGraphEngine` to the shared event bus so `fablex.quest.event` executes
+    // deterministic co-save-backed quest transitions.
     if !rt.quest_engine.registry().is_empty() {
         let engine = Arc::clone(&rt.quest_engine);
         let cosave_q = Arc::clone(&cosave);
@@ -2106,6 +2106,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         forgive_frames: rt.boot_cfg.supervisor.forgive_frames,
     });
     native_plugins.set_notices(Arc::clone(&rt.notices));
+    script_host.set_native_states(native_plugins.supervisor_states_handle());
     // Declared `provides` and `pipeline_overrides` of every mod, so native plugins can
     // register interfaces and declared strong overrides during `on_register`.
     script_host.declare_interfaces(&rt.resolved_mods);
@@ -2682,9 +2683,9 @@ pub(crate) fn process_exit_locked() -> bool {
                 if let Some(ref rb) = live.recording_bridge {
                     rb.record_lifecycle("on_shutdown");
                 }
-                let _ = live
-                    .script_host
-                    .dispatch_lifecycle_global("on_shutdown", None);
+                // The game can close from a thread that is not the frame thread.
+                live.native_plugins.bind_current_thread();
+                live.script_host.game_closing();
                 live.script_host.flush_config_writes();
             }
             drain_script_logs_and_diagnostics_locked(rt);
@@ -3480,9 +3481,8 @@ pub(crate) fn shutdown_runtime_locked() -> FablexStatus {
                 if let Some(ref rb) = live.recording_bridge {
                     rb.record_lifecycle("on_shutdown");
                 }
-                let _ = live
-                    .script_host
-                    .dispatch_lifecycle_global("on_shutdown", None);
+                live.native_plugins.bind_current_thread();
+                live.script_host.game_closing();
             }
             live.script_host.flush_config_writes();
             let diags = live.script_host.diagnostics_batch(live.script_diag_seq);

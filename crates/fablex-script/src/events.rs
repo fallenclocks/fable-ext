@@ -13,6 +13,28 @@ use serde_json::Value as JsonValue;
 /// Maximum permitted nested `fablex.events.emit` recursion depth across VMs.
 pub const MAX_EVENT_DISPATCH_DEPTH: usize = 16;
 
+/// Sent just before the game closes, for mods that have a file to write or other work to finish.
+/// Payload: `{}`.
+pub const GAME_CLOSING_TOPIC: &str = "fablex.game.closing";
+
+/// `fablex.*` topics that mods send. Quest files run on the first; the test mods use the others.
+const MOD_FABLEX_TOPICS: [&str; 3] = ["fablex.quest.event", "fablex.bench.", "fablex.selftest."];
+
+/// `true` for a topic that only the game and FableExt send, so that a mod can trust what it says.
+#[must_use]
+pub fn is_reserved_topic(topic: &str) -> bool {
+    if topic.starts_with(fablex_bridge_api::ACTOR_TOPIC_PREFIX)
+        || topic == crate::mod_config::CONFIG_CHANGED_TOPIC
+        || topic == crate::gameplay::TIME_SKIPPED_TOPIC
+    {
+        return true;
+    }
+    topic.starts_with("fablex.")
+        && !MOD_FABLEX_TOPICS
+            .iter()
+            .any(|open| topic == *open || (open.ends_with('.') && topic.starts_with(open)))
+}
+
 /// Thread-safe event handler invoked when a matching topic is emitted.
 ///
 /// The handler receives `(topic, payload)` across a strictly JSON-serialized boundary

@@ -1836,6 +1836,7 @@ pub(super) fn begin_world_load(rt: &StageRuntime) {
         live.native_plugins.bind_current_thread();
         live.script_host.reset_actor_state();
         live.script_host.begin_world_load();
+        live.native_plugins.begin_world_load();
     }
 }
 

@@ -903,7 +903,8 @@ typedef struct FablexHostApi {
    * Publishes a JSON-serialized event onto the inter-mod event bus.
    *
    * The payload must be JSON text, or empty for `null`; anything else is `ErrInvalidArg`.
-   * `actor.*` topics come from the game only and return `ErrPermissionDenied`.
+   * Topics that only the game and FableExt send return `ErrPermissionDenied`: `actor.*`,
+   * `config.changed`, `world.time_skipped` and `fablex.*` other than `fablex.quest.event`.
    */
   FablexStatus (*emit_event)(void *host_ctx,
                              struct FablexStr mod_id,
@@ -1390,7 +1391,8 @@ typedef struct FablexPluginVTable {
    */
   FablexStatus (*on_world_pre_init)(void *plugin_ctx);
   /**
-   * Invoked when a game world is active and ready: once for each save the player loads.
+   * Invoked when a game world is active and ready: once for each save the player loads. A
+   * plugin that is suspended at that moment gets it when it runs again.
    */
   FablexStatus (*on_world_ready)(void *plugin_ctx);
   /**
@@ -1398,8 +1400,8 @@ typedef struct FablexPluginVTable {
    */
   FablexStatus (*on_tick)(void *plugin_ctx, float dt_seconds);
   /**
-   * Invoked before the host unloads the plugin. Not invoked when the player closes the game,
-   * so save anything that matters before that.
+   * Invoked before the host unloads the plugin. Not invoked when the player closes the game:
+   * subscribe to the `fablex.game.closing` event for that.
    */
   FablexStatus (*on_unload)(void *plugin_ctx);
 } FablexPluginVTable;

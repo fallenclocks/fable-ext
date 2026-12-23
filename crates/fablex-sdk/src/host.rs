@@ -581,6 +581,10 @@ impl<'a> HostApi<'a> {
     }
 
     /// Publishes a JSON-serialized event onto the inter-mod event bus.
+    ///
+    /// Start your topics with your mod ID. Topics that only the game and FableExt send
+    /// (`actor.*`, `config.changed`, `world.time_skipped` and `fablex.*` other than
+    /// `fablex.quest.event`) are refused with `ErrPermissionDenied`.
     pub fn emit_event<T: Serialize>(&self, topic: &str, payload: &T) -> Result<(), SdkError> {
         self.emit_event_raw(self.mod_id.unwrap_or(""), topic, payload)
     }
@@ -799,6 +803,29 @@ impl<'a> HostApi<'a> {
             operation: "actuate",
             source,
         })
+    }
+
+    /// Reads this mod's own world flag, which a script, a quest file or [`Self::actuate`]
+    /// (`SetWorldFlag`) stored in the current save. `flag` is `<mod_id>:<name>`.
+    ///
+    /// Returns `Ok(None)` when the flag is not set, and [`SdkError::InvalidArgument`] for a flag
+    /// that belongs to the game or another mod.
+    pub fn world_flag(&self, flag: &str) -> Result<Option<serde_json::Value>, SdkError> {
+        let cosave = self.cosave()?;
+        if flag.split_once(':').map(|(owner, _)| owner) != self.mod_id {
+            return Err(SdkError::InvalidArgument {
+                context: "HostApi::world_flag",
+                detail: format!("'{flag}' is not a flag of this mod (expected '<mod_id>:<name>')"),
+            });
+        }
+        cosave
+            .get(&crate::cosave::world_flag_key(flag))?
+            .map(|bytes| serde_json::from_slice(&bytes))
+            .transpose()
+            .map_err(|source| SdkError::Json {
+                operation: "world_flag",
+                source,
+            })
     }
 
     /// Cancels an event bus subscription previously registered by this mod.

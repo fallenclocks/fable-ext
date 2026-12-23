@@ -254,7 +254,8 @@ pub struct FablexHostApi {
     /// Publishes a JSON-serialized event onto the inter-mod event bus.
     ///
     /// The payload must be JSON text, or empty for `null`; anything else is `ErrInvalidArg`.
-    /// `actor.*` topics come from the game only and return `ErrPermissionDenied`.
+    /// Topics that only the game and FableExt send return `ErrPermissionDenied`: `actor.*`,
+    /// `config.changed`, `world.time_skipped` and `fablex.*` other than `fablex.quest.event`.
     pub emit_event: Option<
         unsafe extern "C" fn(
             host_ctx: *mut c_void,
@@ -876,13 +877,14 @@ pub struct FablexPluginVTable {
     >,
     /// Invoked before world initialization completes.
     pub on_world_pre_init: Option<unsafe extern "C" fn(plugin_ctx: *mut c_void) -> FablexStatus>,
-    /// Invoked when a game world is active and ready: once for each save the player loads.
+    /// Invoked when a game world is active and ready: once for each save the player loads. A
+    /// plugin that is suspended at that moment gets it when it runs again.
     pub on_world_ready: Option<unsafe extern "C" fn(plugin_ctx: *mut c_void) -> FablexStatus>,
     /// Invoked once per frame tick with elapsed delta time in seconds.
     pub on_tick:
         Option<unsafe extern "C" fn(plugin_ctx: *mut c_void, dt_seconds: f32) -> FablexStatus>,
-    /// Invoked before the host unloads the plugin. Not invoked when the player closes the game,
-    /// so save anything that matters before that.
+    /// Invoked before the host unloads the plugin. Not invoked when the player closes the game:
+    /// subscribe to the `fablex.game.closing` event for that.
     pub on_unload: Option<unsafe extern "C" fn(plugin_ctx: *mut c_void) -> FablexStatus>,
 }
 

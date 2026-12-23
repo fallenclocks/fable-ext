@@ -388,6 +388,37 @@ fn f75_all_eight_actuators_work_against_mock_and_capabilities_reflect_live_state
             json!(true)
         );
     }
+    let out = eval(
+        &host,
+        "hero_mod",
+        "fablex.act.set_world_flag('hero_mod:act1/gate', 'open')
+         fablex.act.set_world_flag('hero_mod:act1_gate', 2)
+         fablex.cosave.set('own', 1)
+         return {
+             fablex.act.get_world_flag('hero_mod:bell_rung'),
+             fablex.act.get_world_flag('hero_mod:act1/gate'),
+             fablex.act.get_world_flag('hero_mod:act1_gate'),
+             fablex.act.get_world_flag('hero_mod:never_set') == nil,
+             fablex.cosave.list_keys(),
+         }",
+    );
+    assert_eq!(out, json!([true, "open", 2, true, ["own"]]));
+    for (flag, why) in [
+        ("other_mod:bell_rung", "belongs to another mod"),
+        ("fable:oakvale_safe", "belongs to the game"),
+        ("bell_rung", "missing ':'"),
+    ] {
+        let out = eval(
+            &host,
+            "hero_mod",
+            &format!(
+                "local ok, err = pcall(fablex.act.get_world_flag, '{flag}')
+                 return {{ ok, tostring(err) }}"
+            ),
+        );
+        assert_eq!(out[0], false, "{flag}");
+        assert!(out[1].as_str().unwrap().contains(why), "{out}");
+    }
 
     // 7b. SetWorldFlag vanilla (fable:<flag> -> vanilla_state)
     let out = eval(

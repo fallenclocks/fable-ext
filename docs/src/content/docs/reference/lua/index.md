@@ -18,10 +18,10 @@ Every function a Lua mod can call, generated from the same stubs your editor use
 | [fablex.events](/reference/lua/events/) | Stable from launch | 3 |
 | [fablex.hooks](/reference/lua/hooks/) | Stable from launch | 2 |
 | [fablex.pipeline](/reference/lua/pipeline/) | Stable from launch | 9 |
-| [fablex.mod](/reference/lua/mod/) | Stable from launch | 3 |
+| [fablex.mod](/reference/lua/mod/) | Stable from launch | 4 |
 | [fablex.interop](/reference/lua/interop/) | Stable from launch | 4 |
 | [fablex.contracts](/reference/lua/contracts/) | Stable from launch | 3 |
-| [fablex.act](/reference/lua/act/) | Preview until verified in game | 9 |
+| [fablex.act](/reference/lua/act/) | Preview until verified in game | 10 |
 | [fablex.player](/reference/lua/player/) | Preview until verified in game | 9 |
 | [fablex.inventory](/reference/lua/inventory/) | Preview until verified in game | 5 |
 | [fablex.content](/reference/lua/content/) | Preview until verified in game | 4 |

@@ -21,7 +21,7 @@ use serde_json::Value as JsonValue;
 
 use crate::bindings::{install_fablex_bindings, load_effective_config_map};
 use crate::crash_locals;
-use crate::events::EventBus;
+use crate::events::{EventBus, GAME_CLOSING_TOPIC};
 use crate::frame::{
     Fault, FrameEvent, FrameReport, FrameSettings, ModFrameStats, SupervisorAction,
     SupervisorPolicy, SupervisorState, BUDGET_REPORT_INTERVAL_FRAMES,
@@ -313,6 +313,15 @@ impl ScriptHost {
             .toast_sink
             .write()
             .unwrap_or_else(|e| e.into_inner()) = sink;
+    }
+
+    /// Gives scripts the state of each mod's native plugins (`fablex.mod.plugin_state`).
+    pub fn set_native_states(&self, states: crate::runtime::NativeStates) {
+        *self
+            .shared
+            .native_states
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(states);
     }
 
     /// Executes an actuator request on behalf of `mod_id` through the single actuator door
@@ -753,6 +762,17 @@ impl ScriptHost {
             .unwrap_or_else(|e| e.into_inner())
             .retain(|name| *name != "on_world_ready");
         self.retire_world_work();
+        // A mod that resumes during the loading screen waits for the new world.
+        for state in self
+            .shared
+            .frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mods
+            .values_mut()
+        {
+            state.missed_world_ready = false;
+        }
     }
 
     /// Call before the WorldReady hook for each accepted world-ready transition.
@@ -1129,9 +1149,13 @@ impl ScriptHost {
             let Some(vm) = vm_opt else {
                 continue;
             };
+            let may_run = self.shared.is_supervisor_running(&vm.mod_id);
+            if func_name == "on_world_ready" {
+                self.set_missed_world_ready(&vm.mod_id, !may_run);
+            }
             if !vm.alive.load(Ordering::Acquire)
                 || self.shared.is_save_disabled(&vm.mod_id)
-                || !self.shared.is_supervisor_running(&vm.mod_id)
+                || !may_run
             {
                 continue;
             }
@@ -1160,6 +1184,26 @@ impl ScriptHost {
             emitted.extend(all_diags.since(diag_before).entries);
         }
         emitted
+    }
+
+    /// Records whether `mod_id` still has to hear that the world is ready.
+    fn set_missed_world_ready(&self, mod_id: &str, missed: bool) {
+        let mut fs = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = fs.mods.get_mut(mod_id) {
+            m.missed_world_ready = missed;
+        }
+    }
+
+    /// Tells every mod that the game is about to close: [`GAME_CLOSING_TOPIC`] for scripts and
+    /// native plugins, then each script's `on_shutdown`.
+    pub fn game_closing(&self) {
+        if let Err(e) = self
+            .event_bus()
+            .emit(GAME_CLOSING_TOPIC, &serde_json::json!({}))
+        {
+            tracing::warn!(error = %e, "{GAME_CLOSING_TOPIC} not sent");
+        }
+        let _ = self.dispatch_lifecycle_global("on_shutdown", None);
     }
 
     /// Sets the shared frame budget and slow-mod rules (`[lua]` in `fablex.toml`).
@@ -1253,7 +1297,7 @@ impl ScriptHost {
         };
         let dt = f64::from(dt_seconds);
         let elapsed = (dt * 1_000_000.0).round() as u64;
-        let (now, settings, frame_no, cursor, resumed_mods) = {
+        let (now, settings, frame_no, cursor, resumed_mods, missed_world) = {
             let mut fs = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
             let now = self
                 .shared
@@ -1265,12 +1309,16 @@ impl ScriptHost {
             fs.frame += 1;
             let frame_no = fs.frame;
             let mut resumed = Vec::new();
+            let mut missed_world = Vec::new();
             for (id, m) in &mut fs.mods {
                 if m.supervisor.on_frame(frame_no) == SupervisorAction::Resume {
                     resumed.push(id.clone());
                 }
+                if m.missed_world_ready && m.supervisor.may_run() {
+                    missed_world.push(id.clone());
+                }
             }
-            (now, fs.settings, frame_no, fs.cursor, resumed)
+            (now, fs.settings, frame_no, fs.cursor, resumed, missed_world)
         };
         fablex_bridge_api::breadcrumbs::set_current_frame(frame_no as u32);
         self.shared
@@ -1298,6 +1346,14 @@ impl ScriptHost {
                 .pipelines
                 .set_side_suspended(&mod_id, ModSide::Lua, false);
             report.events.push(FrameEvent::ModResumed { mod_id });
+        }
+        for mod_id in missed_world {
+            // When Lua is busy, the mod hears of the world on a later frame.
+            let Some(_gate) = self.shared.lua_gate.enter(FRAME_WAIT) else {
+                break;
+            };
+            self.set_missed_world_ready(&mod_id, false);
+            let _ = self.call_optional_global_in_mod(&mod_id, "on_world_ready");
         }
         let order = self
             .shared

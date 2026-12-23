@@ -23,11 +23,11 @@ Define any of these as globals in your script and FableExt calls them:
 | :--- | :--- |
 | `on_init` | Optional lifecycle callback invoked once, after every mod's scripts have loaded. |
 | `on_world_pre_init` | Optional lifecycle callback invoked before world state finishes loading. |
-| `on_world_ready` | Optional lifecycle callback invoked once the world is ready. |
+| `on_world_ready` | Optional lifecycle callback invoked once the world is ready, after each save the player loads. A mod that is suspended at that moment gets it when it runs again. |
 | `on_reload` | Optional callback invoked after this mod is hot-reloaded. Before it runs, the new scripts get `on_init`, `on_world_pre_init` and `on_world_ready` again (only those the game has already reached), so most mods need nothing here. |
 | `on_save` | Optional callback invoked before the co-save snapshot is taken (co-save values set here are included). It is not promised to run before the game writes its own file. |
 | `on_load` | Optional callback invoked after the game loads a save and its co-save. |
-| `on_shutdown` | Optional callback invoked when the game exits. |
+| `on_shutdown` | Optional callback invoked when the player closes the game, right after the event `fablex.game.closing`. The save is already written, so co-save values set here are lost. |
 | `on_tick` | Optional per-frame callback. Counts toward `lua_limits.max_instructions_per_tick` and the shared frame budget; `dt_seconds` covers every frame since the last call. |
 
 ```lua
