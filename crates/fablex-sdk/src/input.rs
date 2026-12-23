@@ -25,8 +25,9 @@
 use fablex_abi::{
     FablexInputEvent, FablexInputState, FablexStatus, FablexStr, FABLEX_INPUT_EVENT_BUTTON_DOWN,
     FABLEX_INPUT_EVENT_BUTTON_UP, FABLEX_INPUT_EVENT_KEY_DOWN, FABLEX_INPUT_EVENT_KEY_UP,
-    FABLEX_INPUT_EVENT_WHEEL, FABLEX_INPUT_HIDE_CURSOR, FABLEX_INPUT_KEYBOARD, FABLEX_INPUT_MOUSE,
-    FABLEX_MOUSE_LEFT, FABLEX_MOUSE_MIDDLE, FABLEX_MOUSE_RIGHT, FABLEX_MOUSE_X1, FABLEX_MOUSE_X2,
+    FABLEX_INPUT_EVENT_WHEEL, FABLEX_INPUT_HIDE_CURSOR, FABLEX_INPUT_HOLD_CURSOR,
+    FABLEX_INPUT_KEYBOARD, FABLEX_INPUT_MOUSE, FABLEX_MOUSE_LEFT, FABLEX_MOUSE_MIDDLE,
+    FABLEX_MOUSE_RIGHT, FABLEX_MOUSE_X1, FABLEX_MOUSE_X2,
 };
 
 use crate::error::SdkError;
@@ -44,6 +45,10 @@ bitflags::bitflags! {
         /// With [`Self::MOUSE`]: FableExt draws no cursor, because the mod draws its own or
         /// uses only [`InputFrame::mouse_motion`].
         const HIDE_CURSOR = FABLEX_INPUT_HIDE_CURSOR;
+        /// With [`Self::MOUSE`]: the cursor stays where it is while
+        /// [`InputFrame::mouse_motion`] goes on, to turn a camera. FableExt from before this
+        /// flag refuses it.
+        const HOLD_CURSOR = FABLEX_INPUT_HOLD_CURSOR;
     }
 }
 

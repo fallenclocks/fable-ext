@@ -230,6 +230,13 @@ extern "C" {
 #define FABLEX_INPUT_HIDE_CURSOR 256
 
 /**
+ * `input_capture` flag: while this mod holds the mouse, keep the cursor where it is.
+ * `mouse_dx` / `mouse_dy` go on, so the mouse can turn a camera. An open window that uses the
+ * mouse frees the cursor. FableExt from before this flag refuses it as an unknown bit.
+ */
+#define FABLEX_INPUT_HOLD_CURSOR 512
+
+/**
  * `FablexInputEvent::kind`: a key went down. `code` is its Win32 virtual-key code.
  */
 #define FABLEX_INPUT_EVENT_KEY_DOWN 1
@@ -1338,8 +1345,8 @@ typedef struct FablexHostApi {
                                size_t *out_count);
   /**
    * Keeps `devices` (`FABLEX_INPUT_KEYBOARD`, `FABLEX_INPUT_MOUSE`, optionally with
-   * `FABLEX_INPUT_HIDE_CURSOR`) from the game until the mod calls this again. Each call
-   * replaces the mod's previous one; `0` gives everything back.
+   * `FABLEX_INPUT_HIDE_CURSOR` and `FABLEX_INPUT_HOLD_CURSOR`) from the game until the mod
+   * calls this again. Each call replaces the mod's previous one; `0` gives everything back.
    *
    * Key and button releases still reach the game. FableExt's own keys (console, settings)
    * keep working. The host gives the input back by itself when the plugin is suspended,

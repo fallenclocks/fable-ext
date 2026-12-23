@@ -95,6 +95,7 @@ FABLEX_PLUGIN(Editor, "world-editor")
 - Capture only while you use it. The player cannot steer the game meanwhile.
 - The game gets no presses, movement or wheel. Releases still reach it, so no key stays stuck.
 - FableExt draws a cursor while a mod holds the mouse, because games hide theirs. Add `FABLEX_INPUT_HIDE_CURSOR` (`InputDevices::HIDE_CURSOR`) if you draw your own or only use the movement.
+- To turn a camera with the mouse, add `FABLEX_INPUT_HOLD_CURSOR` (`InputDevices::HOLD_CURSOR`) while the player looks around, and call again without it afterwards. The cursor stays where it was, `mouse_x` and `mouse_y` stand still, and `mouse_dx` and `mouse_dy` go on. An open window that uses the mouse frees the cursor. FableExt from before this flag refuses the call with `ErrInvalidArg`, so fall back to the call without it.
 - While any mod holds the keyboard, manifest keybinds and `on_keybind` do not fire. Read your "close" key in the plugin.
 - The controller is not covered: the game still gets it.
 - Two mods can capture at once, and both see the input. Take the `input` [lease](/reference/leases/) to agree on one.

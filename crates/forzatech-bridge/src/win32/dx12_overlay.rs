@@ -609,6 +609,7 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
         input::attach_hwnd(hwnd);
     }
     input::set_plugins_can_read(true);
+    input::release_buttons_let_go_outside();
 
     let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
     let swapchain_key = raw_swapchain as usize;

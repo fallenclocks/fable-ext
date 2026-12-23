@@ -772,8 +772,8 @@ pub struct FablexHostApi {
         ) -> FablexStatus,
     >,
     /// Keeps `devices` (`FABLEX_INPUT_KEYBOARD`, `FABLEX_INPUT_MOUSE`, optionally with
-    /// `FABLEX_INPUT_HIDE_CURSOR`) from the game until the mod calls this again. Each call
-    /// replaces the mod's previous one; `0` gives everything back.
+    /// `FABLEX_INPUT_HIDE_CURSOR` and `FABLEX_INPUT_HOLD_CURSOR`) from the game until the mod
+    /// calls this again. Each call replaces the mod's previous one; `0` gives everything back.
     ///
     /// Key and button releases still reach the game. FableExt's own keys (console, settings)
     /// keep working. The host gives the input back by itself when the plugin is suspended,

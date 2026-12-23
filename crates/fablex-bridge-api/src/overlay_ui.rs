@@ -538,6 +538,12 @@ impl OverlayUiRegistry {
             || self.plugin_input.wants_cursor()
     }
 
+    /// `true` while a native plugin keeps the cursor in place.
+    #[must_use]
+    pub fn holds_cursor(&self) -> bool {
+        self.is_overlay_enabled() && self.plugin_input.holds_cursor_at(Instant::now())
+    }
+
     /// Input the game must not see right now: what mods requested with
     /// [`FableUiBridge::set_input_capture`] plus what every open window and
     /// every native plugin ([`Self::plugin_input`]) captures.
