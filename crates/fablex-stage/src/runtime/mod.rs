@@ -194,6 +194,8 @@ struct PendingSaveRecord {
 
 /// Co-saves of one playthrough that stay when their game saves are gone.
 const COSAVES_KEPT_WITHOUT_SAVE: usize = 20;
+/// How many snapshots of interrupted saves each slot keeps.
+const INTERRUPTED_SAVES_KEPT: usize = 5;
 
 /// Complete active runtime instance managed by `fablex_core.dll`.
 pub struct StageRuntime {
@@ -2286,10 +2288,15 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     );
     if !rt.in_recovery() {
         rt.cosave_folder().prune(COSAVES_KEPT_WITHOUT_SAVE);
+        rt.cosave_folder().remove_abandoned_writes();
     }
     if save_folder.is_some() {
         discover_pending_cosaves(rt);
         reconcile_pending_cosaves_locked(rt, true);
+    }
+    // Only now, because the names in use tell whether an earlier session had begun to move one.
+    if !rt.in_recovery() {
+        rt.cosave_folder().prune_interrupted(INTERRUPTED_SAVES_KEPT);
     }
     set_stage(BootStage::Running);
     // Write `FableExtMods/_runtime/logs/last_boot.json` (`#276`) so `fablex doctor` and crash

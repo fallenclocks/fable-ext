@@ -161,6 +161,12 @@ impl PairingState {
     }
 }
 
+/// SHA-256 of a file without any bytes.
+const EMPTY_SAVE_HASH: SaveHash = [
+    0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9, 0x24,
+    0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55,
+];
+
 /// The decision table. Rows are tried in this order; the first that fits wins.
 ///
 /// 1. The slot's own co-save matches the bytes: `Paired`.
@@ -170,18 +176,22 @@ impl PairingState {
 ///    pending file was about to replace, and the save was modified within
 ///    `[written_unix_ms - clock_slack_ms, written_unix_ms + max_save_delay_ms]`: `AdoptPending`.
 /// 4. The slot's own co-save exists: `Stale`.
-/// 5. Otherwise `Fresh`. A pending file that fails row 3 is left on disk for the doctor.
+/// 5. Otherwise `Fresh`.
+///
+/// An empty save is the remains of a write that never got anywhere. All of them have the same
+/// bytes, so rows 2 and 3 do not apply to one.
 #[must_use]
 pub fn decide(inputs: &PairingInputs<'_>) -> Pairing {
     let matches = |m: &CoSaveMeta| m.save_hash == Some(inputs.save_hash);
     if inputs.finalized.as_ref().is_some_and(matches) {
         return Pairing::Paired;
     }
+    let empty = inputs.save_hash == EMPTY_SAVE_HASH;
     let repaired = inputs
         .others
         .iter()
         .enumerate()
-        .filter(|(_, m)| matches(m))
+        .filter(|(_, m)| matches(m) && !empty)
         .max_by(|(ia, a), (ib, b)| a.checkpoint.cmp(&b.checkpoint).then(ib.cmp(ia)));
     if let Some((index, _)) = repaired {
         return Pairing::Repaired { index };
@@ -195,6 +205,7 @@ pub fn decide(inputs: &PairingInputs<'_>) -> Pairing {
             .saturating_add(inputs.max_save_delay_ms);
         let never_written = pending.replaces == Some(inputs.save_hash);
         if !never_written
+            && !empty
             && inputs.save_modified_unix_ms >= earliest
             && inputs.save_modified_unix_ms <= latest
         {
@@ -419,6 +430,16 @@ mod tests {
 
     const A: SaveHash = [0xAA; 32];
     const B: SaveHash = [0xBB; 32];
+
+    #[test]
+    fn an_empty_save_matches_no_other_cosave() {
+        let hash = hash_file_sha256(tempfile::NamedTempFile::new().unwrap().path()).unwrap();
+        assert_eq!(hash, EMPTY_SAVE_HASH);
+        let others = [meta(1, Some(hash), 10_000)];
+        let mut torn = inputs(None, Some(meta(2, None, 10_000)), &others);
+        torn.save_hash = hash;
+        assert_eq!(decide(&torn), Pairing::Fresh);
+    }
 
     fn meta(checkpoint: u64, save_hash: Option<SaveHash>, written: u64) -> CoSaveMeta {
         CoSaveMeta {
