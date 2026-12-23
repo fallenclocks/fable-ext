@@ -280,7 +280,7 @@ Invoke-Step 'ids' 'Search for the lifecycle functions' {
         $counts += "$id $($fns.Count)"
     }
     Set-Content -LiteralPath (Join-Path $runDir 'candidates.md') -Value ($lines -join "`n") -Encoding utf8
-    [void]$NextSteps.Add('Pick the lifecycle functions from candidates.md (local only), emit them into the candidate table, and confirm them in game (world.hook must PASS).')
+    [void]$NextSteps.Add('Pick the lifecycle functions from candidates.md (local only), emit them into the candidate table, and confirm them in game (Release-Day Runbook, step 8).')
     @{ Note = ($counts -join ', ') + ' candidate functions' }
 }
 

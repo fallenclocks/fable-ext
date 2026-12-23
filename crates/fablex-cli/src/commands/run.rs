@@ -46,7 +46,7 @@ pub fn execute(args: &RunArgs) -> Result<ExitCode, String> {
              or point FABLEX_MOCK at it."
         )
     })?;
-    let mut cmd = Command::new(mock);
+    let mut cmd = Command::new(&mock);
     cmd.args(&args.inputs)
         .arg("--frames")
         .arg(args.frames.to_string())
@@ -100,9 +100,17 @@ pub fn execute(args: &RunArgs) -> Result<ExitCode, String> {
     let status = cmd
         .status()
         .map_err(|e| format!("failed to start {MOCK_EXE}: {e}"))?;
-    Ok(match status.code() {
-        Some(0) => ExitCode::SUCCESS,
-        Some(c) => ExitCode::from(u8::try_from(c).unwrap_or(1)),
-        None => ExitCode::from(1),
+    Ok(match status.code().map(u8::try_from) {
+        Some(Ok(c)) => ExitCode::from(c),
+        // No code (a signal) or one no program returns on purpose, such as 0xC0000005.
+        _ => {
+            eprintln!(
+                "error: the mock game crashed ({status}). Lua cannot do that, so look at the native \
+                 plugin that ran last: a bad pointer, a stack overflow or an abort in its code. Run \
+                 it under a debugger to see the line: start {} with the same arguments.",
+                mock.display()
+            );
+            ExitCode::from(1)
+        }
     })
 }

@@ -482,6 +482,8 @@ impl NativePluginManager {
         }
 
         validate_plugin_vtable_header(mod_id, &vtable)?;
+        // SAFETY: the ABI requires `mod_id` to be empty or valid for the plugin's lifetime.
+        validate_plugin_mod_id(mod_id, unsafe { vtable.mod_id.as_str() }.ok())?;
 
         if let Some(on_reg) = vtable.on_register {
             let reg_fn = unsafe {
@@ -1114,6 +1116,18 @@ fn call_tick_guarded(
             .unwrap_or(FablexStatus::ErrInternal.as_i32()),
             None => NULL_CALLBACK_STATUS,
         }
+    }
+}
+
+/// Refuses a plugin that names itself after another mod: it would log, read settings and write
+/// save data under that name. A plugin that leaves the ID empty is accepted.
+pub(crate) fn validate_plugin_mod_id(mod_id: &str, plugin_id: Option<&str>) -> Result<(), String> {
+    match plugin_id {
+        Some(id) if !id.is_empty() && id != mod_id => Err(format!(
+            "the plugin calls itself '{id}', but its manifest.json says '{mod_id}'. The ID in \
+             FABLEX_PLUGIN (C++) or mod_id() (Rust) must be the mod_id in manifest.json"
+        )),
+        _ => Ok(()),
     }
 }
 

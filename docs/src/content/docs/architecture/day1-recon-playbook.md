@@ -3,7 +3,9 @@ title: Day-1 Recon Triage Playbook
 description: Step-by-step launch-day procedure for inspecting Fable's live Steam PE64 imports, DirectStorage/encryption posture, DX12 Streamline/HDR state, and smoke-testing one reference mod per tier.
 ---
 
-When *Fable* launches on Steam (Early Access **Feb 18, 2027** / Public **Feb 23, 2027**), use this repeatable **Recon Mode** runbook to confirm proxy injection, VFS hook strategy, DX12 overlay compatibility, and live `.bxml`/`.slt` asset tooling within minutes.
+This page helps to read the recon results. For the order of the day, follow the [Release-Day Runbook](/architecture/release-day-runbook/).
+
+When *Fable* launches on Steam (Early Access **Feb 18, 2027** / Public **Feb 23, 2027**), use this repeatable **Recon Mode** guide to confirm proxy injection, VFS hook strategy, DX12 overlay compatibility, and live `.bxml`/`.slt` asset tooling within minutes.
 
 ## Step 0: Offline PE64 Import Scan (Before Booting the Game)
 
