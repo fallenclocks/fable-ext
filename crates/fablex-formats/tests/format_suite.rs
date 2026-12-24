@@ -4845,9 +4845,10 @@ fn texture_lists_point_their_sizes_at_the_mip_table() {
     };
     let file = encode_swatchbin_grub_pc(&spec, &[0; 80]).unwrap();
     let guid = file.windows(16).position(|w| w == [0xEE; 16]).unwrap();
-    let words: Vec<i32> = file[guid - 8 + 56..][..80]
-        .chunks_exact(4)
-        .map(|w| i32::from_le_bytes(w.try_into().unwrap()))
+    let first = guid - 8 + 56;
+    let words: Vec<i32> = (first..first + 80)
+        .step_by(4)
+        .map(|at| i32::from_le_bytes(file[at..at + 4].try_into().unwrap()))
         .collect();
     #[rustfmt::skip]
     let expected = [
