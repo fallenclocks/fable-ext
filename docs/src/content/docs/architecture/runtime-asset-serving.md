@@ -54,6 +54,47 @@ Steps 2 and 3 read the list of files in the install folder. The game waits for t
 
 A patched table from an archive is served through layer 2 until layer 1 exists. That works only if the game looks for a loose file before it reads the archive.
 
+## Patching a database the game has open
+
+Forza games keep much of their data in SQLite databases with the extension `.slt`. We don't know yet whether Fable does. With `[database] live_patches = true` in `fablex.toml`, a patch can change values in one. The setting is off by default, because it has not been tried in Fable.
+
+```json
+{
+  "schema_version": 1,
+  "target": "Media/Data/Game.slt",
+  "operations": [
+    { "op": "multiply", "path": "Items[@Name='Sword']/@Cost", "value": 0.5 }
+  ]
+}
+```
+
+The path names the table, the row and the column. Only `set`, `set_if_default`, `add`, `multiply` and `clamp` work, and only on cells that exist: rows can't be added or removed.
+
+FableExt finds the SQLite library in the game's EXE, or in a DLL in the game's folder, by the list of functions SQLite carries for its extensions. This needs no address library entry. It then hooks `sqlite3_step`, `sqlite3_exec`, `sqlite3_close` and `sqlite3_close_v2`. Without a `.slt` patch, and with `list_tables` off, it neither searches nor hooks.
+
+Just before the game first reads a patched table, FableExt adds a temporary copy with the new values to the game's connection. SQLite looks for temporary tables first, so the game's own queries read the copy. The copy keeps the row numbers and indexes, and lives in memory. FableExt never writes to the file or to the original table.
+
+| Case | What happens |
+| :--- | :--- |
+| The game writes to a patched table | FableExt removes the copy first, so the write reaches the original. The mods' values in that database are gone until the game opens it again. |
+| The game is in a transaction, or another query is still running | FableExt waits for the next free moment. |
+| A mod's patch does not fit the database | That mod's changes to it are skipped with `FX-W218`. Other mods keep working. |
+| A table has more than 200,000 rows, no row numbers, a column named `rowid`, or links that SQLite checks | The database keeps the game's values, with `FX-W217`. |
+| The game asks for `main.Items`, or reads through a view stored in the file | That query keeps the game's own values, with `FX-W217`. |
+| The game read the value before and remembers it | It keeps the old value until it reads the database again. |
+
+The game waits while a table is copied. A table of 150,000 rows took half a second, and tables of a few hundred rows took about a millisecond. After that the hooks cost well under a microsecond for each query.
+
+If FableExt finds no SQLite library at start-up, it looks again for about a minute, in case the game unpacks its code or loads a library later.
+
+### Finding the tables
+
+Set `[database] list_tables = true` and start the game. FableExt writes `FableExtMods/_runtime/database/tables.json` with the target, tables and columns of every database the game reads. It holds names, types and the highest row number of each table, never a value from a row. `cannot_patch` says why a table can't be patched. Look at the file after the part of the game you want to mod has loaded, because a game can open more databases later.
+
+### Encrypted databases
+
+A game that encrypts its databases on disk has to open them itself to use them. FableExt works on the connection the game has opened, so patches and the table list work the same way. This was tried with SQLCipher, not with a commercial game. FableExt does not look for the key, does not save the key, and does not decrypt or copy a database file. Mods must not contain keys or decrypted game files either: ship the patch, not the data.
+
 ## Hook-path rules
 
 File hooks run on the game's streaming threads, so they must be cheap and must not re-enter.

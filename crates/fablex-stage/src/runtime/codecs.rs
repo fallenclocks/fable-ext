@@ -521,6 +521,12 @@ pub(super) fn remount_without_disabled(
         }
     }
     old_tx.undo();
+    if rt.boot_cfg.uses_databases() {
+        let plans = isolated.outcome.database_plans.clone();
+        for event in super::start_databases(&rt.mods_dir, &rt.boot_cfg, plans) {
+            rt.log(&super::database_log_line(&event));
+        }
+    }
     let mut tx = TransactionLog::new();
     let build_key = rt
         .identity

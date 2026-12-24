@@ -17,6 +17,7 @@ This applies to the repository, pull requests, issues, CI artifacts, CI logs, ca
 - **IDs, addresses and short byte patterns.** The address library (`data/addrlib/fablex-ids.json`) holds ID names, RVAs and short signatures used to find functions again after a patch. These are facts about where code lives, not the code.
 - **Format descriptions** written in our own words and code, and small hand-written test fixtures. A binary-looking fixture must be listed in the CI guard's allow list with a note on how it was made.
 - **Names** of game functions, types and fields, and notes on what they do, written by us.
+- **Names of tables and columns** in a game database that the game itself has open, with their types. Never the rows. This is what `[database] list_tables` writes. FableExt asks the game's own open connection. It never extracts a key, and never writes a decrypted copy of a database.
 - **Hashes** of game files (SHA-256 of the EXE, used to recognise builds).
 
 ## Reading other projects' code
