@@ -667,7 +667,7 @@ pub fn check_with_discovery(
 }
 
 const UNSUPPORTED_TYPE: &str =
-    "FableExt can only change .bxml, binary .xml and .str files while the game runs. Other files can be replaced whole";
+    "FableExt can only change .bxml and .str files, and .xml files that hold binary XML, while the game runs. Other files can be replaced whole";
 
 fn read_game_file(
     originals: &dyn GameOriginals,
