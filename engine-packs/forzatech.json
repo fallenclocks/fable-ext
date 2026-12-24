@@ -1,9 +1,13 @@
 {
   "schema": "sledgehammer.engine-pack/1",
   "id": "forzatech",
-  "version": 1,
+  "version": 2,
   "maintained_in": "fallenclocks/fable-ext",
   "recognise": [
+    { "signal": "image_string", "text": ".modelbin", "weight": 1 },
+    { "signal": "image_string", "text": ".swatchbin", "weight": 1 },
+    { "signal": "image_string", "text": ".materialbin", "weight": 1 },
+    { "signal": "image_string", "text": ".minizip", "weight": 1 },
     { "signal": "install_extension", "ext": "modelbin", "min_files": 20, "weight": 2 },
     { "signal": "install_extension", "ext": "swatchbin", "min_files": 20, "weight": 2 },
     { "signal": "install_extension", "ext": "materialbin", "min_files": 5, "weight": 1 }
@@ -83,7 +87,7 @@
   ],
   "titles": [
     { "id": "fable", "exe": "", "steam_app": 2769570, "role": "target", "note": "Early access 2027-02-18, release 2027-02-23." },
-    { "id": "fh6", "exe": "", "steam_app": 2483190, "role": "gate_only", "note": "Closest relative of the target. Offline gate tests only." }
+    { "id": "fh6", "exe": "ForzaHorizon6.exe", "steam_app": 2483190, "role": "gate_only", "note": "Closest relative of the target. Offline gate tests only." }
   ],
   "oracles": [
     {

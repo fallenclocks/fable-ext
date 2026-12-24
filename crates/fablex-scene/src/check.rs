@@ -21,8 +21,9 @@ use crate::solver::{
 use crate::spatial::{collect_spatial_deltas, SpatialDeltaRegistry};
 use crate::vfs::VfsRegistry;
 
-/// File types that data patches can change while the game runs.
-pub const PATCHABLE_EXTENSIONS: [&str; 2] = ["bxml", "str"];
+/// File types that data patches can change while the game runs. A `.xml` file must hold binary
+/// XML, as many in Forza Horizon 6 do.
+pub const PATCHABLE_EXTENSIONS: [&str; 3] = ["bxml", "xml", "str"];
 
 /// Whether data patches can change `target` while the game runs (by its file extension).
 #[must_use]
@@ -666,7 +667,7 @@ pub fn check_with_discovery(
 }
 
 const UNSUPPORTED_TYPE: &str =
-    "FableExt can only change .bxml and .str files while the game runs. Other files can be replaced whole";
+    "FableExt can only change .bxml, binary .xml and .str files while the game runs. Other files can be replaced whole";
 
 fn read_game_file(
     originals: &dyn GameOriginals,

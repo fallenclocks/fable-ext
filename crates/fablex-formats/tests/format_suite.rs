@@ -34,7 +34,8 @@ use fablex_formats::slt::{
     inspect_slt_bytes, inspect_slt_file, open_slt_schema, SltInspection, SQLITE_MAGIC,
 };
 use fablex_formats::str_table::{
-    encode_lsb2_fixture, StrEncoding, StrEntry, StrFormatKind, StrTable,
+    encode_lsb2_fixture, encode_named_table, named_table_name, StrEncoding, StrEntry,
+    StrFormatKind, StrTable,
 };
 use fablex_formats::swatchbin::{
     encode_direct_txcb, encode_swatchbin_grub_durango, encode_swatchbin_grub_pc, parse_swatchbin,
@@ -153,6 +154,28 @@ fn swatchbin_pc_durango_direct_and_pb_roundtrips() {
     );
     assert_eq!(pc.payload_size, 256);
 
+    // The header as the game's own textures have it: the encoding and the size of the largest
+    // mip of each slice, then a node with the place of every mip and the size of the one after.
+    let small = SwatchBinSpec {
+        width: 8,
+        height: 8,
+        mip_count: 2,
+        array_size: 1,
+        is_cubemap: false,
+        ..pc_spec
+    };
+    let small = encode_swatchbin_grub_pc(&small, &[0u8; 80]).unwrap();
+    let bundle = fablex_formats::modelbin::GrubBundle::parse(&small).unwrap();
+    let header = bundle.blobs[0].find_metadata(*b"TXCH").unwrap().data;
+    let words = |from: usize| -> Vec<i32> {
+        header[from..]
+            .chunks(4)
+            .map(|w| i32::from_le_bytes(w.try_into().unwrap()))
+            .collect()
+    };
+    assert_eq!(words(0)[..2], [56, 80]);
+    assert_eq!(words(56), [64, 68, 9, 76, -1, 64, 0, 92, 16, 64, -1]);
+
     // Durango TXCH v2
     let dur_spec = SwatchBinSpec {
         width: 512,
@@ -207,7 +230,7 @@ fn swatchbin_pc_durango_direct_and_pb_roundtrips() {
 
 #[test]
 fn swatchbin_cyclic_txch_param_offset_terminates_cleanly() {
-    // Matrix #6: self-looping PC TXCH param node (offset1 == 52, next_offset == 52)
+    // Matrix #6: self-looping PC TXCH param node (offset1 == 52, next == 52)
     let mut txch = Vec::with_capacity(60);
     txch.extend_from_slice(&52i32.to_le_bytes()); // offset1 -> node at 52
     txch.extend_from_slice(&(-1i32).to_le_bytes());
@@ -221,9 +244,9 @@ fn swatchbin_cyclic_txch_param_offset_terminates_cleanly() {
     txch.extend_from_slice(&0u32.to_le_bytes()); // transcoding
     txch.extend_from_slice(&0u32.to_le_bytes()); // cp2
     txch.extend_from_slice(&0u32.to_le_bytes()); // cp
-                                                 // Cyclic node at 52: next_offset = 52 (self-cycle!), value = 9
+                                                 // Cyclic node at 52: its value is the width at 24, the next node is itself
+    txch.extend_from_slice(&24i32.to_le_bytes());
     txch.extend_from_slice(&52i32.to_le_bytes());
-    txch.extend_from_slice(&9u32.to_le_bytes());
 
     let mut b = GrubBundleBuilder::new_v1_1(Endianness::Little);
     b.add_blob(*b"TXCB", 0, 0, vec![0; 16], &[(*b"TXCH", 0, &txch)]);
@@ -630,6 +653,24 @@ fn str_table_fstr_utf8_utf16le_and_forza_lsb2() {
         assert_eq!(parsed.entries, table.entries);
     }
 
+    // The table of Forza Horizon 6: written and read back byte for byte.
+    let named: Vec<StrEntry> = [(0x9000_0001, "IDS_YES", "Oui"), (7, "IDS_NO", "")]
+        .map(|(key_hash, key, value)| StrEntry {
+            key_hash,
+            key: Some(key.into()),
+            value: value.into(),
+        })
+        .to_vec();
+    let bytes = encode_named_table("Menu", &named).unwrap();
+    assert_eq!(detect_format(&bytes, None), AssetFormat::StrTable);
+    assert_eq!(named_table_name(&bytes), Some("Menu"));
+    let parsed = StrTable::from_bytes(&bytes).unwrap();
+    assert_eq!(parsed.dialect, StrFormatKind::ForzaNamed);
+    assert_eq!(parsed.entries, named);
+    for cut in 0..bytes.len() {
+        assert!(StrTable::from_bytes(&bytes[..cut]).is_err(), "{cut}");
+    }
+
     // Authentic ForzaTech LSB2 (LE & BE) with Section 0 UTF-16 + Section 1 UTF-8 key hash join
     for endian in [Endianness::Little, Endianness::Big] {
         let lsb2 = encode_lsb2_fixture(
@@ -761,25 +802,17 @@ fn zip_real_interop_forza_lzx_zip64_and_minizip() {
 
     // 6c. ForzaTech .minizip PGZP v100 & v101
     for ver in [100u32, 101u32] {
+        let entry = |data, method| SyntheticMiniZipEntry {
+            data,
+            uncompressed_size: 1024,
+            method,
+        };
+        // Two entries to a block, the second folder empty, the last block short.
         let mz_bytes = build_synthetic_minizip(
             ver,
-            64,
             2,
-            &[0, 1],
-            &[
-                SyntheticMiniZipEntry {
-                    rel_offset: 0,
-                    uncompressed_size: 1024,
-                    method: 21,
-                    parent_dir_index: 0,
-                },
-                SyntheticMiniZipEntry {
-                    rel_offset: 512,
-                    uncompressed_size: 2048,
-                    method: 22,
-                    parent_dir_index: 1,
-                },
-            ],
+            &[1, 0, 2],
+            &[entry(&[1; 5], 21), entry(&[2; 8], 22), entry(&[3; 6], 31)],
         );
         assert_eq!(
             detect_format(&mz_bytes, Some("stream.minizip")),
@@ -787,7 +820,25 @@ fn zip_real_interop_forza_lzx_zip64_and_minizip() {
         );
         let mz = parse_minizip(&mz_bytes).expect("parse PGZP minizip");
         assert_eq!(mz.version, ver);
-        assert_eq!(mz.entries.len(), 2);
+        let got: Vec<_> = mz
+            .entries
+            .iter()
+            .map(|e| (e.compressed_size, e.padding, e.folder))
+            .collect();
+        assert_eq!(got, [(5, 3, 0), (8, 0, 2), (6, 2, 2)]);
+        for (e, byte) in mz.entries.iter().zip(1u8..) {
+            let start = e.offset as usize;
+            let data = &mz_bytes[start..start + e.compressed_size as usize];
+            assert!(data.iter().all(|b| *b == byte), "{e:?}");
+        }
+        assert_eq!(mz.entries[2].compression_method, ZipCompressionMethod::Lz4);
+
+        // Tables that contradict each other are refused.
+        for (at, value) in [(24, 9u32), (36, 7), (44, 2)] {
+            let mut bad = mz_bytes.clone();
+            bad[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            assert!(parse_minizip(&bad).is_err(), "{at}");
+        }
         assert_eq!(
             mz.entries[0].compression_method,
             ZipCompressionMethod::ForzaLzx
@@ -1171,14 +1222,14 @@ fn adversarial_malformed_matrix_never_panics() {
     ));
 
     // Matrix #19: MiniZip files_per_chunk = 0 with num_dir_entries = 5, num_folders = 0xFFFF_FFFF
-    let mut div0_mz = build_synthetic_minizip(101, 0, 1, &[], &[]);
+    let mut div0_mz = build_synthetic_minizip(101, 0, &[], &[]);
     div0_mz[12..16].copy_from_slice(&5u32.to_le_bytes()); // num_dir_entries = 5
     assert!(matches!(
         parse_minizip(&div0_mz),
         Err(FormatError::BoundsOverflow { .. })
     ));
 
-    let mut oom_mz = build_synthetic_minizip(101, 16, 1, &[], &[]);
+    let mut oom_mz = build_synthetic_minizip(101, 16, &[], &[]);
     oom_mz[16..20].copy_from_slice(&u32::MAX.to_le_bytes()); // num_folders = 0xFFFF_FFFF
     assert!(matches!(
         parse_minizip(&oom_mz),
@@ -1330,7 +1381,7 @@ fn inspect_bytes_serializes_cleanly_to_json_for_all_formats() {
     );
 
     let mz = inspect_bytes(
-        &build_synthetic_minizip(101, 16, 1, &[], &[]),
+        &build_synthetic_minizip(101, 16, &[], &[]),
         Some("a.minizip"),
     )
     .unwrap();

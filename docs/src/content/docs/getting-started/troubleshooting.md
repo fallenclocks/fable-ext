@@ -291,7 +291,7 @@ A mod wants to change a game file that FableExt cannot find or read, so that cha
 2. If the page says the mod needs another mod, install that one too.
 3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
-*For the mod's author:* The log line names the file and the reason. Check the target path against the game's files. FableExt can change `.bxml` and `.str` files that are loose or in a plain `.zip`; it cannot read encrypted files. For `.slt` databases, see `[database] live_patches`.
+*For the mod's author:* The log line names the file and the reason. Check the target path against the game's files. FableExt can change `.bxml`, binary `.xml` and `.str` files that are loose or in a plain `.zip`; it cannot read encrypted files. For `.slt` databases, see `[database] live_patches`.
 
 ### `FX-W218`: A mod's patch no longer fits the game's file
 

@@ -57,6 +57,8 @@ pub enum ZipCompressionMethod {
     /// Encrypted entry (`22`). In FH5 this is TransformIT-encrypted Deflate (per ForzaTools);
     /// the variant name predates that finding. FableExt never decrypts it.
     ForzaLzxEncrypted,
+    /// LZ4 block (`31`), found in `.minizip` archives.
+    Lz4,
     /// Any other ZIP compression method number preserved verbatim.
     Other(u16),
 }
@@ -69,6 +71,7 @@ impl ZipCompressionMethod {
             8 => Self::Deflate,
             21 => Self::ForzaLzx,
             22 => Self::ForzaLzxEncrypted,
+            31 => Self::Lz4,
             other => Self::Other(other),
         }
     }
@@ -80,6 +83,7 @@ impl ZipCompressionMethod {
             Self::Deflate => 8,
             Self::ForzaLzx => 21,
             Self::ForzaLzxEncrypted => 22,
+            Self::Lz4 => 31,
             Self::Other(raw) => raw,
         }
     }
@@ -133,19 +137,22 @@ pub struct ZipArchiveSummary {
     pub total_bytes: usize,
 }
 
-/// Single entry inside a ForzaTech `.minizip` (`PGZP`) streaming archive.
+/// Single entry inside a ForzaTech `.minizip` (`PGZP`) streaming archive. The archive holds no
+/// file names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MiniZipEntryInfo {
-    /// Relative byte offset inside its sub-chunk.
-    pub rel_offset: u32,
+    /// Byte offset of the data in the archive.
+    pub offset: u64,
+    /// Bytes that the data takes in the archive, without padding.
+    pub compressed_size: u64,
     /// Uncompressed size in bytes.
     pub uncompressed_size: u32,
     /// Decoded compression method (12-bit for v101+, 14-bit for v100).
     pub compression_method: ZipCompressionMethod,
-    /// Padding / extra flag bits extracted from the entry `flags` field.
-    pub flag_padding: u16,
-    /// Index of parent directory entry.
-    pub parent_dir_index: u16,
+    /// Zero bytes after the data, so that the next entry starts at a multiple of four.
+    pub padding: u16,
+    /// Index of the folder that the entry is in.
+    pub folder: u32,
 }
 
 /// Summary of an inspected ForzaTech `.minizip` (`PGZP`) container.
@@ -153,15 +160,15 @@ pub struct MiniZipEntryInfo {
 pub struct MiniZipSummary {
     /// Container version (typically `100` or `101`).
     pub version: u32,
-    /// Byte offset to the folder index array.
+    /// Byte offset of the folder table: how many entries lie before each folder.
     pub folder_indices_offset: u32,
     /// Number of directory file entries declared in the header.
     pub num_dir_entries: u32,
     /// Number of folders declared in the header.
     pub num_folders: u32,
-    /// Number of files grouped per streaming sub-chunk.
+    /// Number of entries in a block of the entry table.
     pub files_per_chunk: u32,
-    /// Number of streaming sub-chunks declared in the header.
+    /// Number of blocks in the entry table.
     pub num_sub_chunks: u32,
     /// Raw header flags.
     pub flags: u32,
@@ -605,8 +612,16 @@ fn is_suspicious_zip_path(path: &str) -> bool {
     path.split('/').any(|seg| seg == "..")
 }
 
-/// Parses a ForzaTech `.minizip` (`PGZP`) streaming archive header and entry table.
+/// Parses the header and the tables of a ForzaTech `.minizip` (`PGZP`) streaming archive.
+///
+/// The tables stand at the start, so `bytes` can be the first part of a large archive. After the
+/// header come the folder table and then the entries in blocks, each led by the 64-bit offset
+/// that its entries count from.
 pub fn parse_minizip(bytes: &[u8]) -> Result<MiniZipSummary, FormatError> {
+    let corrupt = |detail: String| FormatError::CorruptArchive {
+        context: "minizip.tables",
+        detail,
+    };
     let mut reader = ByteReader::new(bytes);
     let magic = reader.read_array::<4>("minizip.magic")?;
     if magic != MINIZIP_MAGIC {
@@ -645,59 +660,95 @@ pub fn parse_minizip(bytes: &[u8]) -> Result<MiniZipSummary, FormatError> {
         });
     }
 
-    // Validate folder index array bounds.
-    let folder_offset_usize = folder_indices_offset as usize;
-    if folder_offset_usize > bytes.len() {
-        return Err(FormatError::Truncated {
-            context: "minizip.folder_indices_offset",
-            offset: folder_offset_usize,
-            needed: 0,
-            available: bytes.len(),
-        });
+    let entry_count = num_dir_entries as usize;
+    if entry_count.div_ceil(files_per_chunk.max(1) as usize) != num_sub_chunks as usize {
+        return Err(corrupt(format!(
+            "{num_dir_entries} entries in blocks of {files_per_chunk} do not make {num_sub_chunks} blocks"
+        )));
     }
+
+    // How many entries lie before each folder, and at the end how many there are.
+    reader.set_position(folder_indices_offset as usize, "minizip.folders")?;
+    let folder_count = (num_folders as usize).saturating_add(1);
     let _ = checked_capacity(
-        num_folders as usize,
+        folder_count,
         4,
-        bytes.len().saturating_sub(folder_offset_usize),
+        reader.remaining(),
         MAX_MINIZIP_ENTRIES,
         "minizip.folders",
     )?;
-    if num_folders > 0 {
-        let folder_bytes =
-            (num_folders as usize)
-                .checked_mul(4)
-                .ok_or_else(|| FormatError::BoundsOverflow {
-                    context: "minizip.folders",
-                    detail: "folder index table byte length overflow".to_string(),
-                })?;
-        let _ = reader.slice_at(folder_offset_usize, folder_bytes, "minizip.folders")?;
+    let mut before = Vec::with_capacity(folder_count);
+    for _ in 0..folder_count {
+        before.push(reader.read_u32_le("minizip.folders")?);
     }
+    if before[0] != 0 || before[folder_count - 1] != num_dir_entries || !before.is_sorted() {
+        return Err(corrupt(
+            "the folder table does not count up to the number of entries".to_owned(),
+        ));
+    }
+    let start = reader.position().next_multiple_of(8);
+    reader.set_position(start, "minizip.entries")?;
 
     let entry_cap = checked_capacity(
-        num_dir_entries as usize,
+        entry_count,
         12,
         reader.remaining(),
         MAX_MINIZIP_ENTRIES,
         "minizip.entries",
     )?;
-    let mut entries = Vec::with_capacity(entry_cap);
-    for _ in 0..num_dir_entries {
+    let mut entries: Vec<MiniZipEntryInfo> = Vec::with_capacity(entry_cap);
+    let mut folder = 0usize;
+    let mut base = 0u64;
+    // One more round than there are entries: the last record only says where the data ends.
+    for index in 0..=entry_count {
+        let last = index == entry_count;
+        if !last && index % files_per_chunk as usize == 0 {
+            base = reader.read_u64_le("minizip.block.base")?;
+        }
+        if last && index == 0 {
+            break;
+        }
         let rel_offset = reader.read_u32_le("minizip.entry.rel_offset")?;
         let uncompressed_size = reader.read_u32_le("minizip.entry.uncompressed_size")?;
         let entry_flags = reader.read_u16_le("minizip.entry.flags")?;
-        let parent_dir_index = reader.read_u16_le("minizip.entry.parent_dir_index")?;
-
-        let (method_raw, flag_padding) = if version >= 101 {
+        let stored_folder = reader.read_u16_le("minizip.entry.folder")?;
+        let offset = base
+            .checked_add(u64::from(rel_offset))
+            .ok_or_else(|| corrupt(format!("the offset of entry {index} is too large")))?;
+        if let Some(previous) = entries.last_mut() {
+            previous.compressed_size = offset
+                .checked_sub(previous.offset)
+                .and_then(|n| n.checked_sub(u64::from(previous.padding)))
+                .ok_or_else(|| {
+                    corrupt(format!(
+                        "entry {index} starts before the one before it ends"
+                    ))
+                })?;
+        }
+        if last {
+            break;
+        }
+        while before[folder + 1] as usize <= index {
+            folder += 1;
+        }
+        // The archive keeps the low 16 bits only, and there can be more folders.
+        if folder & 0xFFFF != usize::from(stored_folder) {
+            return Err(corrupt(format!(
+                "entry {index} says folder {stored_folder}, the folder table says {folder}"
+            )));
+        }
+        let (method_raw, padding) = if version >= 101 {
             (entry_flags & 0x0FFF, entry_flags >> 12)
         } else {
             (entry_flags & 0x3FFF, entry_flags >> 14)
         };
         entries.push(MiniZipEntryInfo {
-            rel_offset,
+            offset,
+            compressed_size: 0,
             uncompressed_size,
             compression_method: ZipCompressionMethod::from_u16(method_raw),
-            flag_padding,
-            parent_dir_index,
+            padding,
+            folder: folder as u32,
         });
     }
 
@@ -868,7 +919,8 @@ fn validate_extractable_entry_meta(
                 ),
             });
         }
-        ZipCompressionMethod::Other(other) => {
+        ZipCompressionMethod::Lz4 | ZipCompressionMethod::Other(_) => {
+            let other = method.to_u16();
             if is_flag_encrypted {
                 return Err(FormatError::EncryptedNoKeys {
                     format: "zip",
@@ -1349,50 +1401,69 @@ pub fn build_synthetic_zip(
 
 /// Entry descriptor for [`build_synthetic_minizip`] test fixtures.
 #[derive(Debug, Clone, Copy)]
-pub struct SyntheticMiniZipEntry {
-    /// Relative byte offset inside its sub-chunk.
-    pub rel_offset: u32,
+pub struct SyntheticMiniZipEntry<'a> {
+    /// The bytes as they stand in the archive.
+    pub data: &'a [u8],
     /// Uncompressed size in bytes.
     pub uncompressed_size: u32,
     /// Compression method (`0`, `8`, `21`, `22`, etc.).
     pub method: u16,
-    /// Parent directory index.
-    pub parent_dir_index: u16,
 }
 
 /// Builds a structurally valid ForzaTech `.minizip` (`PGZP`) fixture (v100 or v101).
+/// `folders` says how many entries each folder holds.
 pub fn build_synthetic_minizip(
     version: u32,
     files_per_chunk: u32,
-    num_sub_chunks: u32,
     folders: &[u32],
-    entries: &[SyntheticMiniZipEntry],
+    entries: &[SyntheticMiniZipEntry<'_>],
 ) -> Vec<u8> {
-    let entries_bytes = entries.len() * 12;
-    let folder_indices_offset = (32 + entries_bytes) as u32;
-    let mut out = Vec::with_capacity(32 + entries_bytes + folders.len() * 4);
+    let per_block = files_per_chunk.max(1) as usize;
+    let blocks = entries.len().div_ceil(per_block);
+    let mut out = Vec::new();
     out.extend_from_slice(&MINIZIP_MAGIC);
-    out.extend_from_slice(&version.to_le_bytes());
-    out.extend_from_slice(&folder_indices_offset.to_le_bytes());
-    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
-    out.extend_from_slice(&(folders.len() as u32).to_le_bytes());
-    out.extend_from_slice(&files_per_chunk.to_le_bytes());
-    out.extend_from_slice(&num_sub_chunks.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes()); // flags
+    for word in [
+        version,
+        32,
+        entries.len() as u32,
+        folders.len() as u32,
+        files_per_chunk,
+        blocks as u32,
+        0,
+    ] {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    let mut before = 0u32;
+    out.extend_from_slice(&before.to_le_bytes());
+    let mut folder_of = Vec::new();
+    for (folder, &count) in folders.iter().enumerate() {
+        before += count;
+        out.extend_from_slice(&before.to_le_bytes());
+        folder_of.extend(std::iter::repeat_n(folder as u16, count as usize));
+    }
+    out.resize(out.len().next_multiple_of(8), 0);
 
-    for entry in entries {
-        let entry_flags = if version >= 101 {
-            entry.method & 0x0FFF
-        } else {
-            entry.method & 0x3FFF
-        };
-        out.extend_from_slice(&entry.rel_offset.to_le_bytes());
+    let mut data = Vec::new();
+    let data_start = (out.len() + blocks * 8 + (entries.len() + 1) * 12).next_multiple_of(8);
+    let mut base = 0usize;
+    for (index, entry) in entries.iter().enumerate() {
+        if index % per_block == 0 {
+            base = data.len();
+            out.extend_from_slice(&((data_start + base) as u64).to_le_bytes());
+        }
+        let padding = (entry.data.len().next_multiple_of(4) - entry.data.len()) as u16;
+        let shift = if version >= 101 { 12 } else { 14 };
+        out.extend_from_slice(&((data.len() - base) as u32).to_le_bytes());
         out.extend_from_slice(&entry.uncompressed_size.to_le_bytes());
-        out.extend_from_slice(&entry_flags.to_le_bytes());
-        out.extend_from_slice(&entry.parent_dir_index.to_le_bytes());
+        out.extend_from_slice(&(entry.method | padding << shift).to_le_bytes());
+        let folder = folder_of.get(index).copied().unwrap_or(0);
+        out.extend_from_slice(&folder.to_le_bytes());
+        data.extend_from_slice(entry.data);
+        data.resize(data.len() + usize::from(padding), 0);
     }
-    for &folder_idx in folders {
-        out.extend_from_slice(&folder_idx.to_le_bytes());
-    }
+    out.extend_from_slice(&((data.len() - base) as u32).to_le_bytes());
+    out.extend_from_slice(&[0; 8]);
+    out.resize(data_start, 0);
+    out.extend_from_slice(&data);
     out
 }

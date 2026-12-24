@@ -82,7 +82,7 @@ pub struct ArchiveSurvey {
     /// Entries listed in the directory.
     pub entries: usize,
     /// ZIP compression method number -> entries (0 store, 8 deflate, 21 Forza LZX,
-    /// 22 encrypted).
+    /// 22 encrypted, 31 LZ4).
     pub methods: BTreeMap<u16, usize>,
     /// Entries flagged as encrypted (method 22 or the general-purpose bit).
     pub encrypted: usize,
@@ -461,10 +461,11 @@ fn findings(s: &AssetSurvey) -> Vec<String> {
                 .to_owned(),
         );
     }
-    if s.archives
-        .iter()
-        .any(|a| a.methods.keys().any(|m| !matches!(*m, 0 | 8 | 21 | 22)))
-    {
+    if s.archives.iter().any(|a| {
+        a.methods
+            .keys()
+            .any(|m| !matches!(*m, 0 | 8 | 21 | 22 | 31))
+    }) {
         f.push("Some archive entries use an unknown compression method: see `methods`.".to_owned());
     }
     if s.modelbin.found > 0 && s.modelbin.sampled == 0 {
@@ -502,7 +503,8 @@ fn findings(s: &AssetSurvey) -> Vec<String> {
     f
 }
 
-/// Markdown summary, safe to paste into an issue: relative paths and counts only.
+/// Markdown summary, safe to paste into an issue: counts only. Archives are summed up, because
+/// their names are the game's own. The JSON report lists them one by one.
 #[must_use]
 pub fn to_markdown(s: &AssetSurvey) -> String {
     let mut md = String::new();
@@ -532,24 +534,30 @@ pub fn to_markdown(s: &AssetSurvey) -> String {
         let _ = writeln!(md, "### Archives\n");
         let _ = writeln!(
             md,
-            "| Archive | Kind | Entries | Methods | Encrypted |\n| :-- | :-- | --: | :-- | --: |"
+            "| Kind | Archives | Unreadable | Entries | Methods | Encrypted |\n| :-- | --: | --: | --: | :-- | --: |"
         );
+        let mut kinds: BTreeMap<&str, (usize, usize, ArchiveSurvey)> = BTreeMap::new();
         for a in &s.archives {
-            let methods = a
+            let (count, unreadable, sum) = kinds.entry(&a.kind).or_default();
+            *count += 1;
+            *unreadable += usize::from(a.error.is_some());
+            sum.entries += a.entries;
+            sum.encrypted += a.encrypted;
+            for (method, n) in &a.methods {
+                *sum.methods.entry(*method).or_default() += n;
+            }
+        }
+        for (kind, (count, unreadable, sum)) in &kinds {
+            let methods = sum
                 .methods
                 .iter()
                 .map(|(m, n)| format!("{m}: {n}"))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let err = a
-                .error
-                .as_deref()
-                .map(|e| format!(" ({e})"))
-                .unwrap_or_default();
             let _ = writeln!(
                 md,
-                "| `{}` | {} | {}{err} | {methods} | {} |",
-                a.path, a.kind, a.entries, a.encrypted
+                "| {kind} | {count} | {unreadable} | {} | {methods} | {} |",
+                sum.entries, sum.encrypted
             );
         }
         md.push('\n');
@@ -645,7 +653,8 @@ mod tests {
         assert_eq!(s.anti_cheat, vec!["EasyAntiCheat".to_owned()]);
         assert!(s.magics["exe"][0].starts_with("4D5A9000"));
         let md = to_markdown(&s);
-        assert!(md.contains("Media/Packages/Data.zip"));
+        assert!(md.contains("| zip | 1 | 0 | 2 | 0: 2 | 0 |"), "{md}");
+        assert!(!md.contains("Data.zip"), "no names of archives");
         assert!(
             !md.contains(&dir.path().to_string_lossy().to_string()),
             "no absolute paths in the report"

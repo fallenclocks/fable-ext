@@ -182,7 +182,7 @@ pub const CATALOG: &[CodeHelp] = &[
         ["Check the mod's Nexus page for an update, above all after a game update.",
          "If the page says the mod needs another mod, install that one too.",
          REPORT],
-        "The log line names the file and the reason. Check the target path against the game's files. FableExt can change `.bxml` and `.str` files that are loose or in a plain `.zip`; it cannot read encrypted files. For `.slt` databases, see `[database] live_patches`."),
+        "The log line names the file and the reason. Check the target path against the game's files. FableExt can change `.bxml`, binary `.xml` and `.str` files that are loose or in a plain `.zip`; it cannot read encrypted files. For `.slt` databases, see `[database] live_patches`."),
     help!("FX-W218", Author, "A mod's patch no longer fits the game's file",
         "The game's file does not look the way this patch expects, often because the game was updated. FableExt skipped that patch. The rest of the mod still works.",
         ["Check the mod's Nexus page for an update.", REPORT],

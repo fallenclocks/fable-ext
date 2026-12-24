@@ -22,7 +22,7 @@ use crate::modelbin::{
 use crate::reader::hex_encode;
 use crate::slt::{inspect_slt_bytes, inspect_slt_file, SltInspection, SQLITE_MAGIC};
 use crate::str_table::{
-    parse_str_table_summary, StrTableSummary, FSTR_MAGIC, LSB2_MAGIC, LSBL_MAGIC,
+    is_named_table, parse_str_table_summary, StrTableSummary, FSTR_MAGIC, LSB2_MAGIC, LSBL_MAGIC,
 };
 use crate::swatchbin::{
     inspect_swatchbin_file, parse_swatchbin, SwatchBinSummary, TXCB_MAGIC, TXCB_MAGIC_LE,
@@ -122,6 +122,10 @@ pub fn detect_format(bytes: &[u8], file_name_hint: Option<&str>) -> AssetFormat 
             }
             _ => {}
         }
+    }
+
+    if is_named_table(bytes) {
+        return AssetFormat::StrTable;
     }
 
     // Extension-assisted fallbacks for headerless, encrypted, or prefixed containers.
@@ -239,7 +243,11 @@ fn disambiguate_grub(bytes: &[u8], ext: Option<&str>) -> AssetFormat {
         .any(|t| matches!(t, b"Modl" | b"Mesh" | b"Skel"));
     let has_shader = tags
         .iter()
-        .any(|t| matches!(t, b"SHDR" | b"DXBC" | b"DXIL"));
+        .any(|t| matches!(t, b"SHDR" | b"DXBC" | b"DXIL"))
+        // The bundles of Forza Horizon 6: constant buffers, their variables and versions.
+        || [b"CBMP", b"VARS", b"VERS"]
+            .iter()
+            .all(|t| tags.contains(t));
     if ext.is_some_and(|e| e.eq_ignore_ascii_case("shaderbin")) || (has_shader && !has_model_core) {
         return AssetFormat::ShaderBin;
     }
@@ -253,6 +261,10 @@ fn disambiguate_grub(bytes: &[u8], ext: Option<&str>) -> AssetFormat {
         return AssetFormat::MaterialBin;
     }
 
+    // Particles and one more kind that nothing here reads.
+    if tags.iter().any(|t| matches!(t, b"PCLB" | b"MNCL")) && !has_model_core {
+        return AssetFormat::Unknown;
+    }
     AssetFormat::ModelBin
 }
 

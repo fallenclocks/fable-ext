@@ -150,7 +150,7 @@ Supported `fablex-formats` containers and tables:
 - `.swatchbin` / `.pb` (`TXCB` / `TXCH` DXGI texture metadata)
 - `.materialbin` / `.shaderbin` (`Grub`, `MATL`/`MATI`, `DXBC`, `SHDR`/`DXIL`)
 - `.bxml` (ForzaTech binary XML, shown as the typed patch view; see [Binary XML format](/reference/bxml-format/); `--trace` / `--diff` / `--write-preview`)
-- `.str` (`FSTR` / `LSBL` / `LSB2` localization tables)
+- `.str` (`FSTR` / `LSBL` / `LSB2` localization tables, and the tables of Forza Horizon 6)
 - `.zip` / `.minizip` (ZIP64, Forza LZX method `21` decoding, encrypted method `22` detection, `PGZP` streams)
 - `.slt` / SQLite 3 (schema inspector with clean TFIT-encryption detection)
 
@@ -328,7 +328,7 @@ fablex recon ./FableExtMods/_runtime/logs/recon.log --json
 fablex recon <install folder> --assets [--json] [--modelbin-samples 50] [--report-md survey.md]
 ```
 
-Read-only survey of a game install for release day: file types with their four-byte magics, `.zip` and `.minizip` archives with entry counts, compression methods (0 store, 8 deflate, 21 Forza LZX, 22 encrypted) and encrypted entries, a parsed sample of `.modelbin` meshes, `.slt` databases, middleware DLLs (DirectStorage, Streamline, upscalers, Steam) and anything that looks like anti-cheat. Archives are read through their central directory only. The report holds paths relative to the install folder and counts, never file contents or absolute paths, so the Markdown summary can go into an issue.
+Read-only survey of a game install for release day: file types with their four-byte magics, `.zip` and `.minizip` archives with entry counts, compression methods (0 store, 8 deflate, 21 Forza LZX, 22 encrypted, 31 LZ4) and encrypted entries, a parsed sample of `.modelbin` meshes, `.slt` databases, middleware DLLs (DirectStorage, Streamline, upscalers, Steam) and anything that looks like anti-cheat. Archives are read through their central directory only. The JSON report names every archive by its path in the install folder, so keep it to yourself. The Markdown summary only counts archives and can go into an issue. Neither holds file contents or absolute paths.
 
 ## `fablex bench`
 
@@ -351,7 +351,7 @@ fablex observations export <game folder> --exe <game.exe> --out <exchange.json> 
 fablex observations check <exchange.json> [--json]
 ```
 
-- `export` reads `.bxml`, `.str` (`FSTR`, `LSBL`, `LSB2`), unencrypted `.slt` schemas and the members of `.zip` packages, identified by structure rather than file name, and writes a `sledgehammer.observations/1` (or `/1.1` when archive members are present) exchange for `sledgehammer-discover index --observations`. The output must be outside the game folder. It holds game keys and text, so keep it private.
+- `export` reads `.bxml`, `.str` (`FSTR`, `LSBL`, `LSB2`, Forza Horizon 6), unencrypted `.slt` schemas and the members of `.zip` packages, identified by structure rather than file name, and writes a `sledgehammer.observations/1` (or `/1.1` when archive members are present) exchange for `sledgehammer-discover index --observations`. The output must be outside the game folder. It holds game keys and text, so keep it private.
 - `--rules` names which BXML tags and attributes carry keys (`{"domain": "quest", "bxml": [{"tag": "Choice", "key": "id", "facts": [{"attr": "action", "predicate": "requests"}]}], "languages": [{"prefix": "loc/en/", "language": "en"}]}`). `"domains": [{"prefix": "ui/", "domain": "ui"}]` gives files under a path their own domain (longest prefix wins; others use `domain`). Rules cannot report native bindings (`routes_to`, `calls`, `reads`, `writes`). `requests` and `content_only` always use the file's domain. `uses_selector` needs a `registry.width` scope such as `quest_vm.u16`; values are written as padded `0x` hex, and a value that is not a number fitting the width is left out and counted as `bad_selector`.
 - Unsupported input is counted by reason code, never named: `unsupported_format`, `encrypted`, `nested_archive`, `unsupported_compression`, `path_escape`, `too_large`, `byte_budget`, `fact_limit`, `depth_limit`, `field_too_long`, `malformed`. Encrypted members are never decrypted and nested archives are never expanded.
 - The export stays within what `sledgehammer-discover` accepts (65,536 sources plus records, 16 MiB). If the facts would not fit, or a byte or fact budget runs out, nothing is written and the command fails with `fact_limit`, `byte_budget` or `exchange_too_large`.

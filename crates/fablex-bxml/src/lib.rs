@@ -49,13 +49,15 @@ pub fn check_mods_dir_with_discovery(
         opts,
         |target, file| {
             let lower = target.to_ascii_lowercase();
-            let (kind, decode): (_, Decoder) = if lower.ends_with(".bxml") {
-                ("BXML", decode_bxml_asset)
-            } else if lower.ends_with(".str") {
-                ("STR", decode_str_asset)
-            } else {
-                return None;
-            };
+            // Forza Horizon 6 gives its binary XML the extension .xml.
+            let (kind, decode): (_, Decoder) =
+                if lower.ends_with(".bxml") || lower.ends_with(".xml") {
+                    ("BXML", decode_bxml_asset)
+                } else if lower.ends_with(".str") {
+                    ("STR", decode_str_asset)
+                } else {
+                    return None;
+                };
             Some(match file {
                 BaseFile::Mod(path) => {
                     read_regular_mod_asset(mods_dir, path, kind).and_then(|bytes| decode(&bytes))
@@ -115,7 +117,19 @@ fn read_regular_mod_asset(
     Ok(bytes)
 }
 
+/// Whether the first character after a byte order mark and spaces is `<`.
+fn is_text_xml(bytes: &[u8]) -> bool {
+    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    text.trim_ascii_start().starts_with(b"<")
+}
+
 fn decode_bxml_asset(bytes: &[u8]) -> Result<AuthoredBase, String> {
+    if !bytes.starts_with(&fablex_formats::bxml::BXML_MAGIC) && is_text_xml(bytes) {
+        return Err(
+            "it is plain XML text, and only binary XML can be patched. Replace the whole file"
+                .to_owned(),
+        );
+    }
     let base = BxmlDocument::from_bytes(bytes).map_err(|e| e.to_string())?;
     Ok(AuthoredBase {
         document: bxml_to_data_document(&base).map_err(|e| e.to_string())?,
@@ -129,6 +143,9 @@ fn decode_bxml_asset(bytes: &[u8]) -> Result<AuthoredBase, String> {
 
 fn decode_str_asset(bytes: &[u8]) -> Result<AuthoredBase, String> {
     let base = fablex_formats::StrTable::from_bytes(bytes).map_err(|e| e.to_string())?;
+    if let Some(name) = fablex_formats::named_table_name(bytes) {
+        return decode_named_table(name.to_owned(), &base);
+    }
     let encoding = match base.dialect {
         fablex_formats::StrFormatKind::FstrUtf8 => fablex_formats::StrEncoding::Utf8,
         fablex_formats::StrFormatKind::FstrUtf16Le => fablex_formats::StrEncoding::Utf16Le,
@@ -144,6 +161,34 @@ fn decode_str_asset(bytes: &[u8]) -> Result<AuthoredBase, String> {
         encode: Box::new(move |doc| {
             data_to_str_table(doc, encoding)
                 .and_then(|tbl| tbl.to_bytes(encoding).map_err(|e| e.to_string()))
+        }),
+    })
+}
+
+/// A table in the game's own format. Texts can change and entries can go. A new entry needs a hash
+/// that only the game can compute.
+fn decode_named_table(
+    name: String,
+    base: &fablex_formats::StrTable,
+) -> Result<AuthoredBase, String> {
+    let mut hashes = std::collections::HashMap::new();
+    for entry in &base.entries {
+        let key = entry.key.as_ref().ok_or("the table has no keys")?;
+        if hashes.insert(key.clone(), entry.key_hash).is_some() {
+            return Err(format!("the key '{key}' occurs twice"));
+        }
+    }
+    Ok(AuthoredBase {
+        document: str_table_to_data_document(base),
+        encode: Box::new(move |doc| {
+            let mut table = data_to_str_table(doc, fablex_formats::StrEncoding::Utf8)?;
+            for entry in &mut table.entries {
+                let key = entry.key.as_deref().unwrap_or_default();
+                entry.key_hash = *hashes.get(key).ok_or_else(|| {
+                    format!("'{key}' is not in the game's table, and FableExt cannot add new texts to it")
+                })?;
+            }
+            fablex_formats::encode_named_table(&name, &table.entries).map_err(|e| e.to_string())
         }),
     })
 }

@@ -253,7 +253,7 @@ If you change the table, run `regen`, `validate` and `readiness` again.
 
 ### Step 9: change one of the game's data files
 
-FableExt can apply a mod's patch to the game's own `.bxml` and `.str` files. No automatic test covers this in a real game, so check it once by hand before publishing.
+FableExt can apply a mod's patch to the game's own `.bxml`, binary `.xml` and `.str` files. No automatic test covers this in a real game, so check it once by hand before publishing.
 
 1. **Pick a file and a value you can see in the game**, such as a shop price. The install survey in `recon-summary.md` lists the archives. Look inside one, then at one file:
 

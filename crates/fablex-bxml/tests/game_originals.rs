@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use fablex_bridge_api::VPath;
 use fablex_bxml::{bxml_to_data_document, check_mods_dir, data_to_bxml_document};
-use fablex_formats::BxmlDocument;
+use fablex_formats::{encode_named_table, named_table_name, BxmlDocument, StrEntry, StrTable};
 use fablex_scene::check::{GameOriginal, GameOriginals};
 use fablex_scene::{
     DataDocument, DataNode, Diagnostic, ErrorCode, SceneCheckOptions, SceneCheckOutcome, TypedValue,
@@ -75,6 +75,99 @@ fn cost(outcome: &SceneCheckOutcome) -> TypedValue {
     let bytes = &outcome.patched_originals[&VPath::new(TARGET).unwrap()];
     let table = bxml_to_data_document(&BxmlDocument::from_bytes(bytes).unwrap()).unwrap();
     table.root.attributes["cost"].clone()
+}
+
+const TEXTS: &str = "Media/Text/EN.str";
+const COSTS: &str = "Media/Data/Costs.xml";
+
+fn on(target: &str, operations: &Value) -> Value {
+    json!({ "target": target, "operations": operations })
+}
+
+fn set(path: &str, text: &str) -> Value {
+    json!({ "op": "set", "path": path, "value": text })
+}
+
+fn texts() -> Vec<u8> {
+    let entry = |key: &str, key_hash, value: &str| StrEntry {
+        key_hash,
+        key: Some(key.into()),
+        value: value.into(),
+    };
+    let entries = [
+        entry("greet", 0x77, "Hello"),
+        entry("bye", 0x11, "Farewell"),
+    ];
+    encode_named_table("EN", &entries).unwrap()
+}
+
+#[test]
+fn a_named_text_table_keeps_its_hashes_when_patched() {
+    let tmp = tempfile::tempdir().unwrap();
+    let change = set("Strings/String[@id='bye']/@text", "So long, traveller");
+    patch(
+        tmp.path(),
+        "mod_a",
+        "t.patch.json",
+        on(TEXTS, &json!([change])),
+    );
+    let outcome = check(tmp.path(), Some(texts()));
+    assert!(
+        outcome.report.diagnostics.is_empty(),
+        "{:?}",
+        outcome.report.diagnostics
+    );
+    let bytes = &outcome.patched_originals[&VPath::new(TEXTS).unwrap()];
+    assert_eq!(named_table_name(bytes), Some("EN"));
+    let table = StrTable::from_bytes(bytes).unwrap();
+    let all: Vec<_> = table
+        .entries
+        .iter()
+        .map(|e| (e.key.as_deref().unwrap(), e.key_hash, e.value.as_str()))
+        .collect();
+    assert_eq!(
+        all,
+        [
+            ("greet", 0x77, "Hello"),
+            ("bye", 0x11, "So long, traveller")
+        ]
+    );
+}
+
+#[test]
+fn a_named_text_table_takes_no_new_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    let node = json!({ "tag": "String", "attrs": { "id": "new", "text": "x" } });
+    let append = json!({ "op": "append", "path": "Strings", "value": node });
+    patch(
+        tmp.path(),
+        "mod_a",
+        "t.patch.json",
+        on(TEXTS, &json!([append])),
+    );
+    let outcome = check(tmp.path(), Some(texts()));
+    let all = &outcome.report.diagnostics;
+    assert!(
+        all.iter()
+            .any(|d| format!("{d:?}").contains("cannot add new texts")),
+        "{all:?}"
+    );
+    assert!(outcome.patched_originals.is_empty());
+}
+
+#[test]
+fn a_binary_xml_is_patched_and_a_text_one_is_left_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let change = json!([add("Prices/@cost", 5)]);
+    patch(tmp.path(), "mod_a", "p.patch.json", on(COSTS, &change));
+    let outcome = check(tmp.path(), Some(prices()));
+    let bytes = &outcome.patched_originals[&VPath::new(COSTS).unwrap()];
+    let table = bxml_to_data_document(&BxmlDocument::from_bytes(bytes).unwrap()).unwrap();
+    assert_eq!(table.root.attributes["cost"], TypedValue::I32(105));
+
+    let outcome = check(tmp.path(), Some(b"<Prices cost=\"100\"/>".to_vec()));
+    assert_eq!(with_code(&outcome, ErrorCode::FxW217).len(), 1);
+    assert!(outcome.patched_originals.is_empty());
 }
 
 #[test]

@@ -68,7 +68,8 @@ pub use slt_plan::{
     SltPredicate, SltSqlParam, SltSqlStatement, SLT_PATCH_PLAN_SCHEMA,
 };
 pub use str_table::{
-    parse_str_table_summary, StrEncoding, StrEntry, StrFormatKind, StrTable, StrTableSummary,
+    encode_named_table, named_table_name, parse_str_table_summary, StrEncoding, StrEntry,
+    StrFormatKind, StrTable, StrTableSummary,
 };
 pub use swatchbin::{
     extract_swatchbin_payload, inspect_swatchbin_file, parse_swatchbin, DxgiFormat, SwatchBinSpec,
