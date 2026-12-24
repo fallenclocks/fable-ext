@@ -394,6 +394,16 @@ fn ids_in_a_dll_are_written_and_regenerated_with_the_dll() {
         assert_eq!(&after.ids[id], entry);
     }
 
+    // A DLL the table knows nothing about is an error, not an empty success.
+    std::fs::write(s("other.dll"), &bytes).unwrap();
+    let args = ["fablex", "addrlib", "scan", "--table", &table, "--exe"];
+    let cli = Cli::parse_from(args.into_iter().chain([s("other.dll").as_str()]));
+    let Commands::Addrlib(other) = cli.command else {
+        unreachable!()
+    };
+    let why = execute(&other).unwrap_err();
+    assert!(why.contains("no IDs in other.dll"), "{why}");
+
     let scan = ["addrlib", "scan"];
     assert_eq!(run(&[scan.as_slice(), &on_dll].concat()), ExitCode::SUCCESS);
     let patch = ["addrlib", "patch", "--steam-build-id", "7", "--write"];

@@ -206,7 +206,7 @@ Some games have their code in DLLs, and an EXE that only starts them. An ID of s
 - **`module`** is the file name of the DLL in lower case, without a folder. An ID without it is in the EXE.
 - **`module_builds`** is what `builds` is for the EXE. Each DLL goes by its own hash, because a patch can change a DLL and not the EXE.
 - **The commands take the DLL as `--exe`.** `addrlib find`, `scan`, `regen`, `patch` and `validate`, and `explore`, then look only at the IDs in that DLL, and `find --emit-id` writes `module` for you. After a patch, run `regen` for the EXE and for each DLL, so that every file has its build in the table.
-- **In the game**, FableExt looks for the DLL among those the game has loaded from its own folder when FableExt starts. It never loads one itself. If the DLL is not there yet, or its code cannot be read, only the IDs in it fail (`FX-E302`). Mods use such an ID like any other.
+- **In the game**, FableExt looks for the DLL by name among those the game has loaded when FableExt starts, in any folder but Windows' own and `FableExtMods`. It never loads one itself. If the DLL is not there yet, or its code cannot be read, only the IDs in it fail (`FX-E302`). Mods use such an ID like any other.
 - **An older FableExt refuses the table.** A table with `module` or `module_builds` is written with `"min_reader": 3`, because a version before that would look for the ID in the EXE. It then uses its bundled table. Tables without either are written as before.
 - **Not covered yet:** `addrlib readiness` and the [release evidence](#review-every-supported-build) check lifecycle IDs in the EXE only. One in a DLL is reported as `in_dll` and does not pass.
 

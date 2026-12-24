@@ -234,6 +234,11 @@ pub(super) fn run(
     report: Option<&Path>,
     json: bool,
 ) -> Result<ExitCode, String> {
+    if let Some(module) = exe.and_then(super::module_of) {
+        return Err(format!(
+            "readiness checks the game's EXE, not {module}. Use addrlib validate and scan for a DLL"
+        ));
+    }
     let bytes = read(path)?;
     let table = parse_table(path, &bytes)?;
     let binary = exe.map(read).transpose()?;

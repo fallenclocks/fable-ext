@@ -72,22 +72,26 @@ pub fn copy_main_module_image() -> Option<(Vec<u8>, u64)> {
     }
 }
 
-/// Copies the image of the library called `name` (lower case) that the running game loaded from
-/// `game_dir`, and returns it with its load base and its file. Never loads a library, and does not
-/// look under `mods_dir`. From then on the library stays loaded. `None` off Windows.
+/// Copies the image of the library called `name` (lower case) that the running game has loaded,
+/// and returns it with its load base and its file. A game can have its libraries in other folders
+/// than its EXE, so any folder counts but Windows' own and `mods_dir`. If there are several, the
+/// one under `exe_dir` is taken. Never loads a library. From then on the library stays loaded.
+/// `None` off Windows.
 #[must_use]
 pub fn copy_game_library(
-    game_dir: Option<&std::path::Path>,
+    exe_dir: Option<&std::path::Path>,
     mods_dir: &std::path::Path,
     name: &str,
 ) -> Option<(Vec<u8>, u64, std::path::PathBuf)> {
     #[cfg(all(windows, target_arch = "x86_64"))]
     {
-        win32::signatures::copy_game_library(game_dir, mods_dir, name)
+        let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let skip = [std::path::Path::new(&windows), mods_dir];
+        win32::signatures::copy_library(exe_dir, &skip, name)
     }
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     {
-        let _ = (game_dir, mods_dir, name);
+        let _ = (exe_dir, mods_dir, name);
         None
     }
 }

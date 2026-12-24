@@ -1761,12 +1761,12 @@ pub fn boot_for_runtime(
     drop(image);
     let exe = std::env::current_exe().ok();
     log.extend(host.resolve_libraries(mods_dir, &mut |name| {
-        let game_dir = exe.as_deref().and_then(Path::parent);
+        let exe_dir = exe.as_deref().and_then(Path::parent);
         let mut file = None;
         let (copy, _) = copy_readable_image(
             || {
                 let (image, base, path) =
-                    forzatech_bridge::copy_game_library(game_dir, mods_dir, name)?;
+                    forzatech_bridge::copy_game_library(exe_dir, mods_dir, name)?;
                 file = Some(path);
                 Some((image, base))
             },

@@ -216,6 +216,25 @@ pub(super) fn module_of(file: &Path) -> Option<String> {
     fablex_addrlib::table::is_valid_module_name(&name).then_some(name)
 }
 
+/// [`table_for`] for a command that needs IDs: an error when the table has none in the DLL.
+fn table_with_ids_for(table: &IdTable, file: &Path) -> Result<IdTable, String> {
+    let part = table_for(table.clone(), file);
+    match module_of(file) {
+        Some(module) if part.ids.is_empty() => {
+            let modules: Vec<&str> = table.modules().into_iter().collect();
+            Err(format!(
+                "the table has no IDs in {module}. DLLs it names: {}",
+                if modules.is_empty() {
+                    "none".to_owned()
+                } else {
+                    modules.join(", ")
+                }
+            ))
+        }
+        _ => Ok(part),
+    }
+}
+
 /// The table to use with `file`: all of it for an EXE, and the DLL's part for a DLL.
 pub(super) fn table_for(table: IdTable, file: &Path) -> IdTable {
     match module_of(file) {
@@ -283,7 +302,7 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
         AddrlibCommand::Validate { table, exe } => {
             let whole = load_table(table)?;
             if let Some(exe_path) = exe {
-                let t = table_for(whole.clone(), exe_path);
+                let t = table_with_ids_for(&whole, exe_path)?;
                 let bytes = read(exe_path)?;
                 let image = PeImage::from_file_bytes(&bytes).map_err(|e| e.to_string())?;
                 let sha = sha256_hex(&bytes);
@@ -307,6 +326,11 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
                         bad_rows.join("\n  ")
                     ));
                 }
+                println!(
+                    "{}: {} recorded offsets checked",
+                    module_of(exe_path).as_deref().unwrap_or("the EXE"),
+                    build.offsets.len()
+                );
             }
             println!(
                 "OK: {} IDs, {} known builds, table v{}",
@@ -325,7 +349,7 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         AddrlibCommand::Scan { table, exe, json } => {
-            let t = table_for(load_table(table)?, exe);
+            let t = table_with_ids_for(&load_table(table)?, exe)?;
             let bytes = read(exe)?;
             let image = PeImage::from_file_bytes(&bytes).map_err(|e| e.to_string())?;
             let sha = sha256_hex(&bytes);
@@ -365,7 +389,7 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
             report_json,
         } => {
             let whole = load_table(table)?;
-            let t = table_for(whole.clone(), exe);
+            let t = table_with_ids_for(&whole, exe)?;
             let bytes = read(exe)?;
             let image = PeImage::from_file_bytes(&bytes).map_err(|e| e.to_string())?;
             let build = NewBuild {
@@ -661,7 +685,7 @@ fn patch_cmd(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
         unreachable!("patch_cmd() is only called for AddrlibCommand::Patch");
     };
     let whole = load_table(table)?;
-    let t = table_for(whole.clone(), exe);
+    let t = table_with_ids_for(&whole, exe)?;
     // Reports are written even in a dry run. Reject a report aimed at the input.
     let source = table.canonicalize().map_err(|e| e.to_string())?;
     for path in [report_md, report_json].into_iter().flatten() {

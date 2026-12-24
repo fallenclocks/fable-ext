@@ -200,7 +200,13 @@ pub(crate) fn for_each_game_module(
     if let Some((image, base)) = copy_main_module_image() {
         visit("the game's EXE", &image, base);
     }
-    for (module, file) in game_libraries(game_dir, mods_dir) {
+    let Some(game_dir) = game_dir else {
+        return;
+    };
+    for (module, file) in loaded_libraries() {
+        if !is_inside(&file, game_dir) || is_inside(&file, mods_dir) {
+            continue;
+        }
         // SAFETY: Loaded a moment ago. A library the game unloads right now is skipped below
         // only if its header is gone, which start-up, the only caller, does not run into.
         if let Some((image, base)) = unsafe { copy_module_image(module) } {
@@ -210,19 +216,22 @@ pub(crate) fn for_each_game_module(
     }
 }
 
-/// The library called `name` that the game loaded from `game_dir`: its image, load base and file.
+/// The loaded library called `name`, unless it is under one of the folders in `skip`: its image,
+/// load base and file. If there are several, the one under `prefer` is taken.
 /// It stays loaded from here on, because hooks and addresses in it must stay valid.
-pub(crate) fn copy_game_library(
-    game_dir: Option<&Path>,
-    mods_dir: &Path,
+pub(crate) fn copy_library(
+    prefer: Option<&Path>,
+    skip: &[&Path],
     name: &str,
 ) -> Option<(Vec<u8>, u64, PathBuf)> {
-    let (_, file) = game_libraries(game_dir, mods_dir)
+    let (_, file) = loaded_libraries()
         .into_iter()
-        .find(|(_, file)| {
+        .filter(|(_, file)| {
             file.file_name()
                 .is_some_and(|f| f.to_string_lossy().to_lowercase() == name)
-        })?;
+                && !skip.iter().any(|dir| is_inside(file, dir))
+        })
+        .min_by_key(|(_, file)| !prefer.is_some_and(|dir| is_inside(file, dir)))?;
     let path: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
     let mut module = HMODULE::default();
     // SAFETY: `path` ends with a zero, and `module` is writable.
@@ -239,12 +248,17 @@ pub(crate) fn copy_game_library(
     Some((image, base, file))
 }
 
-/// Every library loaded from `game_dir` but not from `mods_dir`, with its file.
-fn game_libraries(game_dir: Option<&Path>, mods_dir: &Path) -> Vec<(HMODULE, PathBuf)> {
-    let mut found = Vec::new();
-    let Some(game_dir) = game_dir else {
-        return found;
-    };
+/// `true` when `file` is somewhere under `dir`.
+fn is_inside(file: &Path, dir: &Path) -> bool {
+    // Windows gives the paths of modules in the case of the call that loaded them.
+    let plain = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
+    plain(file)
+        .strip_prefix(plain(dir).trim_end_matches('\\'))
+        .is_some_and(|rest| rest.starts_with('\\'))
+}
+
+/// Every library of this process, with its file.
+fn loaded_libraries() -> Vec<(HMODULE, PathBuf)> {
     // SAFETY: A pseudo-handle for this process.
     let process = unsafe { GetCurrentProcess() };
     let mut modules = vec![HMODULE::default(); 1024];
@@ -252,24 +266,17 @@ fn game_libraries(game_dir: Option<&Path>, mods_dir: &Path) -> Vec<(HMODULE, Pat
     let mut needed = 0u32;
     // SAFETY: `modules` is writable for `size` bytes.
     if unsafe { EnumProcessModules(process, modules.as_mut_ptr(), size, &mut needed) }.is_err() {
-        return found;
+        return Vec::new();
     }
     modules.truncate(needed as usize / core::mem::size_of::<HMODULE>());
-    // Windows gives the paths of modules in the case of the call that loaded them.
-    let plain = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
-    let inside = |file: &str, dir: &Path| {
-        file.strip_prefix(plain(dir).trim_end_matches('\\'))
-            .is_some_and(|rest| rest.starts_with('\\'))
-    };
+    let mut found = Vec::new();
     // The first one is the EXE.
     for module in modules.into_iter().skip(1) {
         let mut buf = [0u16; 1024];
         // SAFETY: `module` is a loaded module and `buf` is writable.
         let len = unsafe { GetModuleFileNameW(Some(module), &mut buf) } as usize;
-        let file = Path::new(&OsString::from_wide(&buf[..len])).to_path_buf();
-        let name = plain(&file);
-        if len != 0 && inside(&name, game_dir) && !inside(&name, mods_dir) {
-            found.push((module, file));
+        if len != 0 {
+            found.push((module, PathBuf::from(OsString::from_wide(&buf[..len]))));
         }
     }
     found
@@ -340,21 +347,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_a_loaded_library_by_name_only_in_the_game_folder() {
-        // Windows' own folder stands for the game's: this library is always loaded.
+    fn finds_a_loaded_library_by_name_wherever_it_is() {
+        // This library of Windows is always loaded. Here Windows' folder is not skipped.
         let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
-        let mods = system.join("no-mods-here");
-        let find = |dir: &Path, name: &str| copy_game_library(Some(dir), &mods, name);
-
-        let (image, base, file) = find(&system, "kernel32.dll").expect("kernel32 is loaded");
+        let elsewhere = Path::new("C:\\game\\bin");
+        let (image, base, file) =
+            copy_library(Some(elsewhere), &[elsewhere], "kernel32.dll").expect("it is loaded");
         assert_eq!(&image[..2], b"MZ");
         // SAFETY: Only asks for the address of a loaded module.
         let module = unsafe { GetModuleHandleW(windows::core::w!("kernel32.dll")) }.unwrap();
         assert_eq!(base, module.0 as u64);
         assert!(file.is_file());
 
-        assert!(find(&system, "not-loaded.dll").is_none());
-        assert!(find(&system.join("drivers"), "kernel32.dll").is_none());
-        assert!(copy_game_library(Some(&system), &system, "kernel32.dll").is_none());
+        assert!(copy_library(None, &[], "not-loaded.dll").is_none());
+        assert!(copy_library(None, &[&system], "kernel32.dll").is_none());
+    }
+
+    #[test]
+    fn a_folder_with_a_similar_name_is_another_folder() {
+        let file = Path::new("C:\\Games\\One\\Bin\\core.dll");
+        assert!(is_inside(file, Path::new("c:/games/one")));
+        assert!(is_inside(file, Path::new("C:\\Games\\One\\")));
+        assert!(!is_inside(file, Path::new("C:\\Games\\On")));
     }
 }
