@@ -46,9 +46,9 @@ pub use actors::{
     ACTOR_TOPIC_PREFIX,
 };
 pub use actuators::{
-    adjust_gold_result, validate_actuator_request, ActuatorBridge, ActuatorKind, ActuatorOutcome,
-    ActuatorRefusalReason, ActuatorRequest, ActuatorStatus, PersistenceClass, MAX_GOLD_DELTA,
-    MAX_TOAST_BYTES,
+    adjust_gold_result, execute_gameplay_actuator, gameplay_actuators, validate_actuator_request,
+    ActuatorBridge, ActuatorKind, ActuatorOutcome, ActuatorRefusalReason, ActuatorRequest,
+    ActuatorStatus, PersistenceClass, GOLD_ITEM_ID, MAX_GOLD_DELTA, MAX_TOAST_BYTES,
 };
 pub use bridge::{EngineBridge, FableRpgBridge};
 pub use capabilities::{

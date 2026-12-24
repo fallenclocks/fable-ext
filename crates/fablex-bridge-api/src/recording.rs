@@ -865,9 +865,7 @@ fn request_refusal(op: &str, args: &JsonValue, message: &str) -> Option<BridgeEr
         "set_player_max_health" => number("max_health", validate_max_health),
         "set_damage_multiplier" => number("multiplier", validate_damage_multiplier),
         "AdjustGold" => match args["amount"].as_i64() {
-            Some(amount) => {
-                validate_item_count(u32::try_from(amount.unsigned_abs()).unwrap_or(u32::MAX)).err()
-            }
+            Some(amount) => crate::actuators::validate_gold_change(amount).err(),
             None => Some(BridgeError::InvalidArgument {
                 param: "amount",
                 reason: "expected integer".into(),
@@ -1349,6 +1347,7 @@ mod tests {
                     json!({"stat_id":"fable:missing", "value":2}),
                 ),
                 request(ActuatorKind::AdjustGold, json!({"amount":false})),
+                request(ActuatorKind::AdjustGold, json!({"amount":1_000_000})),
                 request(ActuatorKind::SetNpcAttitude, json!({})),
             ]
         };
