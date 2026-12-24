@@ -220,6 +220,9 @@ pub struct BootConfig {
     pub supervisor: SupervisorConfig,
     /// `[vfs] strict_format_check` (default `false`): refuse recognized ForzaTech containers with newer version bytes / TFIT-encrypted `.slt` instead of mounting with warning.
     pub vfs_strict_format_check: bool,
+    /// `[database] live_patches` (default `false`): mods may change values in the SQLite
+    /// databases the game has open, through hooks on the game's SQLite functions.
+    pub database_live_patches: bool,
 }
 
 /// Default rolling `.fablex.bak.N` backup count per save slot.
@@ -267,6 +270,7 @@ impl Default for BootConfig {
             pipeline_winners: BTreeMap::new(),
             supervisor: SupervisorConfig::default(),
             vfs_strict_format_check: false,
+            database_live_patches: false,
         }
     }
 }
@@ -443,6 +447,13 @@ impl BootConfig {
             .and_then(toml::Value::as_bool)
         {
             cfg.vfs_strict_format_check = strict;
+        }
+        if let Some(live) = val
+            .get("database")
+            .and_then(|v| v.get("live_patches"))
+            .and_then(toml::Value::as_bool)
+        {
+            cfg.database_live_patches = live;
         }
         cfg
     }
@@ -691,6 +702,13 @@ mod tests {
             let toml = format!("[boot]\ntick_source = \"{raw}\"\n");
             assert_eq!(BootConfig::parse(&toml).tick_source, expected, "{raw}");
         }
+    }
+
+    #[test]
+    fn live_database_patches_are_off_unless_switched_on() {
+        assert!(!BootConfig::default().database_live_patches);
+        assert!(!BootConfig::parse("[database]\nlive_patches = 1\n").database_live_patches);
+        assert!(BootConfig::parse("[database]\nlive_patches = true\n").database_live_patches);
     }
 
     #[test]

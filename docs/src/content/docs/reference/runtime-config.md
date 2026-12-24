@@ -153,6 +153,17 @@ suspend_frames = 600
 max_suspensions = 2
 forgive_frames = 36000
 
+[vfs]
+# true = refuse mod files whose container is a newer version than FableExt knows, or an
+# encrypted `.slt`. false = use them and warn (FX-W431).
+strict_format_check = false
+
+[database]
+# true = mods may change values in a SQLite database (`.slt`) while the game has it open.
+# This hooks four functions of the SQLite library inside the game, and only when a mod has
+# such a patch. Not tried in Fable yet. See architecture/runtime-asset-serving.
+live_patches = false
+
 [selftest]
 # Test beds only: run the in-game self-test from _selftest/plan.json and write
 # _runtime/selftest/results.jsonl. Written by the self-test script, never by players.

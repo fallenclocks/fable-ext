@@ -79,6 +79,7 @@ ALLOWED_DAG_EDGES: dict[str, frozenset[str]] = {
     "fablex-stage": frozenset(
         {
             "fablex-abi",
+            "fablex-formats",
             "fablex-sdk",
             "fablex-bridge-api",
             "fablex-scene",

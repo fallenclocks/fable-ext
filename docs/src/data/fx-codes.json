@@ -272,7 +272,7 @@
       "If the page says the mod needs another mod, install that one too.",
       "If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page."
     ],
-    "author_fix": "The log line names the file and the reason. Check the target path against the game's files. FableExt can change `.bxml` and `.str` files that are loose or in a plain `.zip`; it cannot read encrypted files.",
+    "author_fix": "The log line names the file and the reason. Check the target path against the game's files. FableExt can change `.bxml` and `.str` files that are loose or in a plain `.zip`; it cannot read encrypted files. For `.slt` databases, see `[database] live_patches`.",
     "audience": "author"
   },
   {

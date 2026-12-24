@@ -521,6 +521,11 @@ pub(super) fn remount_without_disabled(
         }
     }
     old_tx.undo();
+    if rt.boot_cfg.database_live_patches {
+        for event in super::start_database_patches(&rt.mods_dir, &isolated.outcome.database_plans) {
+            rt.log(&super::database_log_line(&event));
+        }
+    }
     let mut tx = TransactionLog::new();
     let build_key = rt
         .identity

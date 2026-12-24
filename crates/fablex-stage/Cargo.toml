@@ -35,6 +35,7 @@ fablex-scene.workspace = true
 fablex-script.workspace = true
 forzatech-bridge.workspace = true
 fablex-bxml.workspace = true
+fablex-formats.workspace = true
 fablex-settings-menu.workspace = true
 arc-swap.workspace = true
 serde.workspace = true
@@ -54,10 +55,12 @@ sledgehammer-io.workspace = true
 sledgehammer-seh.workspace = true
 sledgehammer-gate.workspace = true
 sledgehammer-rt.workspace = true
+# The `[database]` layer (src/game_db): finds the game's SQLite, and works out patches in ours.
+sledgehammer-scan.workspace = true
+rusqlite.workspace = true
 clap = { workspace = true, optional = true }
 
 [dev-dependencies]
-fablex-formats.workspace = true
 tempfile.workspace = true
 # Tests only: the mock actor world for the morph host tests. Dev-dependency features do not
 # reach the shipped DLL (resolver 2).
