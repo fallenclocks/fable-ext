@@ -62,7 +62,7 @@ fn run() {
         assert_eq!(cost(&open()), 100);
         shutdown_runtime();
 
-        let on = "[database]\nlive_patches = true\n";
+        let on = "[database]\nlive_patches = true\nlist_tables = true\n";
         let log = start(
             &mods,
             runtime,
@@ -83,6 +83,13 @@ fn run() {
             let rows = all.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
             let rows: Vec<(i64, i64)> = rows.map(Result::unwrap).collect();
             assert_eq!(rows, [(1, 250), (2, 80)]);
+            let listed = game_db::write_tables(&mods).unwrap().unwrap();
+            assert!(listed.message.starts_with("Listed 1 tables"), "{listed:?}");
+            let tables = fs::read_to_string(mods.join(game_db::TABLES_FILE)).unwrap();
+            assert!(
+                tables.contains("\"Cost\"") && !tables.contains("Sword"),
+                "{tables}"
+            );
             let events = game_db::take_events();
             assert!(
                 events

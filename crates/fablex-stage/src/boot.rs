@@ -223,6 +223,9 @@ pub struct BootConfig {
     /// `[database] live_patches` (default `false`): mods may change values in the SQLite
     /// databases the game has open, through hooks on the game's SQLite functions.
     pub database_live_patches: bool,
+    /// `[database] list_tables` (default `false`): for mod authors, note the names of the tables
+    /// and columns in the databases the game opens.
+    pub database_list_tables: bool,
 }
 
 /// Default rolling `.fablex.bak.N` backup count per save slot.
@@ -271,11 +274,18 @@ impl Default for BootConfig {
             supervisor: SupervisorConfig::default(),
             vfs_strict_format_check: false,
             database_live_patches: false,
+            database_list_tables: false,
         }
     }
 }
 
 impl BootConfig {
+    /// `true` when a `[database]` setting needs the game's SQLite.
+    #[must_use]
+    pub const fn uses_databases(&self) -> bool {
+        self.database_live_patches || self.database_list_tables
+    }
+
     /// Reads `<mods_dir>/_config/fablex.toml`; a missing or invalid file gives the defaults.
     #[must_use]
     pub fn load(mods_dir: &Path) -> Self {
@@ -454,6 +464,13 @@ impl BootConfig {
             .and_then(toml::Value::as_bool)
         {
             cfg.database_live_patches = live;
+        }
+        if let Some(list) = val
+            .get("database")
+            .and_then(|v| v.get("list_tables"))
+            .and_then(toml::Value::as_bool)
+        {
+            cfg.database_list_tables = list;
         }
         cfg
     }
@@ -709,6 +726,9 @@ mod tests {
         assert!(!BootConfig::default().database_live_patches);
         assert!(!BootConfig::parse("[database]\nlive_patches = 1\n").database_live_patches);
         assert!(BootConfig::parse("[database]\nlive_patches = true\n").database_live_patches);
+        assert!(!BootConfig::default().uses_databases());
+        let lists = BootConfig::parse("[database]\nlist_tables = true\n");
+        assert!(lists.uses_databases() && !lists.database_live_patches);
     }
 
     #[test]

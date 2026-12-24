@@ -163,6 +163,9 @@ strict_format_check = false
 # This hooks four functions of the SQLite library inside the game, and only when a mod has
 # such a patch. Not tried in Fable yet. See architecture/runtime-asset-serving.
 live_patches = false
+# For mod authors: true = write the names of the tables and columns in the databases the game
+# opens to _runtime/database/tables.json. Names, types and sizes only, never a value.
+list_tables = false
 
 [selftest]
 # Test beds only: run the in-game self-test from _selftest/plan.json and write

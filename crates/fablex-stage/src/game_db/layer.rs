@@ -12,6 +12,7 @@
 use core::ffi::{c_char, c_int, c_void};
 use std::cell::Cell as Flag;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -20,6 +21,7 @@ use fablex_scene::PatchPlan;
 use rusqlite::types::Value;
 
 use super::api::{text, Conn, Db, ExecCallback, Locked, SqliteApi, Stmt};
+use super::listing::{self, Database};
 use super::plan::{database_plans, Cell, DatabasePlan, Event};
 
 /// Largest table that is copied, in rows. A copy is made while the game waits.
@@ -89,6 +91,10 @@ struct Connection {
     /// Reads of a patched table to let pass before the next attempt.
     skip: u32,
     told_waiting: bool,
+    /// Queries started, counted while listing is on.
+    queries: u64,
+    /// The databases that were listed, with the version of their tables.
+    listed: Vec<(String, i64)>,
 }
 
 #[derive(Default)]
@@ -96,6 +102,9 @@ struct State {
     plans: Arc<Plans>,
     connections: HashMap<usize, Connection>,
     events: Vec<Event>,
+    /// The game's databases by target, and whether they changed since the last look.
+    databases: BTreeMap<String, Database>,
+    new_databases: bool,
 }
 
 /// The layer over the databases of one SQLite library.
@@ -103,6 +112,7 @@ pub struct Layer {
     api: SqliteApi,
     // Never held while SQLite runs: a thread can hold a connection's lock and wait for this one.
     state: Mutex<State>,
+    lists: AtomicBool,
 }
 
 impl std::fmt::Debug for Layer {
@@ -119,6 +129,7 @@ impl Layer {
         Self {
             api,
             state: Mutex::default(),
+            lists: AtomicBool::new(false),
         }
     }
 
@@ -136,6 +147,56 @@ impl Layer {
             databases,
         });
         push_events(&mut state, events);
+    }
+
+    /// Switches on or off that the names of the game's tables and columns are noted.
+    pub fn set_listing(&self, on: bool) {
+        self.lists.store(on, Ordering::Relaxed);
+    }
+
+    /// Every database noted so far, and whether one is new since the last call.
+    pub fn databases(&self) -> (bool, Vec<Database>) {
+        let mut state = self.state();
+        let new = std::mem::take(&mut state.new_databases);
+        (new, state.databases.values().cloned().collect())
+    }
+
+    /// Notes the tables of `db`, which the game is about to read, so it is open and unlocked.
+    /// Looks at the 1st, 2nd, 4th, 8th, … query, because a game can add tables later.
+    ///
+    /// # Safety
+    /// `db` must be an open connection of this library.
+    unsafe fn list(&self, db: Db) {
+        let known = {
+            let mut state = self.state();
+            let known = state.connections.entry(db as usize).or_default();
+            known.queries += 1;
+            if !known.queries.is_power_of_two() {
+                return;
+            }
+            known.listed.clone()
+        };
+        let Some(_inside) = Inside::enter() else {
+            return;
+        };
+        // SAFETY: `db` is open, and stays locked until the end of this function.
+        let (_locked, conn) = unsafe { (Locked::new(&self.api, db), Conn::new(&self.api, db)) };
+        // The game's own query reports what is wrong with the database, if anything.
+        let Ok(Some((listed, found))) = listing::read(conn, &known) else {
+            return;
+        };
+        let mut state = self.state();
+        if let Some(known) = state.connections.get_mut(&(db as usize)) {
+            known.listed = listed;
+        }
+        for database in found {
+            let old = state.databases.get(&database.target);
+            // An empty database in memory must not hide one with tables.
+            if old != Some(&database) && !(old.is_some() && database.tables.is_empty()) {
+                state.databases.insert(database.target.clone(), database);
+                state.new_databases = true;
+            }
+        }
     }
 
     /// Takes what there is to log.
@@ -161,6 +222,13 @@ impl Layer {
         // SAFETY: `stmt` is live, and so is its connection `db`.
         unsafe {
             let writes = (self.api.stmt_readonly)(stmt) == 0;
+            // Only before a query: an encrypted database must get its key before it is read.
+            if self.lists.load(Ordering::Relaxed)
+                && !db.is_null()
+                && text((self.api.sql)(stmt)).is_some_and(is_query)
+            {
+                self.list(db);
+            }
             self.before(db, writes, || text((self.api.sql)(stmt)));
         }
     }
@@ -538,6 +606,17 @@ fn copy_in_transaction(
     let mut room = MAX_BYTES;
     let mut tables = Vec::new();
     for table in &plan.tables {
+        if !conn
+            .rows(
+                "SELECT 1 FROM sqlite_temp_master WHERE name = ?1 COLLATE NOCASE",
+                &[Value::Text(table.clone())],
+            )?
+            .is_empty()
+        {
+            return Err(format!(
+                "the game has a temporary table '{table}' of its own"
+            ));
+        }
         let table = Table::read(conn, schema, table)?;
         table.fill_mirror(conn, schema, &mirror, &mut room)?;
         tables.push(table);
@@ -562,7 +641,7 @@ fn copy_in_transaction(
 }
 
 /// One of the game's tables.
-struct Table {
+pub(super) struct Table {
     name: String,
     /// `CREATE TABLE` without those two words.
     definition: String,
@@ -571,7 +650,7 @@ struct Table {
 }
 
 impl Table {
-    fn read(conn: Conn<'_>, schema: &str, name: &str) -> Result<Self, String> {
+    pub(super) fn read(conn: Conn<'_>, schema: &str, name: &str) -> Result<Self, String> {
         let sql = table_sql(conn, schema, name)?;
         let Some(definition) = sql.strip_prefix("CREATE TABLE ") else {
             return Err(if sql.is_empty() {
@@ -580,17 +659,6 @@ impl Table {
                 format!("'{name}' is not a plain table")
             });
         };
-        if !conn
-            .rows(
-                "SELECT 1 FROM sqlite_temp_master WHERE name = ?1 COLLATE NOCASE",
-                &[Value::Text(name.to_owned())],
-            )?
-            .is_empty()
-        {
-            return Err(format!(
-                "the game has a temporary table '{name}' of its own"
-            ));
-        }
         let (at, table) = (quoted(schema), quoted(name));
         // The copy cannot be linked to the tables the original is linked to, and SQLite would
         // then reject the game's next write to it.
@@ -788,7 +856,7 @@ impl Table {
 }
 
 /// The text that created a table, or an empty one when there is no such table.
-fn table_sql(conn: Conn<'_>, schema: &str, table: &str) -> Result<String, String> {
+pub(super) fn table_sql(conn: Conn<'_>, schema: &str, table: &str) -> Result<String, String> {
     let rows = conn.rows(
         &format!(
             "SELECT sql FROM {}.sqlite_master WHERE type = 'table' AND name = ?1",
@@ -811,7 +879,7 @@ fn remove_copies(conn: Conn<'_>, tables: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn quoted(name: &str) -> String {
+pub(super) fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
@@ -866,6 +934,16 @@ fn may_write(sql: &str) -> bool {
     ]
     .iter()
     .any(|word| mentions(sql, word))
+}
+
+/// `true` for a statement that reads rows.
+fn is_query(sql: &str) -> bool {
+    let sql = sql.trim_start().as_bytes();
+    let starts = |w: &[u8]| {
+        sql.get(..w.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(w))
+    };
+    starts(b"SELECT") || starts(b"WITH")
 }
 
 /// `true` for a statement that opens or closes a database on the connection.

@@ -85,7 +85,15 @@ Just before the game first reads a patched table, FableExt adds a temporary copy
 
 The game waits while a table is copied. A table of 150,000 rows took half a second, and tables of a few hundred rows took about a millisecond. After that the hooks cost well under a microsecond for each query.
 
-FableExt does not decrypt anything here either. It asks the game's own SQLite for rows, after the game has opened the database.
+If FableExt finds no SQLite library at start-up, it looks again for about a minute, in case the game unpacks its code or loads a library later.
+
+### Finding the tables
+
+Set `[database] list_tables = true` and start the game. FableExt writes `FableExtMods/_runtime/database/tables.json` with the target, tables and columns of every database the game reads. It holds names, types and the highest row number of each table, never a value from a row. `cannot_patch` says why a table can't be patched. Look at the file after the part of the game you want to mod has loaded, because a game can open more databases later.
+
+### Encrypted databases
+
+A game that encrypts its databases on disk has to open them itself to use them. FableExt works on the connection the game has opened, so patches and the table list work the same way. This was tried with SQLCipher, not with a commercial game. FableExt does not look for the key, does not save the key, and does not decrypt or copy a database file. Mods must not contain keys or decrypted game files either: ship the patch, not the data.
 
 ## Hook-path rules
 

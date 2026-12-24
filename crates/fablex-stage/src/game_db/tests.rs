@@ -604,3 +604,71 @@ fn threads_that_share_a_connection_all_read_the_new_value() {
         }
     });
 }
+
+#[test]
+fn the_tables_are_listed_without_their_values() {
+    let layer = Layer::new(api());
+    layer.set_listing(true);
+    let (_tmp, game) = Game::new(&layer);
+    game.exec("CREATE TABLE Fixed (Key TEXT PRIMARY KEY, V) WITHOUT ROWID");
+    game.rows("PRAGMA cache_size = 100"); // Not a query, so an encrypted file may have no key yet.
+    assert_eq!(layer.databases(), (false, Vec::new()));
+    game.rows("SELECT Town FROM Shops");
+    let (new, databases) = layer.databases();
+    assert!(new);
+    assert_eq!(databases.len(), 1);
+    assert_eq!(databases[0].target, "Game.slt");
+    let tables = &databases[0].tables;
+    let names: Vec<_> = tables
+        .iter()
+        .map(|t| (t.name.as_str(), t.last_row))
+        .collect();
+    let expected = [
+        ("Fixed", None),
+        ("Items", Some(12)),
+        ("Loose", Some(3)),
+        ("Shops", Some(2)),
+    ];
+    assert_eq!(names, expected);
+    assert!(tables[0]
+        .cannot_patch
+        .as_ref()
+        .unwrap()
+        .contains("no row numbers"));
+    let columns: Vec<_> = tables[1]
+        .columns
+        .iter()
+        .map(|c| (&*c.name, &*c.declared))
+        .collect();
+    assert_eq!(
+        columns[..3],
+        [("Id", "INTEGER"), ("Name", "TEXT"), ("Cost", "INTEGER")]
+    );
+    let text = serde_json::to_string(&databases).unwrap();
+    assert!(
+        !text.contains("Sword") && !text.contains("Bowerstone"),
+        "{text}"
+    );
+    game.rows("SELECT Town FROM Shops");
+    assert!(!layer.databases().0);
+}
+
+#[test]
+fn a_database_that_fills_later_is_listed_again() {
+    let layer = Layer::new(api());
+    layer.set_listing(true);
+    layer.set_plans(&cost_250());
+    let game = Game::open(&layer, Path::new(":memory:"));
+    game.rows("SELECT 1");
+    game.exec(SCHEMA);
+    for _ in 0..4 {
+        assert_eq!(game.rows(SWORD), "250");
+    }
+    let (_, databases) = layer.databases();
+    assert_eq!(databases.len(), 1);
+    assert_eq!(databases[0].tables.len(), 3, "{databases:?}");
+    assert!(
+        databases[0].tables.iter().all(|t| t.cannot_patch.is_none()),
+        "{databases:?}"
+    );
+}

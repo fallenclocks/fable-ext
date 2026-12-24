@@ -521,8 +521,9 @@ pub(super) fn remount_without_disabled(
         }
     }
     old_tx.undo();
-    if rt.boot_cfg.database_live_patches {
-        for event in super::start_database_patches(&rt.mods_dir, &isolated.outcome.database_plans) {
+    if rt.boot_cfg.uses_databases() {
+        let plans = isolated.outcome.database_plans.clone();
+        for event in super::start_databases(&rt.mods_dir, &rt.boot_cfg, plans) {
             rt.log(&super::database_log_line(&event));
         }
     }

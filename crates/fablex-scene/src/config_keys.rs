@@ -88,7 +88,7 @@ pub const KNOWN_SETTINGS: &[(&str, &[&str])] = &[
         ],
     ),
     ("vfs", &["strict_format_check"]),
-    ("database", &["live_patches"]),
+    ("database", &["live_patches", "list_tables"]),
     ("selftest", &["enabled", "plan"]),
 ];
 

@@ -10,6 +10,7 @@
 
 mod api;
 mod layer;
+mod listing;
 mod plan;
 #[cfg(test)]
 mod tests;
@@ -17,8 +18,9 @@ mod tests;
 use core::ffi::{c_char, c_int, c_void};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use fablex_addrlib::PeImage;
 use fablex_bridge_api::VPath;
@@ -26,6 +28,7 @@ use fablex_scene::PatchPlan;
 
 pub use api::{Db, ExecCallback, SqliteApi, Stmt};
 pub use layer::{Forgotten, Layer, MAX_BYTES, MAX_ROWS};
+pub use listing::{Database, ListedColumn, ListedTable};
 pub use plan::Event;
 
 use crate::addressing::HookBackend;
@@ -44,6 +47,22 @@ struct Installed {
 static INSTALLED: [OnceLock<Installed>; MAX_LIBRARIES] = [const { OnceLock::new() }; MAX_LIBRARIES];
 /// Keeps two starts from installing at once.
 static STARTING: Mutex<()> = Mutex::new(());
+/// Goes up with every start and stop, so an old search knows that it is no longer wanted.
+static RUN: AtomicU64 = AtomicU64::new(0);
+/// What a later search found, for [`take_events`].
+static LATE_EVENTS: Mutex<Vec<Event>> = Mutex::new(Vec::new());
+
+/// Pauses before looking for SQLite again. A protected game can unpack its code, and any game
+/// can load a library, some time after FableExt starts.
+const LOOK_AGAIN: [Duration; 4] = [
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(45),
+];
+
+/// The names of the game's tables go here, under `FableExtMods/`.
+pub const TABLES_FILE: &str = "_runtime/database/tables.json";
 
 fn installed() -> impl Iterator<Item = &'static Installed> {
     INSTALLED.iter().filter_map(OnceLock::get)
@@ -134,64 +153,126 @@ fn install(mut api: SqliteApi, backend: &dyn HookBackend) -> Result<(), String> 
     Ok(())
 }
 
-/// Starts changing the databases in `plans`, or follows new plans. `backend` is `None` when the
+/// What the player and the mods ask of the layer.
+#[derive(Debug, Clone, Default)]
+pub struct Wanted {
+    /// `[database] live_patches`: the changes of the mods.
+    pub plans: BTreeMap<VPath, PatchPlan>,
+    /// `[database] list_tables`: note the names of the game's tables.
+    pub list_tables: bool,
+}
+
+impl Wanted {
+    fn nothing(&self) -> bool {
+        self.plans.is_empty() && !self.list_tables
+    }
+
+    /// Says that nothing of this happens.
+    fn refused(&self, why: &str) -> Event {
+        let mods: std::collections::BTreeSet<String> = self
+            .plans
+            .values()
+            .flat_map(|p| p.cells.iter().flat_map(|c| &c.contributions))
+            .map(|c| c.mod_id.clone())
+            .collect();
+        let targets: Vec<&str> = self.plans.keys().map(VPath::as_str).collect();
+        let what = if targets.is_empty() {
+            "The game's tables cannot be listed".to_owned()
+        } else {
+            format!("Patches of {} do nothing", targets.join(", "))
+        };
+        Event::unchanged(format!("{what}, because {why}"), mods.into_iter().collect())
+    }
+}
+
+/// Starts doing what is `wanted`, or follows a new set of patches. `backend` is `None` when the
 /// player does not allow hooks in the game's code. Returns what to log.
-pub fn start(
-    mods_dir: &Path,
-    plans: &BTreeMap<VPath, PatchPlan>,
-    backend: Option<&dyn HookBackend>,
-) -> Vec<Event> {
+pub fn start(mods_dir: &Path, wanted: Wanted, backend: Option<Box<dyn HookBackend>>) -> Vec<Event> {
     let _starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
-    if plans.is_empty() {
-        set_plans(plans);
+    let run = RUN.fetch_add(1, Ordering::AcqRel) + 1;
+    if wanted.nothing() {
+        follow(&wanted);
         return Vec::new();
     }
-    let nothing = |why: &str| {
-        let mods = plans.values().flat_map(|p| {
-            let cells = p.cells.iter().flat_map(|c| &c.contributions);
-            cells.map(|c| c.mod_id.clone())
-        });
-        let targets: Vec<&str> = plans.keys().map(VPath::as_str).collect();
-        Event::unchanged(
-            format!(
-                "Patches of {} do nothing, because {why}",
-                targets.join(", ")
-            ),
-            mods.collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .collect(),
-        )
-    };
     let Some(backend) = backend else {
-        return vec![nothing(
-            "hooks in the game's code are switched off (`[safety] block_game_hooks`)",
-        )];
+        return vec![wanted
+            .refused("hooks in the game's code are switched off (`[safety] block_game_hooks`)")];
     };
     let mut events = Vec::new();
+    let looked_at = look(mods_dir, &*backend, &mut events);
+    if installed().next().is_some() {
+        events.extend(switch_on(&wanted, &*backend));
+    } else if looked_at == 0 {
+        events.push(wanted.refused(NOT_FOUND));
+    } else {
+        events.push(Event::info(
+            "Found no SQLite library in the game yet. Looking again while it loads".to_owned(),
+        ));
+        let mods_dir = mods_dir.to_path_buf();
+        let search = move || look_later(run, &mods_dir, &wanted, &*backend);
+        let thread = std::thread::Builder::new().name("fablex-find-sqlite".to_owned());
+        if let Err(why) = thread.spawn(search) {
+            events.push(Event::info(format!("Cannot look again: {why}")));
+        }
+    }
+    events
+}
+
+const NOT_FOUND: &str = "FableExt found no SQLite library in the game";
+
+/// Looks through the game's modules, unless a library was found before. Returns their number.
+fn look(mods_dir: &Path, backend: &dyn HookBackend, events: &mut Vec<Event>) -> usize {
+    let mut modules = 0;
     if installed().next().is_none() {
-        let game_dir = std::env::current_exe()
-            .ok()
-            .and_then(|exe| Some(exe.parent()?.to_path_buf()));
+        let exe = std::env::current_exe().ok();
         forzatech_bridge::for_each_game_module(
-            game_dir.as_deref(),
+            exe.as_deref().and_then(Path::parent),
             mods_dir,
             &mut |module, image, base| {
-                find_and_install(module, image, base, backend, &mut events);
+                modules += 1;
+                find_and_install(module, image, base, backend, events);
             },
         );
     }
-    if installed().next().is_none() {
-        events.push(nothing("FableExt found no SQLite library in the game"));
-        return events;
+    modules
+}
+
+fn look_later(run: u64, mods_dir: &Path, wanted: &Wanted, backend: &dyn HookBackend) {
+    let late = |events: Vec<Event>| {
+        let mut all = LATE_EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+        all.extend(events);
+    };
+    for pause in LOOK_AGAIN {
+        std::thread::sleep(pause);
+        let _starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+        if RUN.load(Ordering::Acquire) != run {
+            return;
+        }
+        let mut events = Vec::new();
+        look(mods_dir, backend, &mut events);
+        let found = installed().next().is_some();
+        if found {
+            events.extend(switch_on(wanted, backend));
+        }
+        late(events);
+        if found {
+            return;
+        }
     }
-    set_plans(plans);
+    late(vec![wanted.refused(NOT_FOUND)]);
+}
+
+/// Gives every library found its work, and switches the hooks on.
+fn switch_on(wanted: &Wanted, backend: &dyn HookBackend) -> Vec<Event> {
+    follow(wanted);
+    let mut events = Vec::new();
     for hooked in installed() {
         let on: Result<(), String> = hooked.targets.iter().try_for_each(|t| backend.enable(*t));
         if let Err(why) = on {
             for target in hooked.targets {
                 let _ = backend.disable(target);
             }
-            events.push(nothing(&format!("the hooks failed: {why}")));
+            events.push(wanted.refused(&format!("the hooks failed: {why}")));
         }
     }
     events
@@ -226,23 +307,56 @@ fn find_and_install(
     }
 }
 
-/// Follows a new set of patches, such as after a mod was switched off.
-pub fn set_plans(plans: &BTreeMap<VPath, PatchPlan>) {
+fn follow(wanted: &Wanted) {
     for hooked in installed() {
-        hooked.layer.set_plans(plans);
+        hooked.layer.set_plans(&wanted.plans);
+        hooked.layer.set_listing(wanted.list_tables);
     }
 }
 
 /// What happened since the last call, for the log.
 #[must_use]
 pub fn take_events() -> Vec<Event> {
-    installed().flat_map(|i| i.layer.take_events()).collect()
+    let late = std::mem::take(&mut *LATE_EVENTS.lock().unwrap_or_else(|e| e.into_inner()));
+    let layers = installed().flat_map(|i| i.layer.take_events());
+    late.into_iter().chain(layers).collect()
+}
+
+/// Writes [`TABLES_FILE`] when the game opened a database that is not in it yet.
+///
+/// # Errors
+/// Says why the file cannot be written.
+pub fn write_tables(mods_dir: &Path) -> Result<Option<Event>, String> {
+    let mut new = false;
+    let mut databases = Vec::new();
+    for hooked in installed() {
+        let (more, found) = hooked.layer.databases();
+        new |= more;
+        databases.extend(found);
+    }
+    if !new {
+        return Ok(None);
+    }
+    let file = mods_dir.join(TABLES_FILE);
+    let text = serde_json::to_string_pretty(&serde_json::json!({ "databases": databases }))
+        .map_err(|e| e.to_string())?;
+    let write = || {
+        std::fs::create_dir_all(file.parent().unwrap_or(mods_dir))?;
+        std::fs::write(&file, text)
+    };
+    write().map_err(|e| format!("{TABLES_FILE} cannot be written: {e}"))?;
+    let tables: usize = databases.iter().map(|d| d.tables.len()).sum();
+    Ok(Some(Event::info(format!(
+        "Listed {tables} tables of {} databases in {TABLES_FILE}",
+        databases.len()
+    ))))
 }
 
 /// Switches the hooks off. Copies that are in place stay until the game closes the connection.
 pub fn stop(backend: &dyn HookBackend) {
     let _starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
-    set_plans(&BTreeMap::new());
+    RUN.fetch_add(1, Ordering::AcqRel);
+    follow(&Wanted::default());
     for target in installed().flat_map(|i| i.targets) {
         let _ = backend.disable(target);
     }

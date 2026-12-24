@@ -19,7 +19,7 @@ pub struct Event {
 }
 
 impl Event {
-    pub(super) fn info(message: String) -> Self {
+    pub(crate) fn info(message: String) -> Self {
         Self {
             code: None,
             message,
