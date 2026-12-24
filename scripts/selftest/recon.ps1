@@ -26,8 +26,9 @@
   local\recon\<run>\:
     A step is "ok", "failed", "skipped", or "check": it ran, but look at its result.
     recon-summary.md   SAFE TO PASTE into an issue or pull request: build ID, short
-                       hash, timings, counts and findings. No strings, bytes or paths
-                       from the game, no absolute paths.
+                       hash, timings, counts and findings. No strings or bytes from the
+                       game and no absolute paths. It does name files in the
+                       install folder: the EXE, middleware DLLs, archives.
     candidates.md      LOCAL ONLY: the game's own strings and RVAs for the lifecycle
                        candidates. Use it to pick IDs; do not post it.
     fablex-ids.sample.json, fablex-ids.candidates.json, pe.json, assets.json, assets.md, selfcheck.json
@@ -232,8 +233,9 @@ Invoke-Step 'tools' 'Prove the ID tools on this EXE' {
         [void]$Findings.Add("The main EXE has only $functions functions, so the game's code is probably in a DLL. The ID steps below looked at the wrong file, and the ID table can only name addresses in the main EXE.")
         [void]$NextSteps.Add('Find the DLL with the game''s code (sledgehammer-discover first-look), then open an issue: FableExt needs IDs that name a DLL before a table can work for this game.')
         # File names stay on this screen: the summary is meant for pasting.
-        Write-Bad 'The main EXE only starts the game. Largest DLLs in the install folder:'
+        Write-Bad 'The main EXE only starts the game. Largest DLLs outside the engine and its plugins:'
         Get-ChildItem -LiteralPath $GameDir -Filter '*.dll' -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName.Substring($GameDir.TrimEnd('\').Length) -notmatch '\\(Engine|ThirdParty|Plugins|Redist|Redistributables)\\' } |
             Sort-Object Length -Descending | Select-Object -First 5 |
             ForEach-Object { Write-Host ("      {0,7:N1} MB  {1}" -f ($_.Length / 1MB), $_.FullName.Substring($GameDir.TrimEnd('\').Length + 1)) }
     }
@@ -303,7 +305,12 @@ Invoke-Step 'ids' 'Search for the lifecycle functions' {
         $all += $fns.Count
     }
     Set-Content -LiteralPath (Join-Path $runDir 'candidates.md') -Value ($lines -join "`n") -Encoding utf8
-    [void]$NextSteps.Add('Pick the lifecycle functions from candidates.md (local only), emit them into the candidate table, and confirm them in game (Release-Day Runbook, step 8).')
+    if ($all -gt 0 -and -not $CodeElsewhere -and -not $CodeClosed) {
+        [void]$NextSteps.Add('Pick the lifecycle functions from candidates.md (local only), emit them into the candidate table, and confirm them in game (Release-Day Runbook, step 8).')
+    }
+    elseif (-not $CodeElsewhere -and -not $CodeClosed) {
+        [void]$NextSteps.Add("No candidate was found: add search terms under Recon.Grep in games\$Game.psd1 and run this again.")
+    }
     # Nothing found is no success, and neither is a search in the wrong file.
     @{ Status = $(if ($all -eq 0 -or $CodeElsewhere -or $CodeClosed) { 'check' } else { 'ok' }); Note = ($counts -join ', ') + ' candidate functions' }
 }

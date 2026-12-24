@@ -126,7 +126,7 @@ About 20 minutes.
    ```
 
 2. **Read the findings before anything is loaded into the game.** If they name an anti-cheat, or the EXE has no exception directory, stop here and look into it first (#114). A double-click on `Run-Recon-Fable.cmd` goes straight on to the self-test, so use the command above on this day.
-3. Paste `recon-summary.md` into the tracking issue (#238). It is on the clipboard and holds no strings, bytes or paths from the game.
+3. Paste `recon-summary.md` into the tracking issue (#238). It is on the clipboard and holds no strings or bytes from the game and no absolute paths. It names some files in the install folder, such as DLLs and archives.
 
 ### Step 3: run the self-test
 
