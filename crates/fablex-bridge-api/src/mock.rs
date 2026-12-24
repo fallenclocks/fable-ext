@@ -975,6 +975,7 @@ pub struct MockEngineBridge {
     combat: MockCombatBridge,
     world: MockWorldBridge,
     gameplay: Option<InMemoryGameplayBridge>,
+    records: Option<crate::records::InMemoryWorldRecords>,
     content: Option<crate::content::MockContentBridge>,
     cosave_isolation: AtomicBool,
     capabilities: RwLock<CapabilitySet>,
@@ -1062,6 +1063,7 @@ impl MockEngineBridge {
             combat: MockCombatBridge::default(),
             world: MockWorldBridge::default(),
             gameplay: None,
+            records: None,
             content: None,
             cosave_isolation: AtomicBool::new(false),
             capabilities: RwLock::new(CapabilitySet::new()),
@@ -1131,6 +1133,13 @@ impl MockEngineBridge {
         caps.insert(crate::actuators::ActuatorKind::SpawnItem.capability_name());
         caps.insert(crate::actuators::ActuatorKind::ModifyStat.capability_name());
         self.set_capabilities(caps);
+        self
+    }
+
+    /// Attaches `records`, so [`EngineBridge::query_records`] returns `Some`.
+    #[must_use]
+    pub fn with_records(mut self, records: crate::records::InMemoryWorldRecords) -> Self {
+        self.records = Some(records);
         self
     }
 
@@ -1527,6 +1536,12 @@ impl EngineBridge for MockEngineBridge {
         self.actors
             .as_ref()
             .map(|w| w as &dyn crate::actors::ActorWorld)
+    }
+
+    fn query_records(&self) -> Option<&dyn crate::records::WorldRecords> {
+        self.records
+            .as_ref()
+            .map(|r| r as &dyn crate::records::WorldRecords)
     }
 
     fn query_actuators(&self) -> Option<&dyn crate::actuators::ActuatorBridge> {

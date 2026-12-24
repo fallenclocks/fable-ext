@@ -9,7 +9,7 @@ use fablex_bridge_api::{
     execute_gameplay_actuator, gameplay_actuators, ActuatorBridge, ActuatorKind, BridgeError,
     BridgeResult, BytePattern, CallbackFn, CallbackHandle, CapabilitySet, EngineBridge,
     FableRpgBridge, FableUiBridge, GameBuildInfo, GameplayBridge, HookContext, HookControl,
-    HookPoint, OverlayUiRegistry, OverrideHandle, OverrideSource, VPath,
+    HookPoint, OverlayUiRegistry, OverrideHandle, OverrideSource, VPath, WorldRecords,
 };
 
 use crate::config::{emit_safe_mode_fx_e310, BridgeConfig};
@@ -23,6 +23,15 @@ use crate::win32::WindowsRuntime;
 
 /// The gameplay functions given to [`ForzaTechBridge::install_gameplay`].
 struct InstalledGameplay(Box<dyn GameplayBridge>);
+
+/// The reader given to [`ForzaTechBridge::install_records`].
+struct InstalledRecords(Box<dyn WorldRecords>);
+
+impl std::fmt::Debug for InstalledRecords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InstalledRecords")
+    }
+}
 
 impl std::fmt::Debug for InstalledGameplay {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -54,6 +63,7 @@ pub struct ForzaTechBridge {
     next_callback_id: AtomicU64,
     /// Set once per bridge, when the ID table has gameplay recipes that work on this build.
     gameplay: std::sync::OnceLock<InstalledGameplay>,
+    records: std::sync::OnceLock<InstalledRecords>,
     #[cfg(all(windows, target_arch = "x86_64"))]
     win32: Option<WindowsRuntime>,
 }
@@ -106,6 +116,7 @@ impl ForzaTechBridge {
             multiplexers: Mutex::new(HashMap::new()),
             next_callback_id: AtomicU64::new(1),
             gameplay: std::sync::OnceLock::new(),
+            records: std::sync::OnceLock::new(),
             #[cfg(all(windows, target_arch = "x86_64"))]
             win32,
         }
@@ -116,6 +127,11 @@ impl ForzaTechBridge {
     /// Returns `false`, changing nothing, when they were already installed.
     pub fn install_gameplay(&self, gameplay: Box<dyn GameplayBridge>) -> bool {
         self.gameplay.set(InstalledGameplay(gameplay)).is_ok()
+    }
+
+    /// Installs the reader of residents and settlements, like [`Self::install_gameplay`].
+    pub fn install_records(&self, records: Box<dyn WorldRecords>) -> bool {
+        self.records.set(InstalledRecords(records)).is_ok()
     }
 
     /// Returns the active [`BridgeConfig`].
@@ -328,6 +344,10 @@ impl EngineBridge for ForzaTechBridge {
 
     fn query_gameplay(&self) -> Option<&dyn GameplayBridge> {
         self.gameplay.get().map(|g| g.0.as_ref())
+    }
+
+    fn query_records(&self) -> Option<&dyn WorldRecords> {
+        self.records.get().map(|r| r.0.as_ref())
     }
 
     fn query_rpg_domain(&self) -> Option<&dyn FableRpgBridge> {

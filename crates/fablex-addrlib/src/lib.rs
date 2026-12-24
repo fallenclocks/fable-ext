@@ -40,6 +40,7 @@ pub mod installed;
 pub mod mockworld;
 #[cfg(feature = "patch-tools")]
 pub mod patch;
+pub mod records;
 #[cfg(feature = "patch-tools")]
 pub mod regen;
 pub mod resolver;
@@ -86,6 +87,7 @@ pub use mockworld::{MockAddressing, MockWorld};
 #[cfg(feature = "patch-tools")]
 pub use patch::{patch, Accept, ApplyPolicy, PatchOptions, PatchReport, PatchStatus};
 pub use pe::{CodeState, PeImage, PeLayout, PeSection, RuntimeFunction};
+pub use records::{RecordBindings, TableRecords};
 #[cfg(feature = "patch-tools")]
 pub use regen::{regenerate, DiffEntry, DiffReport, DiffStatus, NewBuild};
 pub use resolver::{

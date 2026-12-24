@@ -1572,8 +1572,11 @@ pub(crate) fn stage0_armed(
     let (content, content_ledger) =
         register_mod_content(&mods_dir, cw, content_reg, bridge.as_ref());
     crate::addressing::set_active(Some(Arc::clone(&addressing)));
-    // Gameplay functions the ID table has recipes for (`fablex.player`, `fablex.inventory`).
-    for line in install_table_gameplay(&bridge, &addressing) {
+    // What the ID table has recipes for: gameplay functions (`fablex.player`) and records
+    // (`fablex.residents`).
+    let gameplay_lines = install_table_gameplay(&bridge, &addressing);
+    let record_lines = install_table_records(&bridge, &addressing);
+    for line in gameplay_lines.into_iter().chain(record_lines) {
         emit_log(
             &mods_dir,
             cw,
@@ -1792,6 +1795,39 @@ fn install_table_gameplay(
     );
     if let Some(gameplay) = gameplay {
         bridge.install_gameplay(Box::new(gameplay));
+    }
+    lines
+}
+
+/// Gives `bridge` the residents and settlements the ID table describes on this build.
+/// Returns the log lines saying which are on and why others are off.
+fn install_table_records(
+    bridge: &ForzaTechBridge,
+    addressing: &Arc<crate::addressing::AddressingHost>,
+) -> Vec<String> {
+    use fablex_bridge_api::{RecordKind, WorldRecords};
+    let Some(table) = addressing.table().filter(|t| !t.records.is_empty()) else {
+        return Vec::new();
+    };
+    let addr: Arc<dyn fablex_addrlib::Addressing> = Arc::clone(addressing) as _;
+    let (records, off) = fablex_addrlib::TableRecords::new(&addr, table.records.clone());
+    let mut lines: Vec<String> = RecordKind::ALL
+        .into_iter()
+        .filter_map(|kind| {
+            let r = records.as_ref().filter(|r| r.supports(kind))?;
+            Some(format!(
+                "{} can be read on this build, with: {}",
+                kind.as_str(),
+                r.fields(kind).join(", ")
+            ))
+        })
+        .collect();
+    lines.extend(
+        off.iter()
+            .map(|(part, why)| format!("record recipe '{part}' is off: {why}")),
+    );
+    if let Some(records) = records {
+        bridge.install_records(Box::new(records));
     }
     lines
 }
@@ -4105,12 +4141,47 @@ mod table_gameplay_tests {
     }
 
     #[test]
+    fn a_table_alone_turns_on_residents() {
+        // The mock world has no list of residents, so its one character is a list of one.
+        let mut table = MockWorld::table();
+        table.records = serde_json::from_value(serde_json::json!({ "residents": {
+            "list": { "kind": "linked", "object": ["world.player_singleton"],
+                      "first": "player.inventory", "next": "resident.next" },
+            "id": "inventory.count",
+            "fields": { "possessions": { "field": "inventory.count" } }
+        }}))
+        .unwrap();
+        // Nothing resolves `resident.next` yet: the kind stays off and the log says why.
+        let (_world, host) = addressing(table.clone());
+        let bridge = ForzaTechBridge::new(BridgeConfig::default());
+        let lines = install_table_records(&bridge, &host);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("resident.next"), "{lines:?}");
+        assert!(bridge.query_records().is_none());
+
+        // The inventory's own second word is zero, which ends the list after one.
+        let mut next = table.ids["player.inventory"].clone();
+        next.signatures = table.ids["inventory.count"].signatures.clone();
+        table.ids.insert("resident.next".to_owned(), next);
+        let (_world, host) = addressing(table);
+        let bridge = Arc::new(ForzaTechBridge::new(BridgeConfig::default()));
+        let lines = install_table_records(&bridge, &host);
+        assert_eq!(
+            lines,
+            ["residents can be read on this build, with: possessions"]
+        );
+        assert!(bridge.query_records().is_some());
+    }
+
+    #[test]
     fn a_table_without_recipes_changes_nothing() {
         let mut table = MockWorld::table();
         table.gameplay = Default::default();
         let (_world, addressing) = addressing(table);
         let bridge = ForzaTechBridge::new(BridgeConfig::default());
         assert!(install_table_gameplay(&bridge, &addressing).is_empty());
+        assert!(install_table_records(&bridge, &addressing).is_empty());
+        assert!(bridge.query_records().is_none());
         assert!(bridge.query_actuators().is_none() && bridge.capabilities().is_empty());
         assert!(bridge.query_gameplay().is_none());
     }

@@ -101,6 +101,7 @@ fn example_host() -> ScriptHost {
     let bridge = Arc::new(
         MockEngineBridge::new()
             .with_mock_gameplay()
+            .with_records(fablex_bridge_api::InMemoryWorldRecords::example())
             .with_mock_actuators()
             .with_cosave_isolation()
             .with_all_mock_domains(),

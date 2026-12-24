@@ -38,6 +38,7 @@ use serde_json::{Map, Value};
 
 use crate::error::AddrlibError;
 use crate::gameplay::GameplayBindings;
+use crate::records::RecordBindings;
 use crate::sig::{Signature, MAX_FIELD_OFFSET};
 use fablex_bridge_api::ValueType;
 use sledgehammer_scan::{Anchor, AnchorTable, Rva};
@@ -61,13 +62,14 @@ pub const ID_TABLE_READER_LEVEL: u32 = 2;
 // its signatures, one of which may be the disputed road.
 
 /// Keys of the table object this build knows.
-const TABLE_KEYS: [&str; 8] = [
+const TABLE_KEYS: [&str; 9] = [
     "format",
     "game",
     "table_version",
     "ids",
     "builds",
     "gameplay",
+    "records",
     "save_folder",
     "min_reader",
 ];
@@ -355,6 +357,9 @@ pub struct IdTable {
     /// How the gameplay functions (`fablex.player`, `fablex.inventory`, ...) use the IDs.
     #[serde(default, skip_serializing_if = "GameplayBindings::is_empty")]
     pub gameplay: GameplayBindings,
+    /// Where residents and settlements are (`fablex.residents`, `fablex.settlements`).
+    #[serde(default, skip_serializing_if = "RecordBindings::is_empty")]
+    pub records: RecordBindings,
     /// Where the game keeps its saves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub save_folder: Option<SaveFolder>,
@@ -377,6 +382,8 @@ struct RawTable {
     #[serde(default)]
     gameplay: GameplayBindings,
     #[serde(default)]
+    records: RecordBindings,
+    #[serde(default)]
     save_folder: Option<SaveFolder>,
 }
 
@@ -398,6 +405,8 @@ pub struct TableReadReport {
     pub dropped_offsets: BTreeMap<String, Vec<String>>,
     /// Gameplay recipes left out, by key (`functions.player.set_health`), with the reason.
     pub skipped_gameplay: BTreeMap<String, String>,
+    /// Parts of the `records` block left out (`residents`, `residents.name`), with the reason.
+    pub skipped_records: BTreeMap<String, String>,
     /// Keys this build does not know and ignored (`<key>`, `ids.*.<key>`, `builds.*.<key>`).
     pub ignored_keys: BTreeSet<String>,
 }
@@ -411,6 +420,7 @@ impl TableReadReport {
             && self.skipped_builds.is_empty()
             && self.dropped_offsets.is_empty()
             && self.skipped_gameplay.is_empty()
+            && self.skipped_records.is_empty()
             && self.ignored_keys.is_empty()
     }
 
@@ -457,6 +467,13 @@ impl TableReadReport {
                 "{} gameplay recipe(s) could not be used and are off: {}",
                 self.skipped_gameplay.len(),
                 named(self.skipped_gameplay.keys())
+            ));
+        }
+        if !self.skipped_records.is_empty() {
+            out.push(format!(
+                "{} part(s) of the residents and settlements could not be used and are off: {}",
+                self.skipped_records.len(),
+                named(self.skipped_records.keys())
             ));
         }
         if !self.ignored_keys.is_empty() {
@@ -521,6 +538,7 @@ impl IdTable {
             ids: BTreeMap::new(),
             builds: BTreeMap::new(),
             gameplay: GameplayBindings::default(),
+            records: RecordBindings::default(),
             save_folder: None,
         }
     }
@@ -548,6 +566,7 @@ impl IdTable {
             ids,
             builds,
             gameplay,
+            records,
             save_folder,
         } = raw;
         let table = Self {
@@ -557,6 +576,7 @@ impl IdTable {
             ids,
             builds,
             gameplay,
+            records,
             save_folder,
         };
         table.validate()?;
@@ -697,6 +717,15 @@ impl IdTable {
             }
         };
 
+        let records = match root.get("records") {
+            None | Some(Value::Null) => RecordBindings::default(),
+            Some(block) => {
+                let (records, skipped) = RecordBindings::from_value_tolerant(block, &ids);
+                report.skipped_records = skipped;
+                records
+            }
+        };
+
         // Without it, a load that gives no path pauses co-save writes, as it did before.
         let save_folder = root
             .get("save_folder")
@@ -713,6 +742,7 @@ impl IdTable {
             ids,
             builds,
             gameplay,
+            records,
             save_folder,
         };
         table.validate_rules(true)?;
@@ -868,6 +898,9 @@ impl IdTable {
             }
         }
         if let Err(why) = self.gameplay.validate(&self.ids) {
+            return bad(why);
+        }
+        if let Err(why) = self.records.validate(&self.ids) {
             return bad(why);
         }
         Ok(())

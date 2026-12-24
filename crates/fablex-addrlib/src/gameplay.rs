@@ -77,12 +77,12 @@ pub struct RawId {
     pub raw: u64,
 }
 
-const fn one() -> u32 {
+pub(crate) const fn one() -> u32 {
     1
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // signature serde asks for
-const fn is_one(v: &u32) -> bool {
+pub(crate) const fn is_one(v: &u32) -> bool {
     *v == 1
 }
 
@@ -215,9 +215,9 @@ const fn needs_id(op: GameplayOp) -> bool {
     )
 }
 
-type Ids = BTreeMap<String, IdEntry>;
+pub(crate) type Ids = BTreeMap<String, IdEntry>;
 
-fn check_object(path: &[String], ids: &Ids) -> Result<(), String> {
+pub(crate) fn check_object(path: &[String], ids: &Ids) -> Result<(), String> {
     let Some((first, rest)) = path.split_first() else {
         return Err("\"object\" is empty".to_owned());
     };
@@ -250,7 +250,7 @@ fn check_object(path: &[String], ids: &Ids) -> Result<(), String> {
     Ok(())
 }
 
-fn field_type(id: &str, ids: &Ids) -> Result<ValueType, String> {
+pub(crate) fn field_type(id: &str, ids: &Ids) -> Result<ValueType, String> {
     let entry = ids.get(id).ok_or_else(|| format!("unknown ID '{id}'"))?;
     entry
         .field
@@ -522,8 +522,6 @@ pub struct TableGameplay {
     /// must come off when it is dropped.
     addressing: Weak<dyn Addressing>,
     bindings: GameplayBindings,
-    /// Address IDs of `bindings` that name functions.
-    functions: BTreeSet<String>,
     off: BTreeMap<String, String>,
 }
 
@@ -549,6 +547,44 @@ struct Inputs {
     value: f64,
     id: u64,
     count: u32,
+}
+
+/// Follows an object path ([`FieldRecipe::object`]) to a live object.
+pub(crate) fn follow_object(addr: &dyn Addressing, path: &[String]) -> Result<u64, String> {
+    let Some((first, rest)) = path.split_first() else {
+        return Err("the recipe has no object".to_owned());
+    };
+    // Only function IDs have a prototype.
+    let mut at = if addr.prototype(first).is_some() {
+        match addr.call_function(GAMEPLAY_CALLER, first, &[])? {
+            HookArgValue::Ptr(p) => p,
+            other => return Err(format!("'{first}' returned {other:?} instead of a ptr")),
+        }
+    } else {
+        let memory = addr
+            .memory()
+            .ok_or("game memory is not accessible in this runtime")?;
+        let mut raw = [0u8; 8];
+        memory.read(addr.resolve_id(first)?, &mut raw)?;
+        u64::from_le_bytes(raw)
+    };
+    let mut from = first;
+    for id in rest {
+        if at == 0 {
+            break;
+        }
+        at = match read_field(addr, at, id)? {
+            FieldValue::Int(p) => p as u64,
+            other => return Err(format!("'{id}' holds {other} instead of a pointer")),
+        };
+        from = id;
+    }
+    if at == 0 {
+        return Err(format!(
+            "'{from}' is empty right now (no save is loaded yet?)"
+        ));
+    }
+    Ok(at)
 }
 
 impl TableGameplay {
@@ -586,27 +622,9 @@ impl TableGameplay {
             }
             bad
         });
-        let functions = bindings
-            .functions
-            .values()
-            .flat_map(GameplayRecipe::ids)
-            .chain(
-                bindings
-                    .items
-                    .values()
-                    .chain(bindings.stats.values())
-                    .flat_map(|b| match b {
-                        GameplayIdBinding::Field(f) => f.ids().collect(),
-                        GameplayIdBinding::Id(_) => Vec::new(),
-                    }),
-            )
-            .filter(|id| addressing.prototype(id).is_some())
-            .cloned()
-            .collect();
         let this = Self {
             addressing: Arc::downgrade(addressing),
             bindings,
-            functions,
             off: off.clone(),
         };
         let any = GameplayOp::ALL.into_iter().any(|op| this.supports(op));
@@ -630,45 +648,8 @@ impl TableGameplay {
         })
     }
 
-    /// Follows an object path to a live object.
-    fn object(&self, addr: &dyn Addressing, path: &[String]) -> Result<u64, String> {
-        let Some((first, rest)) = path.split_first() else {
-            return Err("the recipe has no object".to_owned());
-        };
-        let mut at = if self.functions.contains(first) {
-            match addr.call_function(GAMEPLAY_CALLER, first, &[])? {
-                HookArgValue::Ptr(p) => p,
-                other => return Err(format!("'{first}' returned {other:?} instead of a ptr")),
-            }
-        } else {
-            let memory = addr
-                .memory()
-                .ok_or("game memory is not accessible in this runtime")?;
-            let mut raw = [0u8; 8];
-            memory.read(addr.resolve_id(first)?, &mut raw)?;
-            u64::from_le_bytes(raw)
-        };
-        let mut from = first;
-        for id in rest {
-            if at == 0 {
-                break;
-            }
-            at = match read_field(addr, at, id)? {
-                FieldValue::Int(p) => p as u64,
-                other => return Err(format!("'{id}' holds {other} instead of a pointer")),
-            };
-            from = id;
-        }
-        if at == 0 {
-            return Err(format!(
-                "'{from}' is empty right now (no save is loaded yet?)"
-            ));
-        }
-        Ok(at)
-    }
-
     fn read(&self, addr: &dyn Addressing, recipe: &FieldRecipe) -> Result<f64, String> {
-        let object = self.object(addr, &recipe.object)?;
+        let object = follow_object(addr, &recipe.object)?;
         let raw = match read_field(addr, object, &recipe.field)? {
             FieldValue::Int(i) => i as f64,
             FieldValue::Float(f) => f,
@@ -678,7 +659,7 @@ impl TableGameplay {
     }
 
     fn write(&self, addr: &dyn Addressing, recipe: &FieldRecipe, value: f64) -> Result<(), String> {
-        let object = self.object(addr, &recipe.object)?;
+        let object = follow_object(addr, &recipe.object)?;
         let raw = value * f64::from(recipe.divide);
         let value = match addr.field(&recipe.field)?.value_type {
             ValueType::F32 | ValueType::F64 => FieldValue::Float(raw),
@@ -709,7 +690,7 @@ impl TableGameplay {
                 },
                 CallArg::Item | CallArg::Stat => HookArgValue::Int(inputs.id as i64),
                 CallArg::Count => HookArgValue::Int(i64::from(inputs.count)),
-                CallArg::Object(path) => HookArgValue::Ptr(self.object(addr, path)?),
+                CallArg::Object(path) => HookArgValue::Ptr(follow_object(addr, path)?),
                 CallArg::Int(i) => HookArgValue::Int(*i),
                 CallArg::Bool(b) => HookArgValue::Bool(*b),
             });

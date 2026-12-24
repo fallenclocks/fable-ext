@@ -105,6 +105,11 @@ pub trait EngineBridge: Send + Sync {
         None
     }
 
+    /// Reads the game's residents and settlements, or `None` until the lists are mapped.
+    fn query_records(&self) -> Option<&dyn crate::records::WorldRecords> {
+        None
+    }
+
     /// Engine surface for registering new mod items, or `None` until the game's item table
     /// is mapped on this build (capability `content.items`).
     fn query_content(&self) -> Option<&dyn crate::content::ContentBridge> {

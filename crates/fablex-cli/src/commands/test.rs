@@ -265,6 +265,7 @@ fn run_test_file(
     let mock_bridge = Arc::new(
         MockEngineBridge::new()
             .with_mock_gameplay()
+            .with_records(fablex_bridge_api::InMemoryWorldRecords::example())
             .with_mock_actuators()
             .with_mock_actors()
             .with_mock_content(),

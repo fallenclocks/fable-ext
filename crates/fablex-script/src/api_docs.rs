@@ -159,6 +159,20 @@ static PAGES: &[PageSpec] = &[
         intro: "The player's stats, named like items (`fable:strength`). Call `is_available()` first.",
     },
     PageSpec {
+        file: "residents",
+        label: "fablex.residents",
+        title: "fablex.residents",
+        prefix: "fablex.residents.",
+        intro: "The people who live in the world, read-only: names, jobs, homes, opinions and whatever else is mapped for the running game build. Call `is_available()` first. See [Residents and settlements](/reference/address-library/#residents-and-settlements) for how they are mapped.",
+    },
+    PageSpec {
+        file: "settlements",
+        label: "fablex.settlements",
+        title: "fablex.settlements",
+        prefix: "fablex.settlements.",
+        intro: "Towns and villages, read-only, with each reputation of the player under its own name. Call `is_available()` first.",
+    },
+    PageSpec {
         file: "addr",
         label: "fablex.addr",
         title: "fablex.addr",

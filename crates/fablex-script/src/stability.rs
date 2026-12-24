@@ -77,6 +77,8 @@ pub fn namespace_stability(path: &str) -> LuaApiStability {
         "fablex.player",
         "fablex.inventory",
         "fablex.stats",
+        "fablex.residents",
+        "fablex.settlements",
         "fablex.world",
         "fablex.actors",
         "fablex.morphs",
