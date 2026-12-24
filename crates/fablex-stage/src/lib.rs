@@ -16,6 +16,7 @@ pub mod crashwatch_session;
 pub mod explorer_window;
 pub mod flight_recorder;
 pub mod frame_cost;
+pub mod game_db;
 pub mod hook_threads_selftest;
 pub mod hot_reload;
 pub mod inprocess_crash;

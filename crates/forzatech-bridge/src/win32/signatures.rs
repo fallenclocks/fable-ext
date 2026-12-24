@@ -4,12 +4,13 @@
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
+use std::path::Path;
 
 use fablex_bridge_api::pattern::MAX_REPORTED_MATCHES;
 use fablex_bridge_api::{BridgeError, BridgeResult, BytePattern};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, HMODULE};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
 use windows::Win32::System::Memory::{
     VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE, PAGE_EXECUTE_READ,
     PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY,
@@ -182,17 +183,73 @@ unsafe fn read_pe_image_size(base: usize) -> Option<usize> {
 /// for the address library resolver. Regions that are not committed and readable
 /// are left zero-filled, so guard or no-access pages never fault.
 pub(crate) fn copy_main_module_image() -> Option<(Vec<u8>, u64)> {
+    // SAFETY: Passing NULL retrieves the base handle of the host executable.
+    let exe_mod = unsafe { GetModuleHandleW(PCWSTR::null()) }.ok()?;
+    // SAFETY: The main module stays loaded.
+    unsafe { copy_module_image(exe_mod) }
+}
+
+/// The game's EXE, and then every library loaded from `game_dir` but not from `mods_dir`.
+pub(crate) fn for_each_game_module(
+    game_dir: Option<&Path>,
+    mods_dir: &Path,
+    visit: &mut dyn FnMut(&str, &[u8], u64),
+) {
+    if let Some((image, base)) = copy_main_module_image() {
+        visit("the game's EXE", &image, base);
+    }
+    let Some(game_dir) = game_dir else {
+        return;
+    };
+    // SAFETY: A pseudo-handle for this process.
+    let process = unsafe { GetCurrentProcess() };
+    let mut modules = vec![HMODULE::default(); 1024];
+    let size = core::mem::size_of_val(modules.as_slice()) as u32;
+    let mut needed = 0u32;
+    // SAFETY: `modules` is writable for `size` bytes.
+    if unsafe { EnumProcessModules(process, modules.as_mut_ptr(), size, &mut needed) }.is_err() {
+        return;
+    }
+    modules.truncate(needed as usize / core::mem::size_of::<HMODULE>());
+    // Windows gives the paths of modules in the case of the call that loaded them.
+    let plain = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
+    let inside = |file: &str, dir: &Path| {
+        file.strip_prefix(plain(dir).trim_end_matches('\\'))
+            .is_some_and(|rest| rest.starts_with('\\'))
+    };
+    // The first one is the EXE.
+    for module in modules.into_iter().skip(1) {
+        let mut buf = [0u16; 1024];
+        // SAFETY: `module` is a loaded module and `buf` is writable.
+        let len = unsafe { GetModuleFileNameW(Some(module), &mut buf) } as usize;
+        let file = Path::new(&OsString::from_wide(&buf[..len])).to_path_buf();
+        let name = plain(&file);
+        if len == 0 || !inside(&name, game_dir) || inside(&name, mods_dir) {
+            continue;
+        }
+        // SAFETY: Loaded a moment ago. A library the game unloads right now is skipped below
+        // only if its header is gone, which start-up, the only caller, does not run into.
+        if let Some((image, base)) = unsafe { copy_module_image(module) } {
+            let short = file.file_name().unwrap_or_default().to_string_lossy();
+            visit(&short, &image, base);
+        }
+    }
+}
+
+/// Copies a loaded module, leaving what cannot be read as zeros.
+///
+/// # Safety
+/// `module` must stay loaded during the call.
+unsafe fn copy_module_image(module: HMODULE) -> Option<(Vec<u8>, u64)> {
     use windows::Win32::System::Memory::{
         PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
     };
 
-    // SAFETY: Passing NULL retrieves the base handle of the host executable.
-    let exe_mod = unsafe { GetModuleHandleW(PCWSTR::null()) }.ok()?;
-    let base = exe_mod.0 as usize;
+    let base = module.0 as usize;
     if base == 0 {
         return None;
     }
-    // SAFETY: `base` is the loaded main module.
+    // SAFETY: `base` is a loaded module.
     let size = unsafe { read_pe_image_size(base) }?;
     let mut out = vec![0u8; size];
     let end = base.saturating_add(size);

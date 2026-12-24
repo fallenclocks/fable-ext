@@ -220,6 +220,12 @@ pub struct BootConfig {
     pub supervisor: SupervisorConfig,
     /// `[vfs] strict_format_check` (default `false`): refuse recognized ForzaTech containers with newer version bytes / TFIT-encrypted `.slt` instead of mounting with warning.
     pub vfs_strict_format_check: bool,
+    /// `[database] live_patches` (default `false`): mods may change values in the SQLite
+    /// databases the game has open, through hooks on the game's SQLite functions.
+    pub database_live_patches: bool,
+    /// `[database] list_tables` (default `false`): for mod authors, note the names of the tables
+    /// and columns in the databases the game opens.
+    pub database_list_tables: bool,
 }
 
 /// Default rolling `.fablex.bak.N` backup count per save slot.
@@ -267,11 +273,19 @@ impl Default for BootConfig {
             pipeline_winners: BTreeMap::new(),
             supervisor: SupervisorConfig::default(),
             vfs_strict_format_check: false,
+            database_live_patches: false,
+            database_list_tables: false,
         }
     }
 }
 
 impl BootConfig {
+    /// `true` when a `[database]` setting needs the game's SQLite.
+    #[must_use]
+    pub const fn uses_databases(&self) -> bool {
+        self.database_live_patches || self.database_list_tables
+    }
+
     /// Reads `<mods_dir>/_config/fablex.toml`; a missing or invalid file gives the defaults.
     #[must_use]
     pub fn load(mods_dir: &Path) -> Self {
@@ -443,6 +457,20 @@ impl BootConfig {
             .and_then(toml::Value::as_bool)
         {
             cfg.vfs_strict_format_check = strict;
+        }
+        if let Some(live) = val
+            .get("database")
+            .and_then(|v| v.get("live_patches"))
+            .and_then(toml::Value::as_bool)
+        {
+            cfg.database_live_patches = live;
+        }
+        if let Some(list) = val
+            .get("database")
+            .and_then(|v| v.get("list_tables"))
+            .and_then(toml::Value::as_bool)
+        {
+            cfg.database_list_tables = list;
         }
         cfg
     }
@@ -691,6 +719,16 @@ mod tests {
             let toml = format!("[boot]\ntick_source = \"{raw}\"\n");
             assert_eq!(BootConfig::parse(&toml).tick_source, expected, "{raw}");
         }
+    }
+
+    #[test]
+    fn live_database_patches_are_off_unless_switched_on() {
+        assert!(!BootConfig::default().database_live_patches);
+        assert!(!BootConfig::parse("[database]\nlive_patches = 1\n").database_live_patches);
+        assert!(BootConfig::parse("[database]\nlive_patches = true\n").database_live_patches);
+        assert!(!BootConfig::default().uses_databases());
+        let lists = BootConfig::parse("[database]\nlist_tables = true\n");
+        assert!(lists.uses_databases() && !lists.database_live_patches);
     }
 
     #[test]

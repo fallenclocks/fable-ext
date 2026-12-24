@@ -194,6 +194,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
             "fablex-stage",
             BTreeSet::from([
                 "fablex-abi",
+                "fablex-formats",
                 "fablex-sdk",
                 "fablex-bridge-api",
                 "fablex-addrlib",

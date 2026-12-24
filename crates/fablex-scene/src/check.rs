@@ -12,6 +12,7 @@ use crate::data_doc::DataDocument;
 use crate::diagnostics::{CheckReport, Diagnostic, ErrorCode, Severity};
 use crate::manifest::{ManifestParseOptions, ModManifest};
 use crate::patch::{ModPatch, PatchDocument, PatchEngine, ProvenanceTrace};
+use crate::patch_plan::PatchPlan;
 use crate::quest::{collect_quest_graphs, QuestGraphRegistry};
 use crate::solver::{
     discover_with_owners, DiscoveredMods, DiscoveredOwners, LoadOrderInput, LoadOrderSolver,
@@ -66,6 +67,10 @@ pub struct SceneCheckOptions {
     /// The game's own files (runtime only). With this set, a patch that no file backs is
     /// reported (`FX-W217`), and one that does not fit the game's file is skipped (`FX-W218`).
     pub originals: Option<Arc<dyn GameOriginals>>,
+    /// The runtime can change `.slt` databases while the game has them open
+    /// (`[database] live_patches`). Their patches are then planned
+    /// ([`SceneCheckOutcome::database_plans`]) instead of reported as `FX-W217`.
+    pub live_databases: bool,
     /// When `true`, warnings fail [`CheckReport::ok`].
     pub strict: bool,
     /// Mods to treat as disabled (see [`crate::SolveOptions::excluded_mods`]).
@@ -102,6 +107,8 @@ pub struct SceneCheckOutcome {
     pub patched_documents: BTreeMap<VPath, DataDocument>,
     /// Encoded results for the `patched_documents` made from the game's own files.
     pub patched_originals: BTreeMap<VPath, Vec<u8>>,
+    /// Changes to `.slt` databases, for [`SceneCheckOptions::live_databases`].
+    pub database_plans: BTreeMap<VPath, PatchPlan>,
     /// New content records (`content/*.json`) that passed their checks.
     pub content: ContentRegistry,
     /// Composed region-level spatial deltas (`world/*.json`) across active mods.
@@ -212,6 +219,7 @@ pub fn check_with_discovery(
                 traces: BTreeMap::new(),
                 patched_documents: BTreeMap::new(),
                 patched_originals: BTreeMap::new(),
+                database_plans: BTreeMap::new(),
                 content: ContentRegistry::default(),
                 spatial_deltas: SpatialDeltaRegistry::default(),
                 quest_graphs: QuestGraphRegistry::default(),
@@ -461,6 +469,7 @@ pub fn check_with_discovery(
     let mut traces = BTreeMap::new();
     let mut patched_documents = BTreeMap::new();
     let mut patched_originals = BTreeMap::new();
+    let mut database_plans = BTreeMap::new();
 
     for (target_vpath, mod_patches) in &patches_by_target {
         let target_start = diagnostics.len();
@@ -469,7 +478,25 @@ pub fn check_with_discovery(
         let mut authored = None;
         let mut from_game = false;
         let layer = vfs.resolve(target_vpath);
-        if let (None, None, Some(originals)) = (explicit, layer, &options.originals) {
+        let live_database =
+            options.live_databases && target_vpath.as_str().to_ascii_lowercase().ends_with(".slt");
+        if live_database {
+            // A mod that ships the whole file replaces what the mods before it change.
+            let rank = layer.map_or(0, |l| load_rank[l.mod_id.as_str()]);
+            let first = patches.partition_point(|p| load_rank[p.mod_id.as_str()] < rank);
+            let (plan, problems) = PatchEngine::plan(
+                target_vpath,
+                &patches[first..],
+                &loaded_mods,
+                options.game_build.as_deref(),
+            );
+            if !problems.iter().any(|d| d.severity == Severity::Error) {
+                database_plans.insert(target_vpath.clone(), plan);
+            }
+        }
+        if live_database {
+            // The game's own SQLite reads the file, so there is nothing to decode here.
+        } else if let (None, None, Some(originals)) = (explicit, layer, &options.originals) {
             match read_game_file(originals.as_ref(), target_vpath, &decode) {
                 Ok(base) => {
                     authored = Some(base);
@@ -485,7 +512,7 @@ pub fn check_with_discovery(
                 ),
             }
         }
-        if let (None, Some(layer)) = (explicit, layer) {
+        if let (None, Some(layer), false) = (explicit, layer, live_database) {
             let rank = load_rank[layer.mod_id.as_str()];
             let first = patches.partition_point(|p| load_rank[p.mod_id.as_str()] < rank);
             if let (Some(_), OverrideSource::FilePath(path)) = (patches.get(first), &layer.source) {
@@ -631,6 +658,7 @@ pub fn check_with_discovery(
         traces,
         patched_documents,
         patched_originals,
+        database_plans,
         content: content.registry,
         spatial_deltas: spatial.registry,
         quest_graphs: quests.registry,

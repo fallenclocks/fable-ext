@@ -1190,6 +1190,7 @@ pub(crate) fn stage0_armed(
             .clone()
             .or_else(|| gating_build_string(&identity.info)),
         pipeline_winners: boot_cfg.pipeline_winners.clone(),
+        live_databases: boot_cfg.database_live_patches,
         excluded_mods: user_disabled_mods.clone(),
         originals: Some(Arc::new(crate::originals::GameFiles::new(
             std::env::current_exe().ok().as_deref(),
@@ -1217,6 +1218,7 @@ pub(crate) fn stage0_armed(
         disabled_reasons,
         patched_documents,
         patched_originals,
+        database_plans,
         vfs,
         content_reg,
         quest_graphs,
@@ -1271,6 +1273,7 @@ pub(crate) fn stage0_armed(
             Vec::new(),
             Vec::new(),
             BTreeSet::new(),
+            BTreeMap::new(),
             BTreeMap::new(),
             BTreeMap::new(),
             BTreeMap::new(),
@@ -1489,6 +1492,7 @@ pub(crate) fn stage0_armed(
             disabled_reasons,
             outcome.patched_documents,
             outcome.patched_originals,
+            outcome.database_plans,
             outcome.vfs,
             outcome.content,
             outcome.quest_graphs,
@@ -1543,6 +1547,19 @@ pub(crate) fn stage0_armed(
         "Stage 0: VFS & cache",
         vfs_t0.elapsed(),
     );
+    if boot_cfg.uses_databases() {
+        let database_t0 = Instant::now();
+        for event in start_databases(&mods_dir, &boot_cfg, database_plans) {
+            emit_log(&mods_dir, cw, &database_log_line(&event));
+        }
+        log_startup_step(
+            &mods_dir,
+            cw,
+            &mut startup_phases,
+            "Stage 0: databases",
+            database_t0.elapsed(),
+        );
+    }
     // Content problems drop only the record at fault (see isolation), so log them here.
     for diag in content_diags.iter().filter(|d| {
         matches!(
@@ -1744,6 +1761,51 @@ pub(crate) fn stage0_armed(
 ///
 /// Idempotent. Errors only if Stage 0 has not run.
 /// One JSONL line per safety-gate reason.
+/// Starts what `[database]` asks for, or follows a new set of patches.
+fn start_databases(
+    mods_dir: &Path,
+    config: &BootConfig,
+    plans: BTreeMap<VPath, fablex_scene::PatchPlan>,
+) -> Vec<crate::game_db::Event> {
+    let backend = crate::addressing::platform_backend_for(crate::core_runtime::active());
+    let allowed = !crate::addressing::game_hooks_blocked();
+    let wanted = crate::game_db::Wanted {
+        plans,
+        list_tables: config.database_list_tables,
+    };
+    crate::game_db::start(mods_dir, wanted, allowed.then_some(backend))
+}
+
+/// Logs what the database layer did, and writes the list of tables when there is a new one.
+fn report_databases(rt: &StageRuntime) {
+    if !rt.boot_cfg.uses_databases() {
+        return;
+    }
+    let mut events = crate::game_db::take_events();
+    match crate::game_db::write_tables(&rt.mods_dir) {
+        Ok(event) => events.extend(event),
+        Err(why) => events.push(crate::game_db::Event::info(why)),
+    }
+    for event in events {
+        rt.log(&database_log_line(&event));
+    }
+}
+
+fn database_log_line(event: &crate::game_db::Event) -> String {
+    let mut line = serde_json::json!({
+        "level": if event.code.is_some() { "warn" } else { "info" },
+        "component": "fablex-database",
+        "message": event.message,
+    });
+    if let Some(code) = event.code {
+        line["code"] = code.into();
+    }
+    if !event.mods.is_empty() {
+        line["mods"] = event.mods.clone().into();
+    }
+    line.to_string()
+}
+
 pub(crate) fn safety_log_lines(verdict: &SafetyVerdict, stage: &str) -> Vec<String> {
     verdict
         .reasons
@@ -2784,6 +2846,7 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
         return;
     }
     apply_lifecycle_events_locked(rt);
+    report_databases(rt);
     if !rt.pending_saves.is_empty() {
         reconcile_pending_cosaves_locked(rt, false);
     }
@@ -3560,6 +3623,12 @@ pub(crate) fn shutdown_runtime_locked() -> FablexStatus {
         if rt.flags.recon_enabled && !rt.exited {
             rt.bridge.recon().flush_vfs_events();
             let _ = rt.bridge.recon().write_report_json();
+        }
+        if rt.boot_cfg.uses_databases() {
+            report_databases(&rt);
+            crate::game_db::stop(&*crate::addressing::platform_backend_for(
+                crate::core_runtime::active(),
+            ));
         }
         // Unpatch every hook, Lua ones included, so the next boot in this process sees
         // the original prologues and the signatures still match.

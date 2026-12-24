@@ -72,6 +72,20 @@ pub fn copy_main_module_image() -> Option<(Vec<u8>, u64)> {
     }
 }
 
+/// Calls `visit` with the name, a copy of the loaded image and the load address of the game's EXE,
+/// and then of every library loaded from `game_dir`. Skips what is under `mods_dir`, where
+/// FableExt and the mods are. Does nothing where there is no game process.
+pub fn for_each_game_module(
+    game_dir: Option<&std::path::Path>,
+    mods_dir: &std::path::Path,
+    visit: &mut dyn FnMut(&str, &[u8], u64),
+) {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    win32::signatures::for_each_game_module(game_dir, mods_dir, visit);
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let _ = (game_dir, mods_dir, visit);
+}
+
 /// Returns whether the ForzaTech binary format bridge is initialized and ready.
 #[must_use]
 pub fn format_detection_ready() -> bool {
