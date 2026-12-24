@@ -1106,3 +1106,90 @@ fn reserved_seam_target_refuses_native_and_script_hooks_with_conflict() {
     host.unreserve_seam_target(target);
     assert!(host.reserved_seam(target).is_none());
 }
+
+/// A game whose EXE holds one ID and whose DLL holds the others.
+#[test]
+fn ids_in_a_dll_resolve_at_the_address_of_the_dll() {
+    const DLL: &str = "game-core.dll";
+    let mut table: serde_json::Value = serde_json::from_str(sample_table_json()).unwrap();
+    for (name, entry) in table["ids"].as_object_mut().unwrap() {
+        if name != "player.apply_damage" {
+            entry["module"] = DLL.into();
+        }
+    }
+    table["module_builds"] = serde_json::json!({ DLL: { "ef".repeat(32): {
+        "exe_version": "", "offsets": {}, "held": ["world.spawn_item"] } } });
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("_bin")).unwrap();
+    std::fs::write(
+        dir.path().join(ID_TABLE_RELATIVE_PATH),
+        serde_json::to_string(&table).unwrap(),
+    )
+    .unwrap();
+    let game = sample_game(0, false, false);
+    let mapped = game.builder.build_mapped();
+    let base = 0x7FF7_2000_0000;
+    let rva = |id: &str| {
+        u64::from(
+            game.expected
+                .iter()
+                .find(|(name, _)| *name == id)
+                .unwrap()
+                .1,
+        )
+    };
+    let boot = || {
+        AddressingHost::boot(
+            AddressingBoot {
+                mods_dir: dir.path(),
+                build: GameBuildInfo {
+                    exe_sha256: Some("ab".repeat(32)),
+                    ..GameBuildInfo::default()
+                },
+                image: Some((&mapped, DEFAULT_IMAGE_BASE)),
+            },
+            Box::new(UnsupportedBackend),
+        )
+        .0
+    };
+
+    let mut host = boot();
+    let mut asked = Vec::new();
+    let log = host.resolve_libraries(dir.path(), &mut |name| {
+        asked.push(name.to_owned());
+        Some(LibraryImage {
+            image: mapped.clone(),
+            base,
+            sha256: "ef".repeat(32),
+        })
+    });
+    assert_eq!(asked, [DLL]);
+    assert!(
+        log[0].contains("address library (game-core.dll)"),
+        "{log:?}"
+    );
+    assert_eq!(
+        host.resolve_id("player.apply_damage").unwrap(),
+        DEFAULT_IMAGE_BASE + rva("player.apply_damage")
+    );
+    let get_health = base + rva("player.get_health");
+    assert_eq!(host.resolve_id("player.get_health").unwrap(), get_health);
+    assert!(host.is_held("world.spawn_item") && !host.is_held("player.get_health"));
+    assert!(host.resolve_id("world.spawn_item").is_err());
+
+    // Code of the DLL can be hooked, and the log says where it is.
+    let place = host.place(get_health);
+    let offset = rva("player.get_health");
+    assert_eq!(place, format!("game-core.dll+{offset:#X}"));
+    assert!(host.validate_target(get_health).is_ok());
+    assert!(host.validate_target(0x10).is_err());
+
+    // Without the DLL, only its IDs are missing.
+    let mut host = boot();
+    let log = host.resolve_libraries(dir.path(), &mut |_| None);
+    assert!(log[0].contains("has not loaded game-core.dll"), "{log:?}");
+    assert!(host.resolve_id("player.apply_damage").is_ok());
+    let why = host.resolve_id("player.get_health").unwrap_err();
+    assert!(why.contains("has not loaded game-core.dll"), "{why}");
+    assert!(host.validate_target(get_health).is_err());
+}

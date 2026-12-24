@@ -137,6 +137,8 @@ fn release_table(path: &Path, bytes: &[u8]) -> Result<IdTable, String> {
         _ids: Unique<IgnoredAny>,
         #[serde(rename = "builds")]
         _builds: Option<Unique<BuildKeys>>,
+        #[serde(rename = "module_builds")]
+        _module_builds: Option<Unique<Unique<BuildKeys>>>,
     }
     serde_json::from_slice::<TableKeys>(bytes).map_err(|e| format!("Invalid table keys: {e}"))?;
     let table = parse_table(path, bytes)?;

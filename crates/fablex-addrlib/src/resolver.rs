@@ -29,7 +29,9 @@ pub fn scan_id(image: &PeImage<'_>, table: &IdTable, id: &str) -> Result<Resolve
     sledgehammer_scan::scan_anchor(image, &anchor).map_err(with_fx_codes)
 }
 
-/// Resolves every ID in `table` for the running build under [`ResolvePolicy::Standard`].
+/// Resolves every ID that `table` has in the EXE, for the running build, under [`ResolvePolicy::Standard`].
+///
+/// For the IDs in a DLL, give the DLL's [`IdTable::part`], hash and image.
 ///
 /// `exe_sha256` must be the lowercase hex SHA-256 of the game EXE, as reported by the
 /// engine bridge's `build_info()`. This function never hashes the EXE itself.
@@ -63,7 +65,7 @@ pub fn resolve(
     .0
 }
 
-/// Resolves every ID in `table` with an explicit [`ResolvePolicy`] and scoped-thread cap,
+/// Resolves every ID that `table` has in the EXE with an explicit [`ResolvePolicy`] and scoped-thread cap,
 /// returning both the [`Resolution`] and [`ResolveStats`] (full pass count and source counts).
 ///
 /// Under [`ResolvePolicy::VerifiedOnce`]:

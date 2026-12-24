@@ -230,8 +230,8 @@ Invoke-Step 'tools' 'Prove the ID tools on this EXE' {
     }
     $script:CodeElsewhere = $functions -gt 0 -and $functions -lt $StarterFunctions
     if ($CodeElsewhere) {
-        [void]$Findings.Add("The main EXE has only $functions functions, so the game's code is probably in a DLL. The ID steps below looked at the wrong file, and the ID table can only name addresses in the main EXE.")
-        [void]$NextSteps.Add('Find the DLL with the game''s code (sledgehammer-discover first-look), then open an issue: FableExt needs IDs that name a DLL before a table can work for this game.')
+        [void]$Findings.Add("The main EXE has only $functions functions, so the game's code is probably in a DLL. The ID steps below looked at the wrong file.")
+        [void]$NextSteps.Add('Find the DLL with the game''s code (sledgehammer-discover first-look), and give it as --exe to fablex addrlib find, scan and regen. They write IDs that name the DLL.')
         # File names stay on this screen: the summary is meant for pasting.
         Write-Bad 'The main EXE only starts the game. Largest DLLs outside the engine and its plugins:'
         Get-ChildItem -LiteralPath $GameDir -Filter '*.dll' -Recurse -File -ErrorAction SilentlyContinue |

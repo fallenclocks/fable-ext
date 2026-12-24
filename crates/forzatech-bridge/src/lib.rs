@@ -72,6 +72,26 @@ pub fn copy_main_module_image() -> Option<(Vec<u8>, u64)> {
     }
 }
 
+/// Copies the image of the library called `name` (lower case) that the running game loaded from
+/// `game_dir`, and returns it with its load base and its file. Never loads a library, and does not
+/// look under `mods_dir`. From then on the library stays loaded. `None` off Windows.
+#[must_use]
+pub fn copy_game_library(
+    game_dir: Option<&std::path::Path>,
+    mods_dir: &std::path::Path,
+    name: &str,
+) -> Option<(Vec<u8>, u64, std::path::PathBuf)> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        win32::signatures::copy_game_library(game_dir, mods_dir, name)
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        let _ = (game_dir, mods_dir, name);
+        None
+    }
+}
+
 /// Calls `visit` with the name, a copy of the loaded image and the load address of the game's EXE,
 /// and then of every library loaded from `game_dir`. Skips what is under `mods_dir`, where
 /// FableExt and the mods are. Does nothing where there is no game process.

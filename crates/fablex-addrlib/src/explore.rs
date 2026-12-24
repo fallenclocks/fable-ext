@@ -70,7 +70,7 @@ fn readable(owner: &str) -> String {
 impl Catalog {
     /// Builds the catalog. `image` is the game image (mapped at `load_base`, or a file
     /// with `load_base` = its preferred base); either may be missing, and the catalog then
-    /// shows what it has.
+    /// shows what it has. `module_base` gives the load address of a DLL that holds IDs.
     #[must_use]
     pub fn build(
         label: &str,
@@ -78,6 +78,7 @@ impl Catalog {
         load_base: u64,
         table: Option<&IdTable>,
         resolution: Option<&Resolution>,
+        module_base: &dyn Fn(&str) -> Option<u64>,
     ) -> Self {
         let classes = image.map_or_else(Vec::new, |i| enumerate_classes(i, MAX_SLOTS));
         let mut by_name = HashMap::new();
@@ -105,11 +106,12 @@ impl Catalog {
         if let Some(table) = table {
             for (name, entry) in &table.ids {
                 let resolved = resolution.and_then(|r| r.resolved.get(name));
-                let value = resolved.map(|r| {
+                let base = entry.module.as_deref().map_or(Some(load_base), module_base);
+                let value = resolved.and_then(|r| {
                     if entry.kind == IdKind::FieldOffset {
-                        u64::from(r.rva.0)
+                        Some(u64::from(r.rva.0))
                     } else {
-                        r.rva.to_address(load_base)
+                        Some(r.rva.to_address(base?))
                     }
                 });
                 if entry.kind == IdKind::Function {
@@ -587,6 +589,7 @@ pub fn mock_explorer(world: Arc<crate::mockworld::MockWorld>) -> CatalogExplorer
         world.load_base(),
         Some(&table),
         Some(&res),
+        &|_| None,
     );
     let instances = world.instances();
     CatalogExplorer::new(Arc::new(catalog), Some(world as Arc<dyn MemoryAccess>))
@@ -698,7 +701,7 @@ mod tests {
     #[test]
     fn catalog_without_image_still_lists_ids_and_field_owners() {
         let table = MockWorld::table();
-        let cat = Catalog::build("table only", None, 0, Some(&table), None);
+        let cat = Catalog::build("table only", None, 0, Some(&table), None, &|_| None);
         let ex = CatalogExplorer::new(Arc::new(cat), None);
         assert!(ex.types("").is_empty());
         let ids = ex.ids("");

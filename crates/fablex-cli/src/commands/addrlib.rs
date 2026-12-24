@@ -210,6 +210,31 @@ fn write_text(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| format!("failed to write {}: {e}", path.display()))
 }
 
+/// The DLL that `file` is, as the ID table names it, or `None` for an EXE.
+pub(super) fn module_of(file: &Path) -> Option<String> {
+    let name = file.file_name()?.to_str()?.to_lowercase();
+    fablex_addrlib::table::is_valid_module_name(&name).then_some(name)
+}
+
+/// The table to use with `file`: all of it for an EXE, and the DLL's part for a DLL.
+pub(super) fn table_for(table: IdTable, file: &Path) -> IdTable {
+    match module_of(file) {
+        None => table,
+        Some(module) => table.part(&module),
+    }
+}
+
+/// Writes `changed`, made from [`table_for`] with `file`, back into `table`, read from `path`.
+fn write_back(path: &Path, table: &IdTable, file: &Path, changed: IdTable) -> Result<(), String> {
+    let whole = match module_of(file) {
+        None => changed,
+        Some(module) => table
+            .with_part(&module, changed)
+            .map_err(|e| e.to_string())?,
+    };
+    write_text(path, &whole.to_json().map_err(|e| e.to_string())?)
+}
+
 /// Runs `fablex addrlib`.
 pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
     match &args.command {
@@ -256,13 +281,14 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
             json,
         } => readiness::run(table, exe.as_deref(), report.as_deref(), *json),
         AddrlibCommand::Validate { table, exe } => {
-            let t = load_table(table)?;
+            let whole = load_table(table)?;
             if let Some(exe_path) = exe {
+                let t = table_for(whole.clone(), exe_path);
                 let bytes = read(exe_path)?;
                 let image = PeImage::from_file_bytes(&bytes).map_err(|e| e.to_string())?;
                 let sha = sha256_hex(&bytes);
                 let build = t.builds.get(&sha).ok_or("No exact build for this EXE. Run addrlib scan and review addrlib regen before validating offsets.")?;
-                if build.offsets.is_empty() {
+                if build.offsets.is_empty() && t.ids.values().any(|e| e.module.is_none()) {
                     return Err("No recorded offsets for this EXE. Review sync-preview or addrlib regen first.".into());
                 }
                 let mut bad_rows = Vec::new();
@@ -284,14 +310,22 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
             }
             println!(
                 "OK: {} IDs, {} known builds, table v{}",
-                t.ids.len(),
-                t.builds.len(),
-                t.table_version
+                whole.ids.len(),
+                whole.builds.len(),
+                whole.table_version
             );
+            for module in whole.modules() {
+                let part = whole.part(module);
+                println!(
+                    "  in {module}: {} IDs, {} known builds",
+                    part.ids.len(),
+                    part.builds.len()
+                );
+            }
             Ok(ExitCode::SUCCESS)
         }
         AddrlibCommand::Scan { table, exe, json } => {
-            let t = load_table(table)?;
+            let t = table_for(load_table(table)?, exe);
             let bytes = read(exe)?;
             let image = PeImage::from_file_bytes(&bytes).map_err(|e| e.to_string())?;
             let sha = sha256_hex(&bytes);
@@ -330,7 +364,8 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
             report_md,
             report_json,
         } => {
-            let t = load_table(table)?;
+            let whole = load_table(table)?;
+            let t = table_for(whole.clone(), exe);
             let bytes = read(exe)?;
             let image = PeImage::from_file_bytes(&bytes).map_err(|e| e.to_string())?;
             let build = NewBuild {
@@ -349,7 +384,7 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
                 write_text(path, &(json + "\n"))?;
             }
             if *write {
-                write_text(table, &updated.to_json().map_err(|e| e.to_string())?)?;
+                write_back(table, &whole, exe, updated)?;
             }
             Ok(if report.has_broken() {
                 ExitCode::from(EXIT_BROKEN_IDS)
@@ -625,7 +660,8 @@ fn patch_cmd(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
     else {
         unreachable!("patch_cmd() is only called for AddrlibCommand::Patch");
     };
-    let t = load_table(table)?;
+    let whole = load_table(table)?;
+    let t = table_for(whole.clone(), exe);
     // Reports are written even in a dry run. Reject a report aimed at the input.
     let source = table.canonicalize().map_err(|e| e.to_string())?;
     for path in [report_md, report_json].into_iter().flatten() {
@@ -668,7 +704,7 @@ fn patch_cmd(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
         write_text(path, &(json + "\n"))?;
     }
     if *write {
-        write_text(table, &updated.to_json().map_err(|e| e.to_string())?)?;
+        write_back(table, &whole, exe, updated)?;
     }
     Ok(if report.needs_attention == 0 {
         ExitCode::SUCCESS
@@ -718,6 +754,7 @@ fn print_hits(hits: &[discover::StringHit]) {
 /// Writes a `field_offset` ID with `signatures` into `table_path`.
 fn emit_field_into(
     table_path: &Path,
+    module: Option<&str>,
     id: &str,
     description: &str,
     owner: &str,
@@ -738,6 +775,7 @@ fn emit_field_into(
     let previous = table.ids.insert(
         id.to_owned(),
         IdEntry {
+            module: module.map(str::to_owned),
             kind: IdKind::FieldOffset,
             tier: None,
             description: description.to_owned(),
@@ -774,6 +812,7 @@ fn emit_field_into(
 /// Writes `proposals` into `table_path` as `id` (creating the table if needed).
 fn emit_into(
     table_path: &Path,
+    module: Option<&str>,
     id: &str,
     description: &str,
     proposals: &[discover::Proposal],
@@ -799,6 +838,7 @@ fn emit_into(
     let previous = table.ids.insert(
         id.to_owned(),
         IdEntry {
+            module: module.map(str::to_owned),
             kind: IdKind::Function,
             tier: previous_tier,
             description: description.to_owned(),
@@ -968,7 +1008,16 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
                 .ok_or("--emit-id with --field needs --type <value type>")?;
             let value_type = fablex_bridge_api::ValueType::parse(ty)
                 .ok_or_else(|| format!("unknown --type '{ty}' (i8..u64, f32, f64, bool, ptr)"))?;
-            emit_field_into(path, id, description, owner, value_type, signatures)?;
+            let module = module_of(exe);
+            emit_field_into(
+                path,
+                module.as_deref(),
+                id,
+                description,
+                owner,
+                value_type,
+                signatures,
+            )?;
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -1057,7 +1106,7 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
         }
     }
     if let (Some(id), Some(path)) = (emit_id, into) {
-        emit_into(path, id, description, &proposals)?;
+        emit_into(path, module_of(exe).as_deref(), id, description, &proposals)?;
     }
     Ok(if proposals.is_empty() {
         ExitCode::from(EXIT_BROKEN_IDS)
@@ -1132,6 +1181,7 @@ fn add_call_id(table: &mut IdTable, sha: &str, image: &PeImage<'_>) -> Result<bo
         probe.ids.insert(
             STANDIN_CALL_ID.to_owned(),
             IdEntry {
+                module: None,
                 kind: IdKind::Function,
                 tier: None,
                 description: "Function in the stand-in game that only returns 1".to_owned(),
@@ -1214,6 +1264,7 @@ pub fn standin_table(bytes: &[u8]) -> Result<(IdTable, String), String> {
         }))
         .map_err(|e| format!("pattern: {e}"))?;
         let entry_def = |description: &str| IdEntry {
+            module: None,
             kind: IdKind::Function,
             tier: None,
             description: description.to_owned(),

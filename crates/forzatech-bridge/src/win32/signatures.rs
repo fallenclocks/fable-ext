@@ -3,14 +3,16 @@
 #![allow(unsafe_code)]
 
 use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
-use std::path::Path;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 
 use fablex_bridge_api::pattern::MAX_REPORTED_MATCHES;
 use fablex_bridge_api::{BridgeError, BridgeResult, BytePattern};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, HMODULE};
-use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+use windows::Win32::System::LibraryLoader::{
+    GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW, GET_MODULE_HANDLE_EX_FLAG_PIN,
+};
 use windows::Win32::System::Memory::{
     VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE, PAGE_EXECUTE_READ,
     PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY,
@@ -198,8 +200,50 @@ pub(crate) fn for_each_game_module(
     if let Some((image, base)) = copy_main_module_image() {
         visit("the game's EXE", &image, base);
     }
+    for (module, file) in game_libraries(game_dir, mods_dir) {
+        // SAFETY: Loaded a moment ago. A library the game unloads right now is skipped below
+        // only if its header is gone, which start-up, the only caller, does not run into.
+        if let Some((image, base)) = unsafe { copy_module_image(module) } {
+            let short = file.file_name().unwrap_or_default().to_string_lossy();
+            visit(&short, &image, base);
+        }
+    }
+}
+
+/// The library called `name` that the game loaded from `game_dir`: its image, load base and file.
+/// It stays loaded from here on, because hooks and addresses in it must stay valid.
+pub(crate) fn copy_game_library(
+    game_dir: Option<&Path>,
+    mods_dir: &Path,
+    name: &str,
+) -> Option<(Vec<u8>, u64, PathBuf)> {
+    let (_, file) = game_libraries(game_dir, mods_dir)
+        .into_iter()
+        .find(|(_, file)| {
+            file.file_name()
+                .is_some_and(|f| f.to_string_lossy().to_lowercase() == name)
+        })?;
+    let path: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
+    let mut module = HMODULE::default();
+    // SAFETY: `path` ends with a zero, and `module` is writable.
+    unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_PIN,
+            PCWSTR(path.as_ptr()),
+            &mut module,
+        )
+    }
+    .ok()?;
+    // SAFETY: The call above keeps the module loaded.
+    let (image, base) = unsafe { copy_module_image(module) }?;
+    Some((image, base, file))
+}
+
+/// Every library loaded from `game_dir` but not from `mods_dir`, with its file.
+fn game_libraries(game_dir: Option<&Path>, mods_dir: &Path) -> Vec<(HMODULE, PathBuf)> {
+    let mut found = Vec::new();
     let Some(game_dir) = game_dir else {
-        return;
+        return found;
     };
     // SAFETY: A pseudo-handle for this process.
     let process = unsafe { GetCurrentProcess() };
@@ -208,7 +252,7 @@ pub(crate) fn for_each_game_module(
     let mut needed = 0u32;
     // SAFETY: `modules` is writable for `size` bytes.
     if unsafe { EnumProcessModules(process, modules.as_mut_ptr(), size, &mut needed) }.is_err() {
-        return;
+        return found;
     }
     modules.truncate(needed as usize / core::mem::size_of::<HMODULE>());
     // Windows gives the paths of modules in the case of the call that loaded them.
@@ -224,16 +268,11 @@ pub(crate) fn for_each_game_module(
         let len = unsafe { GetModuleFileNameW(Some(module), &mut buf) } as usize;
         let file = Path::new(&OsString::from_wide(&buf[..len])).to_path_buf();
         let name = plain(&file);
-        if len == 0 || !inside(&name, game_dir) || inside(&name, mods_dir) {
-            continue;
-        }
-        // SAFETY: Loaded a moment ago. A library the game unloads right now is skipped below
-        // only if its header is gone, which start-up, the only caller, does not run into.
-        if let Some((image, base)) = unsafe { copy_module_image(module) } {
-            let short = file.file_name().unwrap_or_default().to_string_lossy();
-            visit(&short, &image, base);
+        if len != 0 && inside(&name, game_dir) && !inside(&name, mods_dir) {
+            found.push((module, file));
         }
     }
+    found
 }
 
 /// Copies a loaded module, leaving what cannot be read as zeros.
@@ -294,4 +333,28 @@ unsafe fn copy_module_image(module: HMODULE) -> Option<(Vec<u8>, u64)> {
         cursor = region_end;
     }
     Some((out, base as u64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_a_loaded_library_by_name_only_in_the_game_folder() {
+        // Windows' own folder stands for the game's: this library is always loaded.
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let mods = system.join("no-mods-here");
+        let find = |dir: &Path, name: &str| copy_game_library(Some(dir), &mods, name);
+
+        let (image, base, file) = find(&system, "kernel32.dll").expect("kernel32 is loaded");
+        assert_eq!(&image[..2], b"MZ");
+        // SAFETY: Only asks for the address of a loaded module.
+        let module = unsafe { GetModuleHandleW(windows::core::w!("kernel32.dll")) }.unwrap();
+        assert_eq!(base, module.0 as u64);
+        assert!(file.is_file());
+
+        assert!(find(&system, "not-loaded.dll").is_none());
+        assert!(find(&system.join("drivers"), "kernel32.dll").is_none());
+        assert!(copy_game_library(Some(&system), &system, "kernel32.dll").is_none());
+    }
 }

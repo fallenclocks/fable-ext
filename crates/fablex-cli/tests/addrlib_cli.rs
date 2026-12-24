@@ -356,3 +356,54 @@ fn self_check_says_when_the_code_is_closed() {
         assert_eq!(report["runtime_functions"], 64);
     }
 }
+
+/// The same steps on a DLL: `--exe game.dll` works on the IDs in it, and leaves the others alone.
+#[test]
+fn ids_in_a_dll_are_written_and_regenerated_with_the_dll() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = |p: &str| dir.path().join(p).to_string_lossy().into_owned();
+    let game = fablex_addrlib::testing::sample_game(0, false, false);
+    let bytes = game.builder.build_file();
+    std::fs::write(s("Game-Core.DLL"), &bytes).unwrap();
+    let (table, dll) = (s("ids.json"), s("Game-Core.DLL"));
+    let load = || fablex_addrlib::IdTable::load(table.as_ref()).unwrap();
+
+    // An ID of the EXE is in the table before.
+    std::fs::write(&table, fablex_addrlib::testing::sample_table_json()).unwrap();
+    let before = load();
+
+    let rva = format!("{:#x}", game.expected[0].1);
+    let find = ["addrlib", "find", "--exe", &dll, "--rva", &rva];
+    let emit = ["--emit-id", "core.damage", "--into", &table];
+    assert_eq!(run(&[find.as_slice(), &emit].concat()), ExitCode::SUCCESS);
+    let module = load().ids["core.damage"].module.clone();
+    assert_eq!(module.as_deref(), Some("game-core.dll"));
+
+    let on_dll = ["--table", &table, "--exe", &dll];
+    let regen = ["addrlib", "regen", "--steam-build-id", "7", "--write"];
+    assert_eq!(
+        run(&[regen.as_slice(), &on_dll].concat()),
+        ExitCode::SUCCESS
+    );
+    let after = load();
+    let build = &after.module_builds["game-core.dll"][&sha256_hex(&bytes)];
+    assert_eq!(build.offsets.len(), 1);
+    assert_eq!(build.offsets["core.damage"].0, game.expected[0].1);
+    assert_eq!(after.builds, before.builds);
+    for (id, entry) in &before.ids {
+        assert_eq!(&after.ids[id], entry);
+    }
+
+    let scan = ["addrlib", "scan"];
+    assert_eq!(run(&[scan.as_slice(), &on_dll].concat()), ExitCode::SUCCESS);
+    let patch = ["addrlib", "patch", "--steam-build-id", "7", "--write"];
+    assert_eq!(
+        run(&[patch.as_slice(), &on_dll].concat()),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(load().ids, after.ids);
+    assert_eq!(
+        run(&["addrlib", "validate", &table, "--exe", &dll]),
+        ExitCode::SUCCESS
+    );
+}

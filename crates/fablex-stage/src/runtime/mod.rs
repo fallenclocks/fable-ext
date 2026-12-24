@@ -3190,10 +3190,7 @@ fn bench_build_facts(
     };
     if let Some((host, table)) = addressing.and_then(|a| Some((a, a.table()?))) {
         let build = table.builds.get(&exe_sha256);
-        let active = table
-            .ids
-            .keys()
-            .filter(|id| !build.is_some_and(|b| b.held.contains(*id)));
+        let active = table.ids.keys().filter(|id| !host.is_held(id));
         for id in active {
             facts.ids_total += 1;
             facts.ids_resolved += usize::from(host.is_resolved(id).is_ok());

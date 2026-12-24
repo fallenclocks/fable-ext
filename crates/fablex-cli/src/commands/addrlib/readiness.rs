@@ -131,6 +131,8 @@ fn audit(table: &super::IdTable, image: Option<&PeImage<'_>>, digest: Option<&st
         let entry = table.ids.get(id);
         let status = match (entry, image, build) {
             (None, _, _) => "missing",
+            // The offsets of the EXE say nothing about it. `addrlib validate --exe <dll>` does.
+            (Some(e), _, _) if e.module.is_some() => "in_dll",
             (_, _, Some(b)) if b.held.contains(id) => "held",
             (Some(e), _, _) if e.kind != IdKind::Function => "wrong_kind",
             (_, None, _) => "unchecked",
@@ -207,6 +209,11 @@ fn audit(table: &super::IdTable, image: Option<&PeImage<'_>>, digest: Option<&st
         if image.is_some() {
             next.push("For signatures, inspect fablex addrlib scan and review addrlib regen before recording offsets. Never override held IDs without review.");
         }
+    }
+    if rows.iter().any(|r| r.status == "in_dll") {
+        next.push(
+            "This check covers the EXE only. Check IDs in a DLL with addrlib validate and scan, with --exe <the DLL>.",
+        );
     }
     if rows.iter().any(|r| r.status == "unconfirmed_start") {
         next.push(

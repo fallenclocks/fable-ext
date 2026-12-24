@@ -117,7 +117,7 @@ About 20 minutes.
 | `tools` | The ID tools work on this EXE: 20 sample functions each get a signature that resolves back (at least 16 of them a byte pattern), and one sample ID goes through `emit` and `regen` | No exception directory means a packed or protected EXE: stop and look before running anything injected |
 | `ids` | Candidate functions for `game.world_loaded`, `game.save_game`, `game.load_game` (in `candidates.md`, local only) | No candidates: add search terms to `Recon.Grep` in `games/fable.psd1` and run the same command again |
 
-   A step can also say `check`: it ran, but its result needs a look. If the main EXE has only a few hundred functions, it just starts the game and the code is in a DLL. The `tools` and `ids` results then say nothing about the game, and an ID table cannot name addresses in a DLL yet: open an issue before step 5.
+   A step can also say `check`: it ran, but its result needs a look. If the main EXE has only a few hundred functions, it just starts the game and the code is in a DLL. The `tools` and `ids` results then say nothing about the game. Find the DLL with the code (usually the largest one next to the EXE) and give it as `--exe` in the `addrlib` commands of step 5: they write [IDs in a DLL](/reference/address-library/#ids-in-a-dll).
 
    With a checkout of [Sledgehammer](https://github.com/fallenclocks/sledgehammer), also run its first look. It takes about a minute, says whether the game has a database, a list of its own types, names for functions, scripts or a readable save, and lists what to try first. Steps 5 to 7 go much faster when the game names its own types:
 
