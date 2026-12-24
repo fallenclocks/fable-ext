@@ -24,6 +24,7 @@
 
   Nothing runs the game except step 6. Nothing is uploaded. Output goes to
   local\recon\<run>\:
+    A step is "ok", "failed", "skipped", or "check": it ran, but look at its result.
     recon-summary.md   SAFE TO PASTE into an issue or pull request: build ID, short
                        hash, timings, counts and findings. No strings, bytes or paths
                        from the game, no absolute paths.
@@ -76,6 +77,8 @@ $BundleDir = $PSScriptRoot
 $GamesDir = Join-Path $PSScriptRoot 'games'
 # Drill target: the whole recon, self-test included, should fit in this many minutes.
 $TargetMinutes = 45
+# A main EXE with fewer functions than this only starts a game. The code is then in a DLL.
+$StarterFunctions = 5000
 
 # Reuse the profile and Steam helpers from selftest.ps1 without running its main part.
 $errors = $null
@@ -144,6 +147,8 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $runDir = Join-Path $BundleDir "local\recon\$stamp"
 New-Item -ItemType Directory -Path $runDir | Out-Null
 $exePath = ''
+$CodeElsewhere = $false
+$CodeClosed = $false
 $facts = [ordered]@{ Game = $prof.Name; SteamBuild = ''; ExeVersion = ''; ExeHashShort = ''; ExeRel = '' }
 
 # 1. Find the game -------------------------------------------------------------------
@@ -215,7 +220,23 @@ Invoke-Step 'tools' 'Prove the ID tools on this EXE' {
     $note = "functions $(Get-Prop $j 'runtime_functions' 0), anchors $(Get-Prop $j 'candidates' 0), string_ref $(Get-Prop $j 'string_ref_ok' 0)/$sampled, pattern $(Get-Prop $j 'pattern_ok' 0)/$sampled"
     $miss = $sampled - [int](Get-Prop $j 'pattern_ok' 0)
     if ($sampled -gt 0 -and $miss -gt 0) { $note += " ($miss without a unique pattern: their bytes repeat elsewhere in the EXE; string_ref still finds them)" }
-    if ([int](Get-Prop $j 'runtime_functions' 0) -eq 0) { [void]$Findings.Add('The EXE has no exception directory: function starts must be found by hand (packed or protected EXE?).') }
+    $functions = [int](Get-Prop $j 'runtime_functions' 0)
+    if ($functions -eq 0) { [void]$Findings.Add('The EXE has no exception directory: function starts must be found by hand (packed or protected EXE?).') }
+    $script:CodeClosed = [bool](Get-Prop $j 'code_unreadable' $false)
+    if ($CodeClosed) {
+        [void]$Findings.Add('The code of the main EXE is packed or encrypted on disk. The file cannot say what a function does, so candidates are missing or meaningless. Leave the protection alone and work from data files, saves and the running game.')
+        Write-Bad 'The code of the main EXE cannot be read on disk.'
+    }
+    $script:CodeElsewhere = $functions -gt 0 -and $functions -lt $StarterFunctions
+    if ($CodeElsewhere) {
+        [void]$Findings.Add("The main EXE has only $functions functions, so the game's code is probably in a DLL. The ID steps below looked at the wrong file, and the ID table can only name addresses in the main EXE.")
+        [void]$NextSteps.Add('Find the DLL with the game''s code (sledgehammer-discover first-look), then open an issue: FableExt needs IDs that name a DLL before a table can work for this game.')
+        # File names stay on this screen: the summary is meant for pasting.
+        Write-Bad 'The main EXE only starts the game. Largest DLLs in the install folder:'
+        Get-ChildItem -LiteralPath $GameDir -Filter '*.dll' -Recurse -File -ErrorAction SilentlyContinue |
+            Sort-Object Length -Descending | Select-Object -First 5 |
+            ForEach-Object { Write-Host ("      {0,7:N1} MB  {1}" -f ($_.Length / 1MB), $_.FullName.Substring($GameDir.TrimEnd('\').Length + 1)) }
+    }
 
     # One sample ID through emit + regen, so the full ID pipeline has run on this build.
     # 'e' matches most strings; an empty argument is dropped by Windows PowerShell 5.1.
@@ -230,7 +251,7 @@ Invoke-Step 'tools' 'Prove the ID tools on this EXE' {
     $g2 = Invoke-Fablex @('addrlib', 'regen', '--table', $sampleTable, '--exe', $exePath, '--steam-build-id', $buildArg, '--exe-version', $verArg, '--write', '--report-md', (Join-Path $runDir 'regen.md')) -AllowNonZero
     # Pass rule lives in fablex (SelfCheckReport::passed): every sample covered, 80%+ patterns.
     $ok = [bool](Get-Prop $j 'passed' $false) -and ($g2.Code -eq 0)
-    @{ Status = $(if ($ok) { 'ok' } else { 'failed' }); Note = "$note; sample ID emitted and regenerated (exit $($g2.Code))" }
+    @{ Status = $(if (-not $ok) { 'failed' } elseif ($CodeElsewhere -or $CodeClosed) { 'check' } else { 'ok' }); Note = "$note; sample ID emitted and regenerated (exit $($g2.Code))" }
 }
 
 # 5. Lifecycle candidates ------------------------------------------------------------
@@ -254,6 +275,7 @@ Invoke-Step 'ids' 'Search for the lifecycle functions' {
     [void]$lines.Add('Use only the checked candidate for the in-game self-test. Never install the sample table.')
     [void]$lines.Add('')
     $counts = @()
+    $all = 0
     foreach ($id in @('game.world_loaded', 'game.save_game', 'game.load_game')) {
         [void]$lines.Add("## $id")
         [void]$lines.Add('')
@@ -278,10 +300,12 @@ Invoke-Step 'ids' 'Search for the lifecycle functions' {
         if ($fns.Count -eq 0) { [void]$lines.Add('- no candidates: add search terms under Recon.Grep in the game profile') }
         [void]$lines.Add('')
         $counts += "$id $($fns.Count)"
+        $all += $fns.Count
     }
     Set-Content -LiteralPath (Join-Path $runDir 'candidates.md') -Value ($lines -join "`n") -Encoding utf8
     [void]$NextSteps.Add('Pick the lifecycle functions from candidates.md (local only), emit them into the candidate table, and confirm them in game (Release-Day Runbook, step 8).')
-    @{ Note = ($counts -join ', ') + ' candidate functions' }
+    # Nothing found is no success, and neither is a search in the wrong file.
+    @{ Status = $(if ($all -eq 0 -or $CodeElsewhere -or $CodeClosed) { 'check' } else { 'ok' }); Note = ($counts -join ', ') + ' candidate functions' }
 }
 
 # 6. Self-test -----------------------------------------------------------------------
