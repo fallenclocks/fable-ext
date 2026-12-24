@@ -655,6 +655,7 @@ fn print_inspection_human(path: &Path, entry: Option<&str>, inspection: &AssetIn
                     ZipCompressionMethod::ForzaLzxEncrypted => {
                         "forza_lzx_encrypted (method 22, encrypted)".to_owned()
                     }
+                    ZipCompressionMethod::Lz4 => "lz4 (method 31)".to_owned(),
                     ZipCompressionMethod::Other(id) => format!("other (method {id})"),
                 };
                 println!(

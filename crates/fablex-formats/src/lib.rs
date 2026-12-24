@@ -33,9 +33,9 @@ pub mod str_table;
 pub mod swatchbin;
 
 pub use archive::{
-    extract_zip_entry, extract_zip_entry_from_file, normalize_zip_entry_path, parse_minizip,
-    parse_zip_archive, MiniZipEntryInfo, MiniZipSummary, ZipArchiveSummary, ZipCompressionMethod,
-    ZipEntryInfo, DEFAULT_MAX_ZIP_ENTRY_BYTES,
+    extract_zip_entry, extract_zip_entry_from_file, inspect_minizip_file, normalize_zip_entry_path,
+    parse_minizip, parse_zip_archive, MiniZipEntryInfo, MiniZipSummary, ZipArchiveSummary,
+    ZipCompressionMethod, ZipEntryInfo, DEFAULT_MAX_ZIP_ENTRY_BYTES,
 };
 pub use bxml::{
     diff_bxml_documents, BxmlAttribute, BxmlDiffEntry, BxmlDiffKind, BxmlDocument, BxmlNode,
@@ -68,7 +68,8 @@ pub use slt_plan::{
     SltPredicate, SltSqlParam, SltSqlStatement, SLT_PATCH_PLAN_SCHEMA,
 };
 pub use str_table::{
-    parse_str_table_summary, StrEncoding, StrEntry, StrFormatKind, StrTable, StrTableSummary,
+    encode_named_table, named_table_name, parse_str_table_summary, StrEncoding, StrEntry,
+    StrFormatKind, StrTable, StrTableSummary,
 };
 pub use swatchbin::{
     extract_swatchbin_payload, inspect_swatchbin_file, parse_swatchbin, DxgiFormat, SwatchBinSpec,

@@ -11,7 +11,8 @@ use crate::error::FormatError;
 use crate::reader::ByteReader;
 use crate::swatchbin::{
     encode_direct_txcb, encode_swatchbin_grub_durango, encode_swatchbin_grub_pc,
-    extract_swatchbin_payload, DxgiFormat, SwatchBinSpec, SwatchBinSummary, MAX_TEXTURE_DIMENSION,
+    extract_swatchbin_payload, DxgiFormat, SwatchBinSpec, SwatchBinSummary, SwatchContainerKind,
+    MAX_TEXTURE_DIMENSION,
 };
 
 /// 4-byte `.dds` file magic (`b"DDS "`).
@@ -703,6 +704,12 @@ pub fn compile_dds_to_swatchbin(
         Some(exact) => &parsed.payload[..exact],
         None => parsed.payload,
     };
+    if container == SwatchOutputContainer::GrubPc && spec.depth > 1 && spec.mip_count > 1 {
+        return Err(FormatError::UnsupportedVersion {
+            format: "swatchbin",
+            version: "volume texture with mipmaps: the engine keeps the full depth in every mip, a DDS file does not. Save the volume without mipmaps".to_owned(),
+        });
+    }
     let encoded = match container {
         SwatchOutputContainer::GrubPc => encode_swatchbin_grub_pc(&spec, payload_slice)?,
         SwatchOutputContainer::GrubDurango => encode_swatchbin_grub_durango(&spec, payload_slice)?,
@@ -733,6 +740,20 @@ pub fn unpack_swatchbin_to_dds(
         is_cubemap: summary.is_cubemap,
         guid,
     };
+    let mut payload = payload;
+    if full_depth_mips(&summary) {
+        // A DDS file cannot hold such mips, so only the largest is written.
+        spec.mip_count = 1;
+        let largest = expected_texture_payload_bytes(
+            spec.width,
+            spec.height,
+            spec.depth,
+            1,
+            1,
+            spec.dxgi_format,
+        )?;
+        payload = largest.and_then(|n| payload.get(..n)).unwrap_or(payload);
+    }
     let full_chain = expected_texture_payload_bytes(
         spec.width,
         spec.height,
@@ -756,6 +777,13 @@ pub fn unpack_swatchbin_to_dds(
     }
     let dds = encode_dds(&spec, payload)?;
     Ok((summary, dds))
+}
+
+/// Whether the mips of a texture all keep the full depth, as in a PC volume texture.
+fn full_depth_mips(summary: &SwatchBinSummary) -> bool {
+    summary.container_kind == SwatchContainerKind::GrubPcTxch
+        && summary.depth > 1
+        && summary.mip_count > 1
 }
 
 /// For a payload shorter than the full mip chain, returns the spec of the largest tail of mips
@@ -826,7 +854,8 @@ pub fn lint_texture_summary(
         summary.is_cubemap,
         summary.payload_size,
         path_hint,
-        require_full_mip_payload,
+        // The size check knows the mips of a DDS file only.
+        require_full_mip_payload && !full_depth_mips(summary),
     )
 }
 
@@ -1149,6 +1178,33 @@ mod tests {
             compile_dds_to_swatchbin(&dds, SwatchOutputContainer::GrubDurango, None, None).is_err()
         );
         assert!(compile_dds_to_swatchbin(&dds, SwatchOutputContainer::GrubPc, None, None).is_ok());
+    }
+
+    #[test]
+    fn volumes_with_mips_are_not_mixed_up_with_the_dds_layout() {
+        // 4x4x4 RGBA8 with 2 mips. The engine keeps 4 layers in the second one, a DDS has 2.
+        let spec = SwatchBinSpec {
+            width: 4,
+            height: 4,
+            depth: 4,
+            mip_count: 2,
+            array_size: 1,
+            dxgi_format: DxgiFormat::R8G8B8A8Unorm,
+            is_cubemap: false,
+            guid: None,
+        };
+        let mut payload = vec![1u8; 256];
+        payload.extend([2u8; 64]);
+        let packed = encode_swatchbin_grub_pc(&spec, &payload).unwrap();
+        let (summary, dds) = unpack_swatchbin_to_dds(&packed, false).unwrap();
+        assert!(lint_texture_summary(&summary, None, true).is_empty());
+        let written = parse_dds(&dds).unwrap();
+        assert_eq!((written.summary.depth, written.summary.mip_count), (4, 1));
+        assert_eq!(written.payload, &payload[..256]);
+
+        let dds = encode_dds(&spec, &payload[..256 + 32]).unwrap();
+        let refused = compile_dds_to_swatchbin(&dds, SwatchOutputContainer::GrubPc, None, None);
+        assert!(refused.unwrap_err().to_string().contains("without mipmaps"));
     }
 
     #[test]

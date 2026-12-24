@@ -128,7 +128,8 @@ pub struct ReconReport {
     /// Static PE32+ import entries parsed from the host executable.
     #[serde(default)]
     pub pe_imports: Vec<PeImportEntry>,
-    /// True if NVIDIA Streamline (`sl.interposer.dll`) was detected in process memory or imports.
+    /// True if NVIDIA Streamline (`sl.interposer.dll`) was detected in process memory or imports,
+    /// or lies beside the EXE.
     pub streamline_detected: bool,
     /// True if Microsoft DirectStorage (`dstorage.dll` / `dstoragecore.dll` / `OpenFile`) was detected.
     #[serde(default)]
@@ -284,7 +285,9 @@ pub fn load_recon_report(input: &Path) -> Result<(PathBuf, ReconSourceMode, Reco
             .file_name()
             .and_then(|n| n.to_str())
             .map(str::to_owned);
-        let streamline_detected = has_pe_dll(&table.imports, "sl.interposer.dll");
+        // A game can load Streamline while it runs, so the import table alone does not tell.
+        let streamline_detected = has_pe_dll(&table.imports, "sl.interposer.dll")
+            || resolved_path.with_file_name("sl.interposer.dll").is_file();
         let directstorage_detected = has_pe_dll(&table.imports, "dstorage.dll")
             || has_pe_dll(&table.imports, "dstoragecore.dll");
         let steam_api_detected = has_pe_dll(&table.imports, "steam_api64.dll")

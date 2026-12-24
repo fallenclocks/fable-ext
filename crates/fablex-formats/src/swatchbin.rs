@@ -5,6 +5,7 @@ use std::io::{ErrorKind, Read, Seek, SeekFrom};
 
 use serde::{Deserialize, Serialize};
 
+use crate::dds::expected_texture_payload_bytes;
 use crate::error::FormatError;
 use crate::modelbin::{
     GrubBundle, GrubBundleBuilder, GRUB_MAGIC_BE, GRUB_MAGIC_LE, MAX_GRUB_BLOBS,
@@ -13,7 +14,8 @@ use crate::modelbin::{
 use crate::reader::{checked_capacity, format_guid, ByteReader, Endianness};
 
 /// Maximum number of linked parameter nodes walked in a PC `TXCH` header (cycle / DoS guard).
-pub const MAX_TXCH_PARAM_NODES: usize = 64;
+/// There is one for the encoding and one for each slice.
+pub const MAX_TXCH_PARAM_NODES: usize = 4096;
 
 /// Maximum texture width or height accepted by header sanity validation.
 pub const MAX_TEXTURE_DIMENSION: u32 = 65_536;
@@ -370,6 +372,44 @@ fn parse_grub_swatchbin(bytes: &[u8], is_pb_hint: bool) -> Result<SwatchBinSumma
     Ok(summary)
 }
 
+/// Reads the values of the first list of a PC `TXCH` header: the encoding ID, then the byte
+/// size of the largest mip of each slice. A node is the offset of its value and the offset of
+/// the next node, both from the start of the header, with `-1` after the last one.
+fn read_txch_params(txch: &[u8], first: i32) -> Result<Vec<u32>, FormatError> {
+    const CONTEXT: &str = "swatchbin.pc_txch.params";
+    let at = |offset: i32| {
+        usize::try_from(offset).map_err(|_| FormatError::CorruptArchive {
+            context: CONTEXT,
+            detail: format!("negative parameter offset {offset}"),
+        })
+    };
+    let reader = ByteReader::new(txch);
+    let mut params = Vec::new();
+    let mut visited = Vec::new();
+    let mut node = first;
+    while node != -1 {
+        if visited.len() >= MAX_TXCH_PARAM_NODES {
+            return Err(FormatError::BoundsOverflow {
+                context: CONTEXT,
+                detail: format!("parameter chain exceeded safety cap {MAX_TXCH_PARAM_NODES}"),
+            });
+        }
+        if visited.contains(&node) {
+            return Err(FormatError::CorruptArchive {
+                context: CONTEXT,
+                detail: format!("cyclic TXCH parameter offset detected at {node}"),
+            });
+        }
+        visited.push(node);
+        let mut fields = ByteReader::new(reader.slice_at(at(node)?, 8, CONTEXT)?);
+        let value = fields.read_i32_le(CONTEXT)?;
+        node = fields.read_i32_le(CONTEXT)?;
+        params
+            .push(ByteReader::new(reader.slice_at(at(value)?, 4, CONTEXT)?).read_u32_le(CONTEXT)?);
+    }
+    Ok(params)
+}
+
 fn parse_pc_txch(
     txch: &[u8],
     txcb_ver_major: u8,
@@ -379,6 +419,8 @@ fn parse_pc_txch(
 ) -> Result<SwatchBinSummary, FormatError> {
     let mut reader = ByteReader::new(txch);
     let offset1 = reader.read_i32_le("swatchbin.pc_txch.offset1")?;
+    // The second list places every mip in the payload. The mips follow each other without a
+    // gap, slice by slice, so nothing here needs it.
     let _offset2 = reader.read_i32_le("swatchbin.pc_txch.offset2")?;
     let guid = reader.read_array::<16>("swatchbin.pc_txch.guid")?;
     let width = reader.read_u32_le("swatchbin.pc_txch.width")?;
@@ -393,54 +435,7 @@ fn parse_pc_txch(
 
     validate_dimensions(width, height, depth.max(1), mip_levels, num_slices.max(1))?;
 
-    let mut params = Vec::new();
-    if offset1 >= 0 {
-        let mut visited = Vec::new();
-        let mut cur = offset1;
-        while cur != -1 {
-            if cur < 0 {
-                return Err(FormatError::CorruptArchive {
-                    context: "swatchbin.pc_txch.params",
-                    detail: format!("negative parameter node offset {cur}"),
-                });
-            }
-            if visited.len() >= MAX_TXCH_PARAM_NODES {
-                return Err(FormatError::BoundsOverflow {
-                    context: "swatchbin.pc_txch.params",
-                    detail: format!("parameter chain exceeded safety cap {MAX_TXCH_PARAM_NODES}"),
-                });
-            }
-            let cur_usize = cur as usize;
-            if visited.contains(&cur_usize) {
-                return Err(FormatError::CorruptArchive {
-                    context: "swatchbin.pc_txch.params",
-                    detail: format!("cyclic TXCH parameter offset detected at {cur_usize}"),
-                });
-            }
-            visited.push(cur_usize);
-
-            let node_bytes = reader.slice_at(cur_usize, 8, "swatchbin.pc_txch.param_node")?;
-            let next_offset =
-                i32::from_le_bytes([node_bytes[0], node_bytes[1], node_bytes[2], node_bytes[3]]);
-            let value =
-                u32::from_le_bytes([node_bytes[4], node_bytes[5], node_bytes[6], node_bytes[7]]);
-            params.push(value);
-
-            if next_offset < -1 {
-                return Err(FormatError::CorruptArchive {
-                    context: "swatchbin.pc_txch.params",
-                    detail: format!("invalid next parameter offset {next_offset}"),
-                });
-            }
-            cur = next_offset;
-        }
-    } else if offset1 < -1 {
-        return Err(FormatError::CorruptArchive {
-            context: "swatchbin.pc_txch.offset1",
-            detail: format!("invalid initial parameter offset {offset1}"),
-        });
-    }
-
+    let params = read_txch_params(txch, offset1)?;
     let encoding_id = params.first().copied();
     let dxgi_format = resolve_forzatech_dxgi(encoding_id, transcoding, color_profile);
 
@@ -1069,33 +1064,21 @@ fn resolve_forzatech_dxgi(
                 DxgiFormat::Bc7Unorm
             }
         }
-        Some(10) => {
-            if srgb {
-                DxgiFormat::R8G8B8A8UnormSrgb
-            } else {
-                DxgiFormat::R8G8B8A8Unorm
-            }
-        }
-        Some(11) => {
-            if srgb {
-                DxgiFormat::B8G8R8A8UnormSrgb
-            } else {
-                DxgiFormat::B8G8R8A8Unorm
-            }
-        }
-        Some(12) => DxgiFormat::R10G10B10A2Unorm,
-        Some(13) => DxgiFormat::R16G16B16A16Float,
-        Some(14) => DxgiFormat::R16G16B16A16Unorm,
-        Some(15) => DxgiFormat::R32G32B32A32Float,
-        Some(16) => DxgiFormat::R8Unorm,
-        Some(17) => DxgiFormat::A8Unorm,
-        Some(raw) => DxgiFormat::from_u32(raw),
+        // 10 to 13 and 19 follow from the bytes per pixel in Forza Horizon 6. The size is
+        // certain, the kind of number is not for 11.
+        Some(10) => DxgiFormat::R32G32B32A32Float,
+        Some(11) => DxgiFormat::R16G16B16A16Unorm,
+        Some(12) => DxgiFormat::R16G16B16A16Float,
+        Some(13) => DxgiFormat::R8G8B8A8Unorm.with_srgb(srgb),
+        Some(19) => DxgiFormat::R8Unorm,
+        // An engine number that nobody has seen a texture for, not a DXGI one.
+        Some(_) => DxgiFormat::Unknown(0),
         None => DxgiFormat::Unknown(0),
     }
 }
 
-fn dxgi_to_forzatech_encoding(fmt: DxgiFormat) -> (u32, u32) {
-    let color_profile = u32::from(fmt.is_srgb());
+/// The engine's encoding ID and color profile for a format.
+fn dxgi_to_forzatech_encoding(fmt: DxgiFormat) -> Result<(u32, u32), FormatError> {
     let encoding = match fmt {
         DxgiFormat::Bc1Unorm | DxgiFormat::Bc1UnormSrgb => 0,
         DxgiFormat::Bc2Unorm | DxgiFormat::Bc2UnormSrgb => 1,
@@ -1107,20 +1090,61 @@ fn dxgi_to_forzatech_encoding(fmt: DxgiFormat) -> (u32, u32) {
         DxgiFormat::Bc6hUf16 => 7,
         DxgiFormat::Bc6hSf16 => 8,
         DxgiFormat::Bc7Unorm | DxgiFormat::Bc7UnormSrgb => 9,
-        DxgiFormat::R8G8B8A8Unorm | DxgiFormat::R8G8B8A8UnormSrgb => 10,
-        DxgiFormat::B8G8R8A8Unorm | DxgiFormat::B8G8R8A8UnormSrgb => 11,
-        DxgiFormat::R10G10B10A2Unorm => 12,
-        DxgiFormat::R16G16B16A16Float => 13,
-        DxgiFormat::R16G16B16A16Unorm => 14,
-        DxgiFormat::R32G32B32A32Float => 15,
-        DxgiFormat::R8Unorm => 16,
-        DxgiFormat::A8Unorm => 17,
-        DxgiFormat::Unknown(raw) => raw,
+        DxgiFormat::R32G32B32A32Float => 10,
+        DxgiFormat::R16G16B16A16Unorm => 11,
+        DxgiFormat::R16G16B16A16Float => 12,
+        DxgiFormat::R8G8B8A8Unorm | DxgiFormat::R8G8B8A8UnormSrgb => 13,
+        DxgiFormat::R8Unorm => 19,
+        DxgiFormat::B8G8R8A8Unorm
+        | DxgiFormat::B8G8R8A8UnormSrgb
+        | DxgiFormat::R10G10B10A2Unorm
+        | DxgiFormat::A8Unorm
+        | DxgiFormat::Unknown(_) => {
+            return Err(FormatError::UnsupportedVersion {
+                format: "swatchbin",
+                version: format!(
+                    "pixel format {fmt:?}: the engine's number for it is not known. Save the texture as BC7 or RGBA8"
+                ),
+            });
+        }
     };
-    (encoding, color_profile)
+    Ok((encoding, u32::from(fmt.is_srgb())))
 }
 
-/// Builds a valid PC `'Grub'` `.swatchbin` (`TXCB` v0 + `TXCH` metadata) buffer.
+/// Offset and size of every mip in a tightly packed payload, slice by slice. Every mip of a volume
+/// keeps the full depth, unlike in a DDS file.
+fn mip_layout(spec: &SwatchBinSpec) -> Result<Vec<(u32, u32)>, FormatError> {
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    for _ in 0..spec.array_size {
+        for mip in 0..u32::from(spec.mip_count) {
+            let side = |n: u32| n.checked_shr(mip).unwrap_or(0).max(1);
+            let size = expected_texture_payload_bytes(
+                side(spec.width),
+                side(spec.height),
+                spec.depth,
+                1,
+                1,
+                spec.dxgi_format,
+            )?
+            .unwrap_or(0);
+            let end = offset.saturating_add(size);
+            let fits = |n: usize| {
+                u32::try_from(n).map_err(|_| FormatError::BoundsOverflow {
+                    context: "swatchbin.encode_pc",
+                    detail: "the texture is larger than 4 GiB".to_owned(),
+                })
+            };
+            out.push((fits(offset)?, fits(size)?));
+            offset = end;
+        }
+    }
+    Ok(out)
+}
+
+/// Builds a valid PC `'Grub'` `.swatchbin` (`TXCB` v0 + `TXCH` metadata) buffer, laid out like
+/// the textures of Forza Horizon 6. `payload` is the whole mip chain, tightly packed, slice by
+/// slice. The header describes that chain even when the payload is shorter.
 pub fn encode_swatchbin_grub_pc(
     spec: &SwatchBinSpec,
     payload: &[u8],
@@ -1139,11 +1163,28 @@ pub fn encode_swatchbin_grub_pc(
         });
     }
 
-    let (encoding, color_profile) = dxgi_to_forzatech_encoding(spec.dxgi_format);
-    let mut txch = Vec::with_capacity(60);
-    // offset1 points to param node at byte 52; offset2 = -1
-    txch.extend_from_slice(&52i32.to_le_bytes());
-    txch.extend_from_slice(&(-1i32).to_le_bytes());
+    let (encoding, color_profile) = dxgi_to_forzatech_encoding(spec.dxgi_format)?;
+    let mips = mip_layout(spec)?;
+    let slices = usize::from(spec.array_size);
+    let too_large = |_| FormatError::BoundsOverflow {
+        context: "swatchbin.encode_pc",
+        detail: "the header does not fit its 32-bit offsets".to_owned(),
+    };
+    // Both lists are chains of nodes of 12 bytes: an offset, the next node, and a value.
+    const HEADER: usize = 56;
+    const NODE: usize = 12;
+    let second = HEADER + NODE * (1 + slices);
+    let next = |index: usize, count: usize, base: usize| {
+        if index + 1 == count {
+            Ok(-1)
+        } else {
+            i32::try_from(base + NODE * (index + 1)).map_err(too_large)
+        }
+    };
+
+    let mut txch = Vec::with_capacity(second + NODE * mips.len());
+    txch.extend_from_slice(&(HEADER as i32).to_le_bytes());
+    txch.extend_from_slice(&i32::try_from(second).map_err(too_large)?.to_le_bytes());
     txch.extend_from_slice(&spec.guid.unwrap_or([0u8; 16]));
     txch.extend_from_slice(&spec.width.to_le_bytes());
     txch.extend_from_slice(&spec.height.to_le_bytes());
@@ -1154,9 +1195,30 @@ pub fn encode_swatchbin_grub_pc(
     txch.extend_from_slice(&0u32.to_le_bytes()); // transcoding = 0 (use encoding)
     txch.extend_from_slice(&color_profile.to_le_bytes());
     txch.extend_from_slice(&color_profile.to_le_bytes());
-    // Param node 0 at offset 52: next_offset = -1, value = encoding
-    txch.extend_from_slice(&(-1i32).to_le_bytes());
-    txch.extend_from_slice(&encoding.to_le_bytes());
+    txch.extend_from_slice(&0u32.to_le_bytes());
+    // The first list: the encoding, then the size of the largest mip of each slice. The sizes are
+    // those of the second list, so these nodes point there. The words between the nodes repeat the
+    // encoding, and the last one is the size of the first mip.
+    let mips_per_slice = usize::from(spec.mip_count);
+    for i in 0..=slices {
+        let value_at = match i {
+            0 => HEADER + 8,
+            _ => second - 4 + NODE * mips_per_slice * (i - 1),
+        };
+        let word = if i == slices { mips[0].1 } else { encoding };
+        txch.extend_from_slice(&i32::try_from(value_at).map_err(too_large)?.to_le_bytes());
+        txch.extend_from_slice(&next(i, 1 + slices, HEADER)?.to_le_bytes());
+        txch.extend_from_slice(&word.to_le_bytes());
+    }
+    // The second list: where each mip starts. Its size stands before the node, so the value
+    // of a node is the size of the mip after it.
+    for (i, &(offset, _)) in mips.iter().enumerate() {
+        txch.extend_from_slice(&offset.to_le_bytes());
+        txch.extend_from_slice(&next(i, mips.len(), second)?.to_le_bytes());
+        if let Some((_, size)) = mips.get(i + 1) {
+            txch.extend_from_slice(&size.to_le_bytes());
+        }
+    }
 
     let mut builder = GrubBundleBuilder::new_v1_1(Endianness::Little);
     builder.add_blob(*b"TXCB", 0, 0, payload.to_vec(), &[(*b"TXCH", 0, &txch)]);
@@ -1201,7 +1263,7 @@ pub fn encode_swatchbin_grub_durango(
         });
     }
 
-    let (encoding, color_profile) = dxgi_to_forzatech_encoding(spec.dxgi_format);
+    let (encoding, color_profile) = dxgi_to_forzatech_encoding(spec.dxgi_format)?;
     let raw_flags =
         u32::from(spec.is_cubemap) | ((encoding & 0x3F) << 5) | ((color_profile & 0x07) << 20);
 

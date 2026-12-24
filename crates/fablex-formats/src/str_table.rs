@@ -1,4 +1,5 @@
-//! Localization `.str` string table reader and writer (`FSTR` UTF-8/UTF-16LE and ForzaTech `LSBL`/`LSB2`).
+//! Localization `.str` string table reader and writer (`FSTR` UTF-8/UTF-16LE and
+//! ForzaTech `LSBL`/`LSB2` and the named table of Forza Horizon 6).
 
 use std::collections::BTreeMap;
 
@@ -18,6 +19,13 @@ pub const LSBL_MAGIC: [u8; 4] = *b"LSBL";
 
 /// ForzaTech localization string table v2 magic (`b"LSB2"`).
 pub const LSB2_MAGIC: [u8; 4] = *b"LSB2";
+
+/// First two bytes of the string tables of Forza Horizon 6. The table's name follows, so
+/// [`is_named_table`] looks at more than these.
+pub const NAMED_TABLE_MARK: [u8; 2] = [0x00, 0x08];
+
+/// Bytes for the name of a named table, filled up with zeros.
+const NAMED_TABLE_NAME: usize = 128;
 
 /// Maximum entries accepted in a `.str` string table (OOM guard).
 pub const MAX_STR_ENTRIES: usize = 1_000_000;
@@ -41,6 +49,8 @@ pub enum StrFormatKind {
     ForzaLsbl,
     /// ForzaTech `LSB2` v2 localization string table.
     ForzaLsb2,
+    /// String table of Forza Horizon 6: UTF-8 texts and keys, both under a 32-bit hash.
+    ForzaNamed,
 }
 
 /// Text payload encoding for writing canonical `FSTR` tables.
@@ -56,7 +66,8 @@ pub enum StrEncoding {
 /// Single localization string entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StrEntry {
-    /// Numeric key hash (`FNV-1a` 64-bit for `FSTR`, or 16-bit hash for `LSBL`/`LSB2`).
+    /// Numeric key hash (`FNV-1a` 64-bit for `FSTR`, 16-bit for `LSBL`/`LSB2`,
+    /// 32-bit for the named table).
     pub key_hash: u64,
     /// Optional human-readable string key when present in the table.
     pub key: Option<String>,
@@ -91,7 +102,7 @@ pub struct StrTableSummary {
 }
 
 impl StrTable {
-    /// Parses a `.str` buffer in `FSTR`, `LSBL`, or `LSB2` format.
+    /// Parses a `.str` buffer in `FSTR`, `LSBL`, `LSB2` or named-table format.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, FormatError> {
         if bytes.len() < 4 {
             return Err(FormatError::Truncated {
@@ -106,9 +117,10 @@ impl StrTable {
             FSTR_MAGIC => parse_fstr(bytes),
             LSBL_MAGIC => parse_lsbl(bytes),
             LSB2_MAGIC => parse_lsb2(bytes),
+            _ if is_named_table(bytes) => parse_named(bytes),
             _ => Err(FormatError::InvalidMagic {
                 format: "str_table",
-                expected: "b\"FSTR\", b\"LSBL\", or b\"LSB2\"",
+                expected: "b\"FSTR\", b\"LSBL\", b\"LSB2\", or a named table",
                 found: magic.to_vec(),
             }),
         }
@@ -205,6 +217,197 @@ impl StrTable {
 /// Parses a `.str` buffer directly into a [`StrTableSummary`].
 pub fn parse_str_table_summary(bytes: &[u8]) -> Result<StrTableSummary, FormatError> {
     Ok(StrTable::from_bytes(bytes)?.summary(bytes.len()))
+}
+
+/// Whether `bytes` start like a string table of Forza Horizon 6: the mark, a name in plain
+/// letters filled up with zeros, and a first section right behind the header.
+#[must_use]
+pub fn is_named_table(bytes: &[u8]) -> bool {
+    let Some(name) = bytes.get(2..2 + NAMED_TABLE_NAME) else {
+        return false;
+    };
+    let letters = name.iter().position(|b| *b == 0).unwrap_or(name.len());
+    let mut reader = ByteReader::new(&bytes[2 + NAMED_TABLE_NAME..]);
+    let (Ok(sections), Ok(first)) = (
+        reader.read_u16_le("str_table.named.sections"),
+        reader.read_u32_le("str_table.named.section_offset"),
+    ) else {
+        return false;
+    };
+    bytes.starts_with(&NAMED_TABLE_MARK)
+        && letters > 0
+        && name[..letters].iter().all(|b| matches!(b, b' '..=b'~'))
+        && name[letters..].iter().all(|b| *b == 0)
+        && first as usize == 4 + NAMED_TABLE_NAME + 4 * usize::from(sections)
+}
+
+/// Header: mark, name, 16-bit number of sections, 32-bit offset of each. The first section holds
+/// the texts and the second their keys, under the same hashes in the same order.
+fn parse_named(bytes: &[u8]) -> Result<StrTable, FormatError> {
+    let mut reader = ByteReader::new(bytes);
+    reader.skip(2 + NAMED_TABLE_NAME, "str_table.named.name")?;
+    let count = usize::from(reader.read_u16_le("str_table.named.sections")?);
+    let _ = checked_capacity(
+        count,
+        4,
+        reader.remaining(),
+        MAX_LSB_SECTIONS,
+        "str_table.named.sections",
+    )?;
+    // Offsets may overlap in a forged file, so what they decode to is bounded.
+    let mut budget = bytes.len().saturating_mul(8).max(64 * 1024);
+    let mut sections = Vec::with_capacity(2);
+    for _ in 0..count.min(2) {
+        let offset = reader.read_u32_le("str_table.named.section_offset")? as usize;
+        sections.push(read_named_section(bytes, offset, &mut budget)?);
+    }
+    let mut sections = sections.into_iter();
+    let texts = sections.next().unwrap_or_default();
+    let keys = sections.next();
+    if let Some(keys) = &keys {
+        let same = keys.len() == texts.len() && keys.iter().zip(&texts).all(|(k, t)| k.0 == t.0);
+        if !same {
+            return Err(FormatError::CorruptArchive {
+                context: "str_table.named.keys",
+                detail: "the keys do not have the hashes of the texts".to_owned(),
+            });
+        }
+    }
+    let mut keys = keys.into_iter().flatten();
+    let entries = texts
+        .into_iter()
+        .map(|(hash, value)| StrEntry {
+            key_hash: u64::from(hash),
+            key: keys.next().map(|(_, key)| key),
+            value,
+        })
+        .collect();
+    Ok(StrTable {
+        dialect: StrFormatKind::ForzaNamed,
+        version: u16::from_le_bytes(NAMED_TABLE_MARK),
+        entries,
+    })
+}
+
+/// A section: its size, the size of its texts, the number of entries, a hash and an offset for
+/// each, then the texts, each with a zero byte behind it.
+fn read_named_section(
+    bytes: &[u8],
+    offset: usize,
+    budget: &mut usize,
+) -> Result<Vec<(u32, String)>, FormatError> {
+    const CONTEXT: &str = "str_table.named.section";
+    let corrupt = |detail: String| FormatError::CorruptArchive {
+        context: CONTEXT,
+        detail,
+    };
+    let mut reader = ByteReader::new(bytes);
+    reader.set_position(offset, CONTEXT)?;
+    let size = reader.read_u32_le(CONTEXT)? as usize;
+    let text_bytes = reader.read_u32_le(CONTEXT)? as usize;
+    let count = reader.read_u32_le(CONTEXT)? as usize;
+    let capacity = checked_capacity(count, 8, reader.remaining(), MAX_STR_ENTRIES, CONTEXT)?;
+    if count.checked_mul(8).and_then(|n| n.checked_add(text_bytes)) != Some(size) {
+        return Err(corrupt(format!(
+            "size {size} is not that of {count} entries and {text_bytes} bytes of text"
+        )));
+    }
+    let mut places = Vec::with_capacity(capacity);
+    for _ in 0..count {
+        places.push((reader.read_u32_le(CONTEXT)?, reader.read_u32_le(CONTEXT)?));
+    }
+    let texts_at = reader.position();
+    let texts = reader.read_bytes(text_bytes, CONTEXT)?;
+    let mut out = Vec::with_capacity(capacity);
+    for (hash, start) in places {
+        let start = start as usize;
+        let text = texts
+            .get(start..)
+            .and_then(|rest| rest.split_at_checked(rest.iter().position(|b| *b == 0)?))
+            .map(|(text, _)| text)
+            .ok_or_else(|| corrupt(format!("the text at {start} does not end in the section")))?;
+        *budget =
+            budget
+                .checked_sub(text.len() + 1)
+                .ok_or_else(|| FormatError::BoundsOverflow {
+                    context: CONTEXT,
+                    detail: "the entries decode to far more text than the file holds".to_owned(),
+                })?;
+        let text = std::str::from_utf8(text).map_err(|e| FormatError::InvalidUtf8 {
+            context: CONTEXT,
+            offset: texts_at + start,
+            detail: e.to_string(),
+        })?;
+        out.push((hash, text.to_owned()));
+    }
+    Ok(out)
+}
+
+/// The name inside a named string table. The game gives it the name of the file.
+#[must_use]
+pub fn named_table_name(bytes: &[u8]) -> Option<&str> {
+    let name = is_named_table(bytes).then(|| &bytes[2..2 + NAMED_TABLE_NAME])?;
+    let end = name.iter().position(|b| *b == 0).unwrap_or(name.len());
+    std::str::from_utf8(&name[..end]).ok()
+}
+
+/// Builds a named string table, laid out like those of Forza Horizon 6. Every entry needs its
+/// key and the game's own 32-bit hash for it: how the game computes that hash is not known.
+pub fn encode_named_table(name: &str, entries: &[StrEntry]) -> Result<Vec<u8>, FormatError> {
+    let overflow = |detail: String| FormatError::BoundsOverflow {
+        context: "str_table.named.encode",
+        detail,
+    };
+    if name.is_empty() || name.len() > NAMED_TABLE_NAME {
+        return Err(overflow(format!(
+            "the name must have 1 to {NAMED_TABLE_NAME} bytes"
+        )));
+    }
+    let word = |n: usize| {
+        u32::try_from(n)
+            .map(u32::to_le_bytes)
+            .map_err(|_| overflow(format!("{n} does not fit in 32 bits")))
+    };
+    let section = |texts: &mut dyn Iterator<Item = (u64, &str)>| {
+        let (mut index, mut block) = (Vec::new(), Vec::new());
+        for (hash, text) in texts {
+            if text.contains('\0') {
+                return Err(overflow("a text contains a zero byte".to_owned()));
+            }
+            let hash = u32::try_from(hash)
+                .map_err(|_| overflow(format!("{hash:#x} is not a 32-bit hash")))?;
+            index.extend_from_slice(&hash.to_le_bytes());
+            index.extend_from_slice(&word(block.len())?);
+            block.extend_from_slice(text.as_bytes());
+            block.push(0);
+        }
+        let mut out = Vec::with_capacity(12 + index.len() + block.len());
+        for n in [index.len() + block.len(), block.len(), index.len() / 8] {
+            out.extend_from_slice(&word(n)?);
+        }
+        out.append(&mut index);
+        out.append(&mut block);
+        Ok(out)
+    };
+    if entries.iter().any(|e| e.key.is_none()) {
+        return Err(overflow("an entry has no key".to_owned()));
+    }
+    let texts = section(&mut entries.iter().map(|e| (e.key_hash, e.value.as_str())))?;
+    let keys = section(
+        &mut entries
+            .iter()
+            .map(|e| (e.key_hash, e.key.as_deref().unwrap_or_default())),
+    )?;
+    let mut out = NAMED_TABLE_MARK.to_vec();
+    out.extend_from_slice(name.as_bytes());
+    out.resize(2 + NAMED_TABLE_NAME, 0);
+    out.extend_from_slice(&2u16.to_le_bytes());
+    let first = out.len() + 8;
+    out.extend_from_slice(&word(first)?);
+    out.extend_from_slice(&word(first + texts.len())?);
+    out.extend(texts);
+    out.extend(keys);
+    Ok(out)
 }
 
 fn parse_fstr(bytes: &[u8]) -> Result<StrTable, FormatError> {

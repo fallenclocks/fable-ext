@@ -660,6 +660,7 @@ fn read_str(bytes: &[u8], language: &str) -> Result<Vec<Fact>, Reason> {
     let table = StrTable::from_bytes(bytes).map_err(|e| reason_for(&e))?;
     let digits = match table.dialect {
         StrFormatKind::ForzaLsbl | StrFormatKind::ForzaLsb2 => 4,
+        StrFormatKind::ForzaNamed => 8,
         StrFormatKind::FstrUtf8 | StrFormatKind::FstrUtf16Le => 16,
     };
     Ok(table

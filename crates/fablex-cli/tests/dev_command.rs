@@ -190,13 +190,11 @@ fn dev_and_pack_stream_large_new_assets_and_reject_corrupt_new_assets() {
     let minizip = build_synthetic_minizip(
         101,
         1,
-        1,
-        &[0],
+        &[1],
         &[SyntheticMiniZipEntry {
-            rel_offset: 0,
+            data: &[0; 64],
             uncompressed_size: 64,
             method: 0,
-            parent_dir_index: 0,
         }],
     );
     fs::write(src.join("new_assets/textures/mips.minizip"), &minizip).unwrap();
