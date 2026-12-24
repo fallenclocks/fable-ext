@@ -317,3 +317,42 @@ fn find_by_name_writes_an_id_that_the_next_build_resolves() {
     let found = resolve(&ids, &sha, &image, &ResolveOptions::default());
     assert_eq!(found.resolved["player.command"].rva, Rva(function(5)));
 }
+
+/// An EXE with 64 functions. In a closed one, every function starts with a byte that no
+/// compiler starts a function with, as encrypted code does.
+fn exe_with_functions(closed: bool) -> Vec<u8> {
+    use fablex_addrlib::testing::{section_rva, Blob, PeBuilder, SCN_CODE, SCN_RDATA};
+    let mut code = Blob::code(section_rva(0), 0x800);
+    let mut list = Blob::data(section_rva(1), 0x800);
+    for i in 0..64u32 {
+        let at = 0x20 * i;
+        let first = if closed { 0x06 } else { 0x53 };
+        code.put(at as usize, &[first, 0x5B, 0xC3]);
+        list.put_u32(12 * i as usize, code.rva + at);
+        list.put_u32(12 * i as usize + 4, code.rva + at + 3);
+        list.put_u32(12 * i as usize + 8, list.rva + 0x700);
+    }
+    let list_rva = list.rva;
+    PeBuilder::new()
+        .section(".text", SCN_CODE, code.bytes)
+        .section(".pdata", SCN_RDATA, list.bytes)
+        .data_directory(3, list_rva, 64 * 12)
+        .build_file()
+}
+
+#[test]
+fn self_check_says_when_the_code_is_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("game.exe");
+    for closed in [false, true] {
+        std::fs::write(&exe, exe_with_functions(closed)).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_fablex"))
+            .args(["addrlib", "find", "--self-check", "--json", "--exe"])
+            .arg(&exe)
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["code_unreadable"], closed, "{out:?}");
+        assert_eq!(report["runtime_functions"], 64);
+    }
+}

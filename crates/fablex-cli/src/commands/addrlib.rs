@@ -16,8 +16,8 @@ use std::collections::BTreeMap;
 
 use fablex_addrlib::{
     catalog, discover, patch, regenerate, registered, resolve, Accept, ApplyPolicy, BuildEntry,
-    IdEntry, IdKind, IdTable, NewBuild, PatchOptions, PeImage, ResolveOptions, ResolvedSource, Rva,
-    Signature,
+    CodeState, IdEntry, IdKind, IdTable, NewBuild, PatchOptions, PeImage, ResolveOptions,
+    ResolvedSource, Rva, Signature,
 };
 use sha2::{Digest, Sha256};
 
@@ -25,6 +25,15 @@ use crate::cli::{AddrlibArgs, AddrlibCommand};
 
 /// Exit code for `regen` when at least one ID is broken.
 pub const EXIT_BROKEN_IDS: u8 = 2;
+
+/// What `find --self-check --json` prints.
+#[derive(serde::Serialize)]
+struct SelfCheckOutput<'a> {
+    #[serde(flatten)]
+    report: &'a discover::SelfCheckReport,
+    /// The code is packed or encrypted on disk, whatever else the check found.
+    code_unreadable: bool,
+}
 
 /// Schema identifier for Appendix B.10 canary reports (`§8.4`, `F-82`).
 pub const CANARY_REPORT_SCHEMA: &str = "fablex.canary-report/1";
@@ -844,9 +853,17 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
 
     if let Some(samples) = self_check {
         let report = discover::self_check(&image, *samples);
+        // Texts and patterns can still be unique in a program whose code is closed.
+        let code_unreadable = matches!(image.code_state(), CodeState::Unreadable { .. });
         if *json {
-            print_json(&report)?;
+            print_json(&SelfCheckOutput {
+                report: &report,
+                code_unreadable,
+            })?;
         } else {
+            if code_unreadable {
+                println!("The code is packed or encrypted on disk: its functions cannot be read.");
+            }
             println!(
                 "functions with unwind data: {}\nstrings: {}\ncandidate anchors: {}",
                 report.runtime_functions, report.strings, report.candidates

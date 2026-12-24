@@ -238,11 +238,12 @@ function Resolve-GameExe($prof, [string]$gameDir, [string]$rel) {
     $root = (Resolve-Path -LiteralPath $gameDir).Path.TrimEnd('\')
     $found = @(Get-ChildItem -LiteralPath $root -Filter '*.exe' -Recurse -Depth 3 -File -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -notmatch $skip } |
+        Sort-Object Length -Descending |
         ForEach-Object { $_.FullName.Substring($root.Length + 1) })
     if ($found.Count -eq 1) { return @{ Rel = $found[0]; How = 'the only game-like EXE in the install folder' } }
     $list = if ($found.Count -gt 0) { ($found | ForEach-Object { "  - $_" }) -join "`n" } else { '  (no .exe files found)' }
     Stop-WithMessage ("The $($prof.Name) profile does not name the game EXE yet (ExeRel is TODO), and the script could not pick one.`n" +
-        "EXE files in the install folder:`n$list`n" +
+        "EXE files in the install folder, largest first:`n$list`n" +
         "Run again with -ExeRel `"<one of the above>`", and write it into ExeRel in $($prof.File).")
 }
 
