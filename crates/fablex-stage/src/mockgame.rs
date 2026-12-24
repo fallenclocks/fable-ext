@@ -952,6 +952,7 @@ fn mock_fixture() -> Arc<MockEngineBridge> {
         MockEngineBridge::new()
             .with_all_mock_domains()
             .with_mock_gameplay()
+            .with_records(fablex_bridge_api::InMemoryWorldRecords::example())
             .with_capabilities([
                 fablex_bridge_api::CAPABILITY_LEASE_AI_PAUSE,
                 fablex_bridge_api::CAPABILITY_LEASE_EQUIPMENT_HIDE,

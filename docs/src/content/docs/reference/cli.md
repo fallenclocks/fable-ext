@@ -37,7 +37,7 @@ fablex run [<mod_or_mods_dir>...] [--watch] [--frames <n>] [--world-ready-frame 
 ```
 
 - Each input is a mod folder (with `manifest.json`) or a mods folder holding several; the default is the current folder. Several mods run together, so cross-mod events work.
-- The mock engine has every RPG domain and the gameplay functions (`fablex.player`, `fablex.inventory`, `fablex.stats`) enabled, backed by in-memory state. Native plugins see no RPG domains yet, as in the game.
+- The mock engine has every RPG domain and the gameplay functions (`fablex.player`, `fablex.inventory`, `fablex.stats`) enabled, backed by in-memory state, and a few made-up residents and settlements. Native plugins see no RPG domains yet, as in the game.
 - `--no-gameplay` leaves all of that out, like a game build FableExt has not mapped yet: `is_available()` returns `false` and gameplay calls fail. Use it to check what your mod does then. It does not go with `--repro`, `--record-repro` or `--canary-out`.
 - The mock clock starts at 08:00 on day 1 and runs one in-game minute per real second. Thirty frames after `on_world_ready` the mock player sleeps 8 hours, so `fablex.world.on_time_skipped` handlers run in every session. Lua windows (`fablex.ui.create_window`) are registered and listed with their hotkeys, but not drawn.
 - A session runs `on_init`, `on_world_pre_init`, then `--frames` frames (default 120 at 60 FPS) with `on_world_ready` on frame `--world-ready-frame` (default 1), then the event `fablex.game.closing` and `on_shutdown`. Every `fablex.log` line and native log line is printed with its frame number.

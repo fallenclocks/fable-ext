@@ -900,6 +900,8 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@field player FablexPlayer\n\
          ---@field inventory FablexInventory\n\
          ---@field stats FablexStats\n\
+         ---@field residents FablexResidents\n\
+         ---@field settlements FablexSettlements\n\
          ---@field world FablexWorld\n\
          fablex = {{}}\n\
          fablex.log = FablexLog\n\
@@ -995,6 +997,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
     .expect("in-memory write");
 
     out.push_str(crate::gameplay::GAMEPLAY_LUALS_STUBS);
+    out.push_str(crate::records_lua::RECORDS_LUALS_STUBS);
     out.push_str(crate::lua_windows::UI_LUALS_STUBS);
     out.push_str(crate::content_lua::CONTENT_LUALS_STUBS);
     out.push_str(crate::pipeline_lua::PIPELINE_LUALS_STUBS);

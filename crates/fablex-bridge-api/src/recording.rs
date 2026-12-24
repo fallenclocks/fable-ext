@@ -510,6 +510,11 @@ impl<B: EngineBridge + ?Sized> EngineBridge for RecordingBridge<B> {
         self.inner.actor_world()
     }
 
+    /// Passed through and not recorded, like the actor world.
+    fn query_records(&self) -> Option<&dyn crate::records::WorldRecords> {
+        self.inner.query_records()
+    }
+
     fn query_actuators(&self) -> Option<&dyn ActuatorBridge> {
         self.inner
             .query_actuators()

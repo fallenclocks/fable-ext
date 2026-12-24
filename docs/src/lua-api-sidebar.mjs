@@ -19,6 +19,8 @@ export const luaApiSidebar = {
     { label: 'fablex.inventory', slug: 'reference/lua/inventory' },
     { label: 'fablex.content', slug: 'reference/lua/content' },
     { label: 'fablex.stats', slug: 'reference/lua/stats' },
+    { label: 'fablex.residents', slug: 'reference/lua/residents' },
+    { label: 'fablex.settlements', slug: 'reference/lua/settlements' },
     { label: 'fablex.addr', slug: 'reference/lua/addr' },
     { label: 'fablex.world', slug: 'reference/lua/world' },
     { label: 'fablex.ui', slug: 'reference/lua/ui' },

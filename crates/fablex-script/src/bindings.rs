@@ -229,6 +229,12 @@ pub(crate) fn install_fablex_bindings(
         lua.create_function(move |_, name: String| Ok(host_has.interop.has_capability(&name)))?,
     )?;
     crate::gameplay::install_gameplay_bindings(lua, &fablex_tbl, host, vm)?;
+    for kind in fablex_bridge_api::RecordKind::ALL {
+        fablex_tbl.raw_set(
+            kind.as_str(),
+            crate::records_lua::build_records_table(lua, host, kind)?,
+        )?;
+    }
     fablex_tbl.raw_set("ui", crate::lua_windows::build_ui_table(vm, host)?)?;
     fablex_tbl.raw_set("input", build_input_table(vm, host)?)?;
     fablex_tbl.raw_set(

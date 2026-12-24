@@ -286,6 +286,9 @@ impl EngineBridge for MockReplay {
     fn actor_world(&self) -> Option<&dyn ActorWorld> {
         self.fixture.actor_world()
     }
+    fn query_records(&self) -> Option<&dyn fablex_bridge_api::WorldRecords> {
+        self.fixture.query_records()
+    }
     fn query_content(&self) -> Option<&dyn ContentBridge> {
         self.fixture.query_content()
     }

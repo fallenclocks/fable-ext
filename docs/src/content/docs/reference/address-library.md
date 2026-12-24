@@ -329,6 +329,57 @@ What recipes cannot do yet: change something from inside a game function (scalin
 A recipe with the right types and the wrong function passes every check here. Try each one in the game before it ships, as you would a [prototype](#lua-fablexaddr).
 :::
 
+## Residents and settlements
+
+[`fablex.residents`](/reference/lua/residents/) and [`fablex.settlements`](/reference/lua/settlements/) read the people and the towns of the game. The optional `records` block says where the game keeps each list and which mapped fields hold which value. It only reads: nothing here can change the game.
+
+```json nocheck
+"records": {
+  "residents": {
+    "list": { "kind": "array", "object": ["world.population"], "items": "population.residents", "count": "population.resident_count" },
+    "id": "resident.id",
+    "fields": {
+      "name": { "field": "resident.name", "as": "std_string" },
+      "job": { "field": "resident.job", "names": { "3": "blacksmith" } },
+      "settlement": { "path": ["resident.home"], "field": "house.settlement_id", "as": "id" },
+      "opinion": { "field": "resident.opinion" },
+      "alive": { "field": "resident.alive" }
+    }
+  },
+  "settlements": {
+    "list": { "kind": "linked", "object": ["world.map"], "first": "map.first_town", "next": "town.next" },
+    "id": "town.id",
+    "fields": {
+      "name": { "field": "town.name", "as": "utf16" },
+      "reputation.generous": { "field": "town.rep_generous" },
+      "reputation.feared": { "field": "town.rep_feared" }
+    }
+  }
+}
+```
+
+The IDs above are made up. **`list`** is one of two kinds. `object` is a path as in a gameplay recipe.
+
+| Kind | For | Keys |
+| :-- | :-- | :-- |
+| `array` | One block of memory with an entry per record | `object`, `items` (a `ptr` field to the first entry), and either `count` (a whole number) or `end` (a `ptr` field just past the last entry). Entries are pointers to the records. Give `stride`, the size of one record in bytes, when the records themselves are in the block |
+| `linked` | Records that point to the next one | `object`, `first` (a `ptr` field of the object) and `next` (a `ptr` field of the record) |
+
+- **`id`** is a whole-number field with the game's own ID. It must stay the same for the whole playthrough. `empty_id` is the ID of an unused entry, if the game has those.
+- **`fields`** are the values mods see. You choose the names. Use `name`, `job`, `trait`, `home`, `settlement`, `opinion` and `alive` for residents where they fit, so mods can rely on them. A name can have one dot: `reputation.generous` is `settlement.reputation.generous` in Lua.
+- **`path`** lists `ptr` fields to follow from the record first. `divide` works as in a gameplay recipe. `names` gives words to numbers.
+- **`as`** says what the bytes mean:
+
+| `as` | The field's type | Mods see |
+| :-- | :-- | :-- |
+| left out | Any but `ptr` | A number, or a boolean for a `bool` field |
+| `flag` | A whole number | A boolean |
+| `id` | A whole number | The ID of another record, as text |
+| `utf8`, `utf16` | `u8` or `u16` for text inside the record, `ptr` for text elsewhere | Text, up to 256 characters |
+| `std_string`, `std_wstring` | `u8` or `u16` where the C++ string starts | Text, up to 256 characters |
+
+A bad list or `id` turns the whole kind off, and a bad field only itself. The log says why. While the game runs, a value that cannot be read is missing from that record. A list of more than 20,000 records, or one with the same ID twice, raises an error, because it means the recipe is wrong.
+
 ## Lifecycle IDs
 
 Three reserved IDs connect FableExt's own events to the game. When the ID table defines them for the running build, the runtime hooks those functions itself (`FX-I060`):

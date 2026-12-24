@@ -2736,6 +2736,160 @@
       ]
     },
     {
+      "path": "fablex.residents.is_available",
+      "signature": "fablex.residents.is_available(field)",
+      "description": "Whether the running game build has residents, or the value called `field` of them (such as `\"opinion\"`).",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "field",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.residents.fields",
+      "signature": "fablex.residents.fields()",
+      "description": "Names of the values residents can have on this build, sorted. A name with a dot is a group: `mood.anger` is read as `resident.mood.anger`.",
+      "stability": "preview",
+      "params": [],
+      "returns": [
+        {
+          "type": "string[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.residents.all",
+      "signature": "fablex.residents.all(filter)",
+      "description": "Every resident, or those whose values equal all of `filter`. Each call reads the game again, so keep the result instead of calling this every frame.",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "filter",
+          "type": "FablexRecordFilter",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexResident[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.residents.get",
+      "signature": "fablex.residents.get(id)",
+      "description": "The resident with this ID, or nil.",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexResident?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.settlements.is_available",
+      "signature": "fablex.settlements.is_available(field)",
+      "description": "Whether the running game build has settlements, or the value called `field` of them (such as `\"reputation.generous\"`).",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "field",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.settlements.fields",
+      "signature": "fablex.settlements.fields()",
+      "description": "Names of the values settlements can have on this build, sorted. A name with a dot is a group: `reputation.generous` is read as `settlement.reputation.generous`.",
+      "stability": "preview",
+      "params": [],
+      "returns": [
+        {
+          "type": "string[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.settlements.all",
+      "signature": "fablex.settlements.all(filter)",
+      "description": "Every settlement, or those whose values equal all of `filter`.",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "filter",
+          "type": "FablexRecordFilter",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexSettlement[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.settlements.get",
+      "signature": "fablex.settlements.get(id)",
+      "description": "The settlement with this ID, or nil.",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexSettlement?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
       "path": "fablex.ui.is_available",
       "signature": "fablex.ui.is_available()",
       "description": "Whether the overlay is on, so windows will be shown. Windows created while it is off still work as objects but are never drawn.",
@@ -4539,6 +4693,18 @@
           "description": ""
         },
         {
+          "name": "residents",
+          "type": "FablexResidents",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "settlements",
+          "type": "FablexSettlements",
+          "optional": false,
+          "description": ""
+        },
+        {
           "name": "world",
           "type": "FablexWorld",
           "optional": false,
@@ -4599,6 +4765,108 @@
           "description": ""
         }
       ]
+    },
+    {
+      "name": "FablexResident",
+      "description": "",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": "the game's own ID, which stays the same in a save"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "job",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "trait",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "home",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "settlement",
+          "type": "string",
+          "optional": true,
+          "description": "ID for `fablex.settlements.get`"
+        },
+        {
+          "name": "opinion",
+          "type": "number",
+          "optional": true,
+          "description": "what this resident thinks of the player"
+        },
+        {
+          "name": "alive",
+          "type": "boolean",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "[string]",
+          "type": "any",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexResidents",
+      "path": "fablex.residents",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexSettlement",
+      "description": "",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": "the game's own ID, which stays the same in a save"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "reputation",
+          "type": "table<string, number>",
+          "optional": true,
+          "description": "what the settlement knows the player for, by name"
+        },
+        {
+          "name": "[string]",
+          "type": "any",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexSettlements",
+      "path": "fablex.settlements",
+      "description": "",
+      "fields": []
     },
     {
       "name": "FablexUi",
@@ -5483,6 +5751,11 @@
     {
       "name": "FablexActorRef",
       "type": "integer|string|FablexActorFacts|{handle?: integer, id?: integer|string, persistent_id?: integer|string}",
+      "values": []
+    },
+    {
+      "name": "FablexRecordFilter",
+      "type": "table<string, string|number|boolean>",
       "values": []
     },
     {

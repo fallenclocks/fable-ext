@@ -31,6 +31,7 @@ pub mod overlay_ui;
 pub mod pattern;
 pub mod plugin_input;
 pub mod recording;
+pub mod records;
 pub mod save_boundary;
 pub mod seams;
 pub mod types;
@@ -108,6 +109,7 @@ pub use recording::{
     encode_flight_records, parse_flight_records, BridgeEvent, FlightRecord, MemoryRecordSink,
     RecordSink, RecordedTimeSkip, RecordingBridge, ReplayBridge, ReplayStep, FLIGHT_RECORD_SCHEMA,
 };
+pub use records::{InMemoryWorldRecords, RecordKind, RecordValue, WorldRecord, WorldRecords};
 pub use save_boundary::{
     level0_save_observer, save_boundary, save_name_matches, AfterSaveCallback, AfterSaveContext,
     BeforeSaveCallback, SaveBoundary, SaveBoundaryContext, SaveBoundaryGuard, SaveBoundaryHandle,

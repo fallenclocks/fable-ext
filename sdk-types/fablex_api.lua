@@ -962,6 +962,8 @@ local FablexDomains = {}
 ---@field player FablexPlayer
 ---@field inventory FablexInventory
 ---@field stats FablexStats
+---@field residents FablexResidents
+---@field settlements FablexSettlements
 ---@field world FablexWorld
 fablex = {}
 fablex.log = FablexLog
@@ -1237,6 +1239,88 @@ fablex.player = FablexPlayer
 fablex.inventory = FablexInventory
 fablex.stats = FablexStats
 fablex.world = FablexWorld
+
+-- Read-only residents and settlements. Which values a record has depends on what is
+-- mapped for the running game build: every field but `id` can be missing.
+
+---@alias FablexRecordFilter table<string, string|number|boolean>
+
+---@class FablexResident
+---@field id string the game's own ID, which stays the same in a save
+---@field name? string
+---@field job? string
+---@field trait? string
+---@field home? string
+---@field settlement? string ID for `fablex.settlements.get`
+---@field opinion? number what this resident thinks of the player
+---@field alive? boolean
+---@field [string] any
+
+---@class FablexResidents
+local FablexResidents = {}
+
+---Whether the running game build has residents, or the value called `field` of them
+---(such as `"opinion"`).
+--- Stability: Preview until verified in game (see stability policy).
+---@param field? string
+---@return boolean
+function FablexResidents.is_available(field) end
+
+---Names of the values residents can have on this build, sorted. A name with a dot is a
+---group: `mood.anger` is read as `resident.mood.anger`.
+--- Stability: Preview until verified in game (see stability policy).
+---@return string[]
+function FablexResidents.fields() end
+
+---Every resident, or those whose values equal all of `filter`. Each call reads the game
+---again, so keep the result instead of calling this every frame.
+--- Stability: Preview until verified in game (see stability policy).
+---@param filter? FablexRecordFilter
+---@return FablexResident[]
+function FablexResidents.all(filter) end
+
+---The resident with this ID, or nil.
+--- Stability: Preview until verified in game (see stability policy).
+---@param id string
+---@return FablexResident?
+function FablexResidents.get(id) end
+
+---@class FablexSettlement
+---@field id string the game's own ID, which stays the same in a save
+---@field name? string
+---@field reputation? table<string, number> what the settlement knows the player for, by name
+---@field [string] any
+
+---@class FablexSettlements
+local FablexSettlements = {}
+
+---Whether the running game build has settlements, or the value called `field` of them
+---(such as `"reputation.generous"`).
+--- Stability: Preview until verified in game (see stability policy).
+---@param field? string
+---@return boolean
+function FablexSettlements.is_available(field) end
+
+---Names of the values settlements can have on this build, sorted. A name with a dot is a
+---group: `reputation.generous` is read as `settlement.reputation.generous`.
+--- Stability: Preview until verified in game (see stability policy).
+---@return string[]
+function FablexSettlements.fields() end
+
+---Every settlement, or those whose values equal all of `filter`.
+--- Stability: Preview until verified in game (see stability policy).
+---@param filter? FablexRecordFilter
+---@return FablexSettlement[]
+function FablexSettlements.all(filter) end
+
+---The settlement with this ID, or nil.
+--- Stability: Preview until verified in game (see stability policy).
+---@param id string
+---@return FablexSettlement?
+function FablexSettlements.get(id) end
+
+fablex.residents = FablexResidents
+fablex.settlements = FablexSettlements
 
 -- Overlay windows for Lua mods (0.x-experimental). Core keeps your widget list and draws it
 -- every frame, so no Lua runs while drawing; clicks and changes reach your callbacks on
