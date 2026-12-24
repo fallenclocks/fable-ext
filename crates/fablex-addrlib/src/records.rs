@@ -466,10 +466,8 @@ fn text_at(
         .position(is_end)
         .map_or(bytes.len(), |units| units * unit);
     Ok(if wide {
-        let units: Vec<u16> = bytes[..len]
-            .chunks_exact(2)
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
-            .collect();
+        let (pairs, _) = bytes[..len].as_chunks::<2>();
+        let units: Vec<u16> = pairs.iter().map(|b| u16::from_le_bytes(*b)).collect();
         String::from_utf16_lossy(&units)
     } else {
         String::from_utf8_lossy(&bytes[..len]).into_owned()
