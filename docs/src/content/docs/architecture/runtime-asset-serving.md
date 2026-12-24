@@ -70,7 +70,7 @@ Forza games keep much of their data in SQLite databases with the extension `.slt
 
 The path names the table, the row and the column. Only `set`, `set_if_default`, `add`, `multiply` and `clamp` work, and only on cells that exist: rows can't be added or removed.
 
-FableExt finds the SQLite library in the game's EXE, or in a DLL in the game's folder, by the list of functions SQLite carries for its extensions. This needs no address library entry. It then hooks `sqlite3_step`, `sqlite3_exec`, `sqlite3_close` and `sqlite3_close_v2`. Without a `.slt` patch it neither searches nor hooks.
+FableExt finds the SQLite library in the game's EXE, or in a DLL in the game's folder, by the list of functions SQLite carries for its extensions. This needs no address library entry. It then hooks `sqlite3_step`, `sqlite3_exec`, `sqlite3_close` and `sqlite3_close_v2`. Without a `.slt` patch, and with `list_tables` off, it neither searches nor hooks.
 
 Just before the game first reads a patched table, FableExt adds a temporary copy with the new values to the game's connection. SQLite looks for temporary tables first, so the game's own queries read the copy. The copy keeps the row numbers and indexes, and lives in memory. FableExt never writes to the file or to the original table.
 
