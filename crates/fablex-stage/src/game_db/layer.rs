@@ -149,9 +149,19 @@ impl Layer {
         push_events(&mut state, events);
     }
 
-    /// Switches on or off that the names of the game's tables and columns are noted.
+    /// Switches on or off that the names of the game's tables and columns are noted. Off forgets
+    /// what was noted, so that a later start lists everything again.
     pub fn set_listing(&self, on: bool) {
         self.lists.store(on, Ordering::Relaxed);
+        if !on {
+            let mut state = self.state();
+            state.databases.clear();
+            state.new_databases = false;
+            for known in state.connections.values_mut() {
+                known.queries = 0;
+                known.listed.clear();
+            }
+        }
     }
 
     /// Every database noted so far, and whether one is new since the last call.

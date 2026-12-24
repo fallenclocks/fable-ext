@@ -672,3 +672,18 @@ fn a_database_that_fills_later_is_listed_again() {
         "{databases:?}"
     );
 }
+
+#[test]
+fn a_list_that_is_switched_off_and_on_again_starts_over() {
+    let layer = Layer::new(api());
+    layer.set_listing(true);
+    let (_tmp, game) = Game::new(&layer);
+    game.rows("SELECT Town FROM Shops");
+    let first = layer.databases();
+    assert!(first.0);
+    layer.set_listing(false);
+    assert_eq!(layer.databases(), (false, Vec::new()));
+    layer.set_listing(true);
+    game.rows("SELECT Town FROM Shops");
+    assert_eq!(layer.databases(), first);
+}
