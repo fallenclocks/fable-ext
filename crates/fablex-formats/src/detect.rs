@@ -7,8 +7,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::archive::{
-    find_eocd_offset, parse_minizip, parse_zip_archive, MiniZipSummary, ZipArchiveSummary,
-    MINIZIP_MAGIC, ZIP64_EOCD_RECORD_SIG, ZIP_EOCD_SIG, ZIP_LOCAL_HEADER_SIG,
+    find_eocd_offset, inspect_minizip_file, parse_minizip, parse_zip_archive, MiniZipSummary,
+    ZipArchiveSummary, MINIZIP_MAGIC, ZIP64_EOCD_RECORD_SIG, ZIP_EOCD_SIG, ZIP_LOCAL_HEADER_SIG,
 };
 use crate::bxml::{BxmlDocument, BxmlSummary, BXML_MAGIC};
 use crate::error::FormatError;
@@ -208,6 +208,10 @@ pub fn inspect_file(path: &Path) -> Result<AssetInspection, FormatError> {
         return Ok(AssetInspection::SwatchBin(inspect_swatchbin_file(
             &mut file, is_pb,
         )?));
+    }
+
+    if detected == AssetFormat::MiniZip {
+        return Ok(AssetInspection::MiniZip(inspect_minizip_file(path)?));
     }
 
     let bytes = std::fs::read(path)?;

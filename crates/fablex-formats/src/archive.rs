@@ -612,6 +612,22 @@ fn is_suspicious_zip_path(path: &str) -> bool {
     path.split('/').any(|seg| seg == "..")
 }
 
+/// How much of a `.minizip` is read for its tables. The largest known one, with about 200,000
+/// entries, needs a few MiB.
+const MINIZIP_HEAD_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Reads the tables of a `.minizip` file. An archive can be larger than the memory, so only its
+/// first part is read.
+pub fn inspect_minizip_file(path: &Path) -> Result<MiniZipSummary, FormatError> {
+    let file = File::open(path)?;
+    let total = file.metadata()?.len();
+    let mut head = Vec::new();
+    file.take(MINIZIP_HEAD_BYTES).read_to_end(&mut head)?;
+    let mut summary = parse_minizip(&head)?;
+    summary.total_bytes = usize::try_from(total).unwrap_or(usize::MAX);
+    Ok(summary)
+}
+
 /// Parses the header and the tables of a ForzaTech `.minizip` (`PGZP`) streaming archive.
 ///
 /// The tables stand at the start, so `bytes` can be the first part of a large archive. After the

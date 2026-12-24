@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use fablex_formats::{
-    extract_zip_entry_from_file, parse_minizip, parse_modelbin, DEFAULT_MAX_ZIP_ENTRY_BYTES,
+    extract_zip_entry_from_file, inspect_minizip_file, parse_modelbin, DEFAULT_MAX_ZIP_ENTRY_BYTES,
 };
 
 /// Deepest folder level walked.
@@ -32,8 +32,6 @@ const MAGIC_SAMPLES_PER_EXT: usize = 200;
 const MAGICS_KEPT: usize = 6;
 /// Entry extensions kept per archive and overall.
 const TOP_EXTENSIONS: usize = 40;
-/// Bytes read from a `.minizip` to parse its header and directory.
-const MINIZIP_HEAD_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Middleware and runtime DLLs worth knowing about on day one (lowercase).
 const NOTABLE_DLLS: &[&str] = &[
@@ -255,21 +253,17 @@ fn survey_minizip(root: &Path, path: &Path, bytes: u64) -> ArchiveSurvey {
         bytes,
         ..ArchiveSurvey::default()
     };
-    let mut head = Vec::new();
-    match File::open(path).and_then(|f| f.take(MINIZIP_HEAD_BYTES).read_to_end(&mut head)) {
-        Ok(_) => match parse_minizip(&head) {
-            Ok(s) => {
-                a.entries = s.entries.len();
-                for e in &s.entries {
-                    *a.methods.entry(e.compression_method.to_u16()).or_default() += 1;
-                    if e.compression_method.to_u16() == 22 {
-                        a.encrypted += 1;
-                    }
+    match inspect_minizip_file(path) {
+        Ok(s) => {
+            a.entries = s.entries.len();
+            for e in &s.entries {
+                *a.methods.entry(e.compression_method.to_u16()).or_default() += 1;
+                if e.compression_method.to_u16() == 22 {
+                    a.encrypted += 1;
                 }
             }
-            Err(e) => a.error = Some(format!("header: {e}")),
-        },
-        Err(e) => a.error = Some(e.to_string()),
+        }
+        Err(e) => a.error = Some(format!("header: {e}")),
     }
     a
 }

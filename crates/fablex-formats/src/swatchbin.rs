@@ -1111,7 +1111,8 @@ fn dxgi_to_forzatech_encoding(fmt: DxgiFormat) -> Result<(u32, u32), FormatError
     Ok((encoding, u32::from(fmt.is_srgb())))
 }
 
-/// Offset and size of every mip in a tightly packed payload, slice by slice.
+/// Offset and size of every mip in a tightly packed payload, slice by slice. Every mip of a volume
+/// keeps the full depth, unlike in a DDS file.
 fn mip_layout(spec: &SwatchBinSpec) -> Result<Vec<(u32, u32)>, FormatError> {
     let mut out = Vec::new();
     let mut offset = 0usize;
@@ -1121,7 +1122,7 @@ fn mip_layout(spec: &SwatchBinSpec) -> Result<Vec<(u32, u32)>, FormatError> {
             let size = expected_texture_payload_bytes(
                 side(spec.width),
                 side(spec.height),
-                side(spec.depth),
+                spec.depth,
                 1,
                 1,
                 spec.dxgi_format,
@@ -1195,14 +1196,19 @@ pub fn encode_swatchbin_grub_pc(
     txch.extend_from_slice(&color_profile.to_le_bytes());
     txch.extend_from_slice(&color_profile.to_le_bytes());
     txch.extend_from_slice(&0u32.to_le_bytes());
-    // The first list: the encoding, then the size of the largest mip of each slice.
-    let largest = mips.iter().step_by(usize::from(spec.mip_count));
-    let values = std::iter::once(encoding).chain(largest.map(|&(_, size)| size));
-    for (i, value) in values.enumerate() {
-        let node = HEADER + NODE * i;
-        txch.extend_from_slice(&i32::try_from(node + 8).map_err(too_large)?.to_le_bytes());
+    // The first list: the encoding, then the size of the largest mip of each slice. The sizes are
+    // those of the second list, so these nodes point there. The words between the nodes repeat the
+    // encoding, and the last one is the size of the first mip.
+    let mips_per_slice = usize::from(spec.mip_count);
+    for i in 0..=slices {
+        let value_at = match i {
+            0 => HEADER + 8,
+            _ => second - 4 + NODE * mips_per_slice * (i - 1),
+        };
+        let word = if i == slices { mips[0].1 } else { encoding };
+        txch.extend_from_slice(&i32::try_from(value_at).map_err(too_large)?.to_le_bytes());
         txch.extend_from_slice(&next(i, 1 + slices, HEADER)?.to_le_bytes());
-        txch.extend_from_slice(&value.to_le_bytes());
+        txch.extend_from_slice(&word.to_le_bytes());
     }
     // The second list: where each mip starts. Its size stands before the node, so the value
     // of a node is the size of the mip after it.

@@ -33,9 +33,9 @@ pub mod str_table;
 pub mod swatchbin;
 
 pub use archive::{
-    extract_zip_entry, extract_zip_entry_from_file, normalize_zip_entry_path, parse_minizip,
-    parse_zip_archive, MiniZipEntryInfo, MiniZipSummary, ZipArchiveSummary, ZipCompressionMethod,
-    ZipEntryInfo, DEFAULT_MAX_ZIP_ENTRY_BYTES,
+    extract_zip_entry, extract_zip_entry_from_file, inspect_minizip_file, normalize_zip_entry_path,
+    parse_minizip, parse_zip_archive, MiniZipEntryInfo, MiniZipSummary, ZipArchiveSummary,
+    ZipCompressionMethod, ZipEntryInfo, DEFAULT_MAX_ZIP_ENTRY_BYTES,
 };
 pub use bxml::{
     diff_bxml_documents, BxmlAttribute, BxmlDiffEntry, BxmlDiffKind, BxmlDocument, BxmlNode,

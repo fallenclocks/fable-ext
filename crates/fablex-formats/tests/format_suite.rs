@@ -4829,3 +4829,58 @@ fn regression_i5_r2_i4_nb1_zip_16_shifted_bogus_eocds_no_eager_vec_alloc() {
     assert_eq!(parsed_128.entries[0].name, "assets/item_000.bin");
     assert_eq!(parsed_128.entries[127].name, "assets/item_127.bin");
 }
+
+#[test]
+fn texture_lists_point_their_sizes_at_the_mip_table() {
+    // 2 slices of 8x8 BC1 with 2 mips: 32 and 8 bytes. The mip table starts at 56 + 12 * 3.
+    let spec = SwatchBinSpec {
+        width: 8,
+        height: 8,
+        depth: 1,
+        mip_count: 2,
+        array_size: 2,
+        dxgi_format: DxgiFormat::Bc1Unorm,
+        is_cubemap: false,
+        guid: Some([0xEE; 16]),
+    };
+    let file = encode_swatchbin_grub_pc(&spec, &[0; 80]).unwrap();
+    let guid = file.windows(16).position(|w| w == [0xEE; 16]).unwrap();
+    let words: Vec<i32> = file[guid - 8 + 56..][..80]
+        .chunks_exact(4)
+        .map(|w| i32::from_le_bytes(w.try_into().unwrap()))
+        .collect();
+    #[rustfmt::skip]
+    let expected = [
+        64, 68, 0,
+        88, 80, 0,
+        112, -1, 32,
+        0, 104, 8,
+        32, 116, 32,
+        40, 128, 8,
+        72, -1,
+    ];
+    assert_eq!(words, expected);
+    assert_eq!(parse_swatchbin(&file, false).unwrap().array_size, 2);
+}
+
+#[test]
+fn a_minizip_far_larger_than_its_tables_is_inspected_from_its_start() {
+    let entry = SyntheticMiniZipEntry {
+        data: &[7; 5],
+        uncompressed_size: 5,
+        method: 0,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.minizip");
+    std::fs::write(&path, build_synthetic_minizip(101, 16, &[1], &[entry])).unwrap();
+    // The rest is a hole, so the file takes no room on the disk.
+    let size = 1u64 << 33;
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    if file.set_len(size).is_err() {
+        return; // A file system without holes or with less room.
+    }
+    let AssetInspection::MiniZip(found) = inspect_file(&path).unwrap() else {
+        panic!("not a minizip");
+    };
+    assert_eq!((found.entries.len(), found.total_bytes as u64), (1, size));
+}
