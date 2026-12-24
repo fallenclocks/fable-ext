@@ -16,13 +16,16 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
 
-use crate::error::BridgeResult;
+use crate::error::{BridgeError, BridgeResult};
 use crate::gameplay::{
-    validate_gameplay_id, validate_item_count, validate_stat_value, BASE_GAME_NAMESPACE,
+    validate_gameplay_id, validate_item_count, validate_stat_value, GameplayBridge, GameplayOp,
+    BASE_GAME_NAMESPACE, MAX_ITEM_COUNT_PER_CALL, MAX_ITEM_STACK,
 };
 
 /// Largest single gold delta accepted by `AdjustGold`.
 pub const MAX_GOLD_DELTA: i64 = 1_000_000_000;
+/// Gameplay ID of the player's gold, which `AdjustGold` changes.
+pub const GOLD_ITEM_ID: &str = "fable:gold";
 /// Largest message length accepted by `ShowToast` or `RegisterInteractPrompt`.
 pub const MAX_TOAST_BYTES: usize = 512;
 
@@ -474,10 +477,133 @@ pub trait ActuatorBridge: Send + Sync {
     ) -> BridgeResult<JsonValue>;
 }
 
-/// Helper formatting a standard `AdjustGold` result payload (`{ "applied": delta, "balance": total }`).
+/// Formats a standard `AdjustGold` result payload (`{ "applied": delta, "balance": total }`).
 #[must_use]
 pub fn adjust_gold_result(applied: i64, balance: u32) -> JsonValue {
     json!({ "applied": applied, "balance": balance })
+}
+
+/// The actuators that `gameplay` can carry out by itself, without other engine code.
+///
+/// `AdjustGold` needs adding, removing and a known [`GOLD_ITEM_ID`]; `SpawnItem` needs adding;
+/// `ModifyStat` needs setting a stat.
+#[must_use]
+pub fn gameplay_actuators(gameplay: &dyn GameplayBridge) -> Vec<ActuatorKind> {
+    let mut out = Vec::new();
+    let adds = gameplay.supports(GameplayOp::AddItem);
+    if adds
+        && gameplay.supports(GameplayOp::RemoveItem)
+        && gameplay
+            .known_item_ids()
+            .iter()
+            .any(|id| id == GOLD_ITEM_ID)
+    {
+        out.push(ActuatorKind::AdjustGold);
+    }
+    if adds {
+        out.push(ActuatorKind::SpawnItem);
+    }
+    if gameplay.supports(GameplayOp::SetStat) {
+        out.push(ActuatorKind::ModifyStat);
+    }
+    out
+}
+
+/// Carries out one of the [`gameplay_actuators`] on `gameplay`.
+///
+/// The result says what really changed: taking 100 gold from a player who holds 30 gives
+/// `{ "applied": -30, "balance": 0 }`.
+///
+/// # Errors
+/// The gameplay function's own error, or [`BridgeError::GameplayUnavailable`] for an actuator
+/// that needs more than gameplay functions.
+pub fn execute_gameplay_actuator(
+    gameplay: &dyn GameplayBridge,
+    kind: ActuatorKind,
+    args: &JsonValue,
+) -> BridgeResult<JsonValue> {
+    let text = |key: &str| {
+        args.get(key)
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default()
+    };
+    match kind {
+        ActuatorKind::AdjustGold => {
+            let amount = args
+                .get("amount")
+                .and_then(JsonValue::as_i64)
+                .ok_or_else(|| BridgeError::InvalidArgument {
+                    param: "amount",
+                    reason: "expected integer".to_owned(),
+                })?;
+            adjust_gold(gameplay, amount)
+        }
+        ActuatorKind::SpawnItem => {
+            let item_id = text("item_id");
+            let count = match args.get("count").and_then(JsonValue::as_u64) {
+                Some(n) => u32::try_from(n).unwrap_or(u32::MAX),
+                None => 1,
+            };
+            let total = gameplay.add_item(item_id, count)?;
+            Ok(json!({ "item_id": item_id, "added": count, "total": total }))
+        }
+        ActuatorKind::ModifyStat => {
+            let stat_id = text("stat_id");
+            let value = args.get("value").and_then(JsonValue::as_f64).unwrap_or(0.0);
+            gameplay.set_stat(stat_id, value)?;
+            Ok(json!({ "stat_id": stat_id, "value": value }))
+        }
+        _ => Err(BridgeError::GameplayUnavailable {
+            feature: kind.capability_name(),
+            reason: format!("{} is not wired on this build", kind.name()),
+        }),
+    }
+}
+
+/// Checks that one `AdjustGold` call can move `amount`: a stack never holds more than
+/// [`MAX_ITEM_STACK`], so neither can a change to it.
+pub(crate) fn validate_gold_change(amount: i64) -> BridgeResult<u32> {
+    match u32::try_from(amount.unsigned_abs()) {
+        Ok(n) if n != 0 && n <= MAX_ITEM_STACK => Ok(n),
+        _ => Err(BridgeError::InvalidArgument {
+            param: "amount",
+            reason: format!("must be non-zero and within ±{MAX_ITEM_STACK} (got {amount})"),
+        }),
+    }
+}
+
+/// Moves `amount` gold in steps of at most [`MAX_ITEM_COUNT_PER_CALL`].
+fn adjust_gold(gameplay: &dyn GameplayBridge, amount: i64) -> BridgeResult<JsonValue> {
+    let mut left = validate_gold_change(amount)?;
+    let mut balance = gameplay.item_count(GOLD_ITEM_ID)?;
+    let mut applied = 0i64;
+    while left > 0 {
+        let step = left.min(MAX_ITEM_COUNT_PER_CALL);
+        let moved = if amount > 0 {
+            gameplay
+                .add_item(GOLD_ITEM_ID, step)
+                .map(|held| (held.saturating_sub(balance), held))
+        } else {
+            gameplay
+                .remove_item(GOLD_ITEM_ID, step)
+                .map(|removed| (removed, balance.saturating_sub(removed)))
+        };
+        match moved {
+            Ok((moved, now)) => {
+                applied += i64::from(moved);
+                balance = now;
+                // A full or an empty purse: further steps would change nothing.
+                if moved < step {
+                    break;
+                }
+            }
+            // Gold already moved, so the caller has to learn how much.
+            Err(_) if applied != 0 => break,
+            Err(err) => return Err(err),
+        }
+        left -= step;
+    }
+    Ok(adjust_gold_result(applied * amount.signum(), balance))
 }
 
 #[cfg(test)]
@@ -575,5 +701,83 @@ mod tests {
             ),
             Ok(PersistenceClass::Ephemeral)
         );
+    }
+
+    fn gold(held: u32) -> crate::gameplay::InMemoryGameplayBridge {
+        let g = crate::gameplay::InMemoryGameplayBridge::new();
+        let mut left = held;
+        while left > 0 {
+            let step = left.min(MAX_ITEM_COUNT_PER_CALL);
+            g.add_item(GOLD_ITEM_ID, step).unwrap();
+            left -= step;
+        }
+        g
+    }
+
+    fn adjust(g: &dyn GameplayBridge, amount: i64) -> BridgeResult<JsonValue> {
+        execute_gameplay_actuator(g, ActuatorKind::AdjustGold, &json!({ "amount": amount }))
+    }
+
+    #[test]
+    fn adjust_gold_reports_the_real_change_and_the_real_balance() {
+        let g = gold(0);
+        let start = g.item_count(GOLD_ITEM_ID).unwrap();
+        assert_eq!(start, 0);
+        assert_eq!(adjust(&g, 130), Ok(json!({"applied": 130, "balance": 130})));
+        assert_eq!(
+            adjust(&g, -100),
+            Ok(json!({"applied": -100, "balance": 30}))
+        );
+        // Only 30 are left to take.
+        assert_eq!(adjust(&g, -100), Ok(json!({"applied": -30, "balance": 0})));
+        assert_eq!(adjust(&g, -100), Ok(json!({"applied": 0, "balance": 0})));
+    }
+
+    #[test]
+    fn adjust_gold_moves_more_than_one_item_call_allows() {
+        let g = gold(0);
+        assert_eq!(
+            adjust(&g, 100_000),
+            Ok(json!({"applied": 100_000, "balance": 100_000}))
+        );
+        assert_eq!(
+            adjust(&g, -85_000),
+            Ok(json!({"applied": -85_000, "balance": 15_000}))
+        );
+        let stack = i64::from(MAX_ITEM_STACK);
+        assert_eq!(
+            adjust(&g, stack),
+            Ok(json!({"applied": stack - 15_000, "balance": stack}))
+        );
+        for amount in [0, stack + 1, -stack - 1, i64::MIN] {
+            assert!(matches!(
+                adjust(&g, amount),
+                Err(BridgeError::InvalidArgument {
+                    param: "amount",
+                    ..
+                })
+            ));
+        }
+        assert_eq!(g.item_count(GOLD_ITEM_ID), Ok(MAX_ITEM_STACK));
+    }
+
+    #[test]
+    fn gameplay_alone_carries_out_three_actuators() {
+        let g = gold(0);
+        assert_eq!(
+            gameplay_actuators(&g),
+            [
+                ActuatorKind::AdjustGold,
+                ActuatorKind::SpawnItem,
+                ActuatorKind::ModifyStat
+            ]
+        );
+        assert!(matches!(
+            execute_gameplay_actuator(&g, ActuatorKind::PlayStockEmote, &json!({})),
+            Err(BridgeError::GameplayUnavailable {
+                feature: "actuator.play_stock_emote",
+                ..
+            })
+        ));
     }
 }

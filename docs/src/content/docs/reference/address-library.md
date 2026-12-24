@@ -321,6 +321,8 @@ Some functions need another one: `player.set_health` needs `player.get_max_healt
 
 Each recipe is on or off by itself. The tools refuse a table with a recipe that breaks a rule. The game leaves that recipe out, along with any whose IDs did not resolve on the running build, and the log says why. Mods ask with `fablex.player.is_available("set_health")`.
 
+The same recipes turn on three [game actions](/reference/contracts/#actuators-fablexact), for scripts, native plugins and quest graphs. `fablex.act.spawn_item` needs `inventory.add_item`, `fablex.act.modify_stat` needs `stats.set`, and `fablex.act.adjust_gold` needs `fable:gold` in `items` and a way to add and remove it. A single `field` entry for gold is enough for that.
+
 What recipes cannot do yet: change something from inside a game function (scaling damage as it is dealt, for example), or need more than one call. A setting such as god mode is written once, so a game that builds a new player object after a load may forget it.
 
 :::caution[Nobody checks a recipe's meaning]

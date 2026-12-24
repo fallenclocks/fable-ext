@@ -4048,12 +4048,70 @@ mod table_gameplay_tests {
     }
 
     #[test]
+    fn a_table_alone_turns_on_the_game_actions_it_covers() {
+        let (_world, addressing) = addressing(MockWorld::table());
+        let bridge = Arc::new(ForzaTechBridge::new(BridgeConfig::default()));
+        assert!(bridge.query_actuators().is_none() && bridge.capabilities().is_empty());
+        install_table_gameplay(&bridge, &addressing);
+
+        // As in the real runtime, the script host sees the bridge through the flight recorder.
+        let recorder = Arc::new(fablex_bridge_api::MemoryRecordSink::new());
+        let host = ScriptHost::new(ScriptHostOptions {
+            engine_bridge: Arc::new(fablex_bridge_api::RecordingBridge::new(
+                Arc::clone(&bridge),
+                recorder as Arc<dyn fablex_bridge_api::RecordSink>,
+            )),
+            multiplexer: Arc::new(fablex_scene::CallbackMultiplexer::new()),
+            cosave: Arc::new(Mutex::new(CoSaveStore::new())),
+            config_override_dir: None,
+        });
+        host.load_inline_mod("shop", "scripts/main.lua", "", None, None)
+            .unwrap();
+        let out = host
+            .exec_in_mod(
+                "shop",
+                "t.lua",
+                r#"
+                local act, start = fablex.act, fablex.inventory.get_count("fable:gold")
+                assert(fablex.has("actuator.adjust_gold") and fablex.has("actuator.spawn_item"))
+                -- The table maps no stats, so that action stays off.
+                assert(not fablex.has("actuator.modify_stat"))
+                assert(act.modify_stat("fable:strength", 5).status == "unavailable")
+                local add = act.adjust_gold(20000, "shop:sale")
+                local take = act.adjust_gold(-1000000, "shop:rent")
+                local all = act.adjust_gold(-999999, "shop:rent")
+                local item = act.spawn_item("fable:gold", 7)
+                local other = act.spawn_item("shop:blade", 1)
+                return { add.result.applied, add.result.balance - start, take.status,
+                         all.result.applied + start, all.result.balance, item.result.total,
+                         fablex.inventory.get_count("fable:gold"), other.status, other.reason }
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            out,
+            serde_json::json!([
+                20000,
+                20000,
+                "refused",
+                -20000,
+                0,
+                7,
+                7,
+                "refused",
+                "isolation"
+            ])
+        );
+    }
+
+    #[test]
     fn a_table_without_recipes_changes_nothing() {
         let mut table = MockWorld::table();
         table.gameplay = Default::default();
         let (_world, addressing) = addressing(table);
         let bridge = ForzaTechBridge::new(BridgeConfig::default());
         assert!(install_table_gameplay(&bridge, &addressing).is_empty());
+        assert!(bridge.query_actuators().is_none() && bridge.capabilities().is_empty());
         assert!(bridge.query_gameplay().is_none());
     }
 

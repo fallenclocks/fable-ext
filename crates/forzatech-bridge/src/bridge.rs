@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use fablex_bridge_api::{
-    BridgeError, BridgeResult, BytePattern, CallbackFn, CallbackHandle, EngineBridge,
+    execute_gameplay_actuator, gameplay_actuators, ActuatorBridge, ActuatorKind, BridgeError,
+    BridgeResult, BytePattern, CallbackFn, CallbackHandle, CapabilitySet, EngineBridge,
     FableRpgBridge, FableUiBridge, GameBuildInfo, GameplayBridge, HookContext, HookControl,
     HookPoint, OverlayUiRegistry, OverrideHandle, OverrideSource, VPath,
 };
@@ -331,6 +332,42 @@ impl EngineBridge for ForzaTechBridge {
 
     fn query_rpg_domain(&self) -> Option<&dyn FableRpgBridge> {
         Some(self)
+    }
+
+    /// One `actuator.<name>` flag for each actuator the installed gameplay functions carry out.
+    fn capabilities(&self) -> CapabilitySet {
+        self.supported_actuators()
+            .into_iter()
+            .map(ActuatorKind::capability_name)
+            .collect()
+    }
+
+    fn query_actuators(&self) -> Option<&dyn ActuatorBridge> {
+        self.query_gameplay().map(|_| self as &dyn ActuatorBridge)
+    }
+}
+
+/// Game actions built from the installed gameplay functions, so a new ID table turns them on.
+impl ActuatorBridge for ForzaTechBridge {
+    fn supported_actuators(&self) -> Vec<ActuatorKind> {
+        self.query_gameplay()
+            .map(gameplay_actuators)
+            .unwrap_or_default()
+    }
+
+    fn execute_actuator(
+        &self,
+        _mod_id: &str,
+        kind: ActuatorKind,
+        args: &serde_json::Value,
+    ) -> BridgeResult<serde_json::Value> {
+        let gameplay = self
+            .query_gameplay()
+            .ok_or_else(|| BridgeError::GameplayUnavailable {
+                feature: kind.capability_name(),
+                reason: "no gameplay functions are mapped on this build".to_owned(),
+            })?;
+        execute_gameplay_actuator(gameplay, kind, args)
     }
 }
 
