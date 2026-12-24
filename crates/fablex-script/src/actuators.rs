@@ -15,10 +15,10 @@
 use std::sync::Arc;
 
 use fablex_bridge_api::{
-    breadcrumbs, ensure_not_in_pure_phase,
+    breadcrumbs, ensure_not_in_pure_phase, execute_gameplay_actuator,
     gameplay::{validate_gameplay_id, BASE_GAME_NAMESPACE},
-    validate_actuator_request, ActuatorKind, ActuatorOutcome, ActuatorRefusalReason,
-    PersistenceClass, CAPABILITY_COSAVE_ISOLATION,
+    gameplay_actuators, validate_actuator_request, ActuatorKind, ActuatorOutcome,
+    ActuatorRefusalReason, PersistenceClass, CAPABILITY_COSAVE_ISOLATION,
 };
 use mlua::{Result as LuaResult, Table, Value};
 use serde_json::{json, Value as JsonValue};
@@ -189,8 +189,17 @@ pub(crate) fn execute_actuator(
         );
     }
 
-    if let Some(act_bridge) = host.engine_bridge.query_actuators() {
-        return match act_bridge.execute_actuator(mod_id, kind, args) {
+    // A custom bridge can expose gameplay functions without an `ActuatorBridge`.
+    let result = if let Some(act_bridge) = host.engine_bridge.query_actuators() {
+        Some(act_bridge.execute_actuator(mod_id, kind, args))
+    } else {
+        host.engine_bridge
+            .query_gameplay()
+            .filter(|gp| gameplay_actuators(*gp).contains(&kind))
+            .map(|gp| execute_gameplay_actuator(gp, kind, args))
+    };
+    if let Some(result) = result {
+        return match result {
             Ok(result) => ActuatorOutcome::accepted(persistence, result),
             Err(fablex_bridge_api::BridgeError::GameplayUnavailable { reason, .. }) => {
                 ActuatorOutcome::unavailable(persistence, reason)
@@ -201,47 +210,6 @@ pub(crate) fn execute_actuator(
                 err.to_string(),
             ),
         };
-    }
-
-    // Fallback to `GameplayBridge` when a custom bridge exposes gameplay without `ActuatorBridge`.
-    if let Some(gp) = host.engine_bridge.query_gameplay() {
-        match kind {
-            ActuatorKind::SpawnItem => {
-                let item_id = args["item_id"].as_str().unwrap_or_default();
-                let count = args
-                    .get("count")
-                    .and_then(JsonValue::as_u64)
-                    .and_then(|n| u32::try_from(n).ok())
-                    .unwrap_or(1);
-                return match gp.add_item(item_id, count) {
-                    Ok(total) => ActuatorOutcome::accepted(
-                        persistence,
-                        json!({ "item_id": item_id, "added": count, "total": total }),
-                    ),
-                    Err(e) => ActuatorOutcome::refused(
-                        persistence,
-                        ActuatorRefusalReason::InvalidArgument,
-                        e.to_string(),
-                    ),
-                };
-            }
-            ActuatorKind::ModifyStat => {
-                let stat_id = args["stat_id"].as_str().unwrap_or_default();
-                let value = args["value"].as_f64().unwrap_or(0.0);
-                return match gp.set_stat(stat_id, value) {
-                    Ok(()) => ActuatorOutcome::accepted(
-                        persistence,
-                        json!({ "stat_id": stat_id, "value": value }),
-                    ),
-                    Err(e) => ActuatorOutcome::refused(
-                        persistence,
-                        ActuatorRefusalReason::InvalidArgument,
-                        e.to_string(),
-                    ),
-                };
-            }
-            _ => {}
-        }
     }
 
     ActuatorOutcome::unavailable(

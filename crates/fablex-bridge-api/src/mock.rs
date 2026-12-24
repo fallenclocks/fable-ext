@@ -1542,10 +1542,8 @@ impl crate::actuators::ActuatorBridge for MockEngineBridge {
     fn supported_actuators(&self) -> Vec<crate::actuators::ActuatorKind> {
         use crate::actuators::ActuatorKind;
         let mut out = Vec::new();
-        if self.gameplay.is_some() {
-            out.push(ActuatorKind::AdjustGold);
-            out.push(ActuatorKind::SpawnItem);
-            out.push(ActuatorKind::ModifyStat);
+        if let Some(gp) = self.gameplay.as_ref() {
+            out.extend(crate::actuators::gameplay_actuators(gp));
         }
         if read_lock(&self.mock_actuators).extended_enabled {
             out.push(ActuatorKind::SetNpcAttitude);
@@ -1563,71 +1561,17 @@ impl crate::actuators::ActuatorBridge for MockEngineBridge {
         kind: crate::actuators::ActuatorKind,
         args: &serde_json::Value,
     ) -> BridgeResult<serde_json::Value> {
-        use crate::actuators::{adjust_gold_result, ActuatorKind};
+        use crate::actuators::ActuatorKind;
         match kind {
-            ActuatorKind::AdjustGold => {
+            ActuatorKind::AdjustGold | ActuatorKind::SpawnItem | ActuatorKind::ModifyStat => {
                 let gp =
                     self.gameplay
                         .as_ref()
                         .ok_or_else(|| BridgeError::GameplayUnavailable {
-                            feature: "actuator.adjust_gold",
+                            feature: kind.capability_name(),
                             reason: "mock gameplay not attached".to_owned(),
                         })?;
-                let amount = args
-                    .get("amount")
-                    .and_then(serde_json::Value::as_i64)
-                    .ok_or_else(|| BridgeError::InvalidArgument {
-                        param: "amount",
-                        reason: "expected integer".to_owned(),
-                    })?;
-                let balance = if amount > 0 {
-                    gp.add_item("fable:gold", u32::try_from(amount).unwrap_or(u32::MAX))?
-                } else {
-                    gp.remove_item(
-                        "fable:gold",
-                        u32::try_from(amount.unsigned_abs()).unwrap_or(u32::MAX),
-                    )?
-                };
-                Ok(adjust_gold_result(amount, balance))
-            }
-            ActuatorKind::SpawnItem => {
-                let gp =
-                    self.gameplay
-                        .as_ref()
-                        .ok_or_else(|| BridgeError::GameplayUnavailable {
-                            feature: "actuator.spawn_item",
-                            reason: "mock gameplay not attached".to_owned(),
-                        })?;
-                let item_id = args
-                    .get("item_id")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default();
-                let count = args
-                    .get("count")
-                    .and_then(serde_json::Value::as_u64)
-                    .and_then(|n| u32::try_from(n).ok())
-                    .unwrap_or(1);
-                let total = gp.add_item(item_id, count)?;
-                Ok(serde_json::json!({ "item_id": item_id, "added": count, "total": total }))
-            }
-            ActuatorKind::ModifyStat => {
-                let gp =
-                    self.gameplay
-                        .as_ref()
-                        .ok_or_else(|| BridgeError::GameplayUnavailable {
-                            feature: "actuator.modify_stat",
-                            reason: "mock gameplay not attached".to_owned(),
-                        })?;
-                let stat_id = args
-                    .get("stat_id")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default();
-                let value = args
-                    .get("value")
-                    .and_then(serde_json::Value::as_f64)
-                    .unwrap_or(0.0);
-                gp.set_stat(stat_id, value)?;
-                Ok(serde_json::json!({ "stat_id": stat_id, "value": value }))
+                crate::actuators::execute_gameplay_actuator(gp, kind, args)
             }
             ActuatorKind::SetNpcAttitude => {
                 let mut st = write_lock(&self.mock_actuators);
