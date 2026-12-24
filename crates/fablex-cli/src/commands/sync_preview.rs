@@ -996,6 +996,7 @@ pub fn execute(args: &SyncPreviewArgs) -> Result<(), String> {
                 candidate.ids.insert(
                     sym.key.clone(),
                     IdEntry {
+                        module: None,
                         kind: sym.kind,
                         tier: None,
                         description: String::new(),
@@ -1100,12 +1101,6 @@ pub fn execute(args: &SyncPreviewArgs) -> Result<(), String> {
     diff.held.sort();
     diff.unchanged.sort();
 
-    let min_reader = if candidate.builds.values().any(|b| !b.held.is_empty()) {
-        2
-    } else {
-        1
-    };
-
     let report = SyncPreviewReport {
         schema: SYNC_PREVIEW_SCHEMA,
         protocol: SYNC_PROTOCOL,
@@ -1118,7 +1113,7 @@ pub fn execute(args: &SyncPreviewArgs) -> Result<(), String> {
         baseline_sha256,
         candidate_sha256,
         table_revision: candidate.table_version,
-        min_reader,
+        min_reader: candidate.required_reader_level().max(1),
         diff,
         warnings,
     };

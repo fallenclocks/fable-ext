@@ -387,6 +387,8 @@ fablex addrlib preview-review --table <table> --exe <game.exe> --bundle <file> -
 
 `validate --exe` requires an exact executable hash with at least one recorded offset. It checks each recorded offset against its ID kind. A function offset inside a known unwind range must match its start. A leaf function outside those ranges can still pass. Plain `validate` checks the table structure without requiring a build. `validate`, `scan` and `regen` are described in [Address Library & Hooks](/reference/address-library/#regenerating-after-a-game-patch).
 
+`find`, `scan`, `regen`, `patch` and `validate` also take one of the game's DLLs as `--exe`. They then work on the [IDs in that DLL](/reference/address-library/#ids-in-a-dll).
+
 `find` is for writing new IDs. It reads the EXE on disk and never runs it:
 
 | Query | Shows |

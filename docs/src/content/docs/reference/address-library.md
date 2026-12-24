@@ -136,7 +136,7 @@ A hook on a game function changes the first bytes of that function. A game that 
 3. A swapped vtable entry, in a native plugin that finds the table with a `vtable` ID. It changes data and no code. You have to put the old value back yourself.
 4. A hook on the function (`fablex.addr.hook`, `hook_install`). Every hook these install is of this kind.
 
-The log has one line for each hook on a game function, with the mod, `kind` (`inline`) and the place in the EXE. FableExt's own hooks change import tables, Windows files and DirectX files, never a game function, apart from `game.update` and the [lifecycle functions](#lifecycle-ids).
+The log has one line for each hook on a game function, with the mod, `kind` (`inline`) and the place in the EXE or [DLL](#ids-in-a-dll). FableExt's own hooks change import tables, Windows files and DirectX files, never a game function, apart from `game.update` and the [lifecycle functions](#lifecycle-ids).
 
 If the game closes itself because its code changed, a player can set `block_game_hooks = true` under `[safety]` in [`fablex.toml`](/reference/runtime-config/). FableExt then refuses every hook on a game function with a message that names the setting, and mods that don't need one keep working. A refused hook raises an error in Lua, so call `fablex.addr.hook` through `pcall` if your mod can do the rest of its work without it. The self-test cases `integrity.inline_hook` and `integrity.vtable_hook` show whether a game [reads its own code](/architecture/in-game-self-test/).
 
@@ -179,6 +179,38 @@ At startup FableExt uses the **readable table with the highest `table_version`**
   }
 }
 ```
+
+### IDs in a DLL
+
+Some games have their code in DLLs, and an EXE that only starts them. An ID of such a game says which DLL it is in:
+
+```json nocheck
+{
+  "min_reader": 3,
+  "ids": {
+    "player.apply_damage": {
+      "kind": "function",
+      "module": "game-core.dll",
+      "signatures": [{ "kind": "pattern", "pattern": "48 89 5C 24 ?? 57 48 83 EC 20 8B FA" }]
+    }
+  },
+  "builds": { "<sha256 of the game EXE>": { "exe_version": "1.0.0.0", "offsets": {} } },
+  "module_builds": {
+    "game-core.dll": {
+      "<sha256 of the DLL>": { "exe_version": "1.0.0.0", "offsets": { "player.apply_damage": "0x1A2B30" } }
+    }
+  }
+}
+```
+
+- **`module`** is the file name of the DLL in lower case, without a folder. An ID without it is in the EXE.
+- **`module_builds`** is what `builds` is for the EXE. Each DLL goes by its own hash, because a patch can change a DLL and not the EXE.
+- **The commands take the DLL as `--exe`.** `addrlib find`, `scan`, `regen`, `patch` and `validate`, and `explore`, then look only at the IDs in that DLL, and `find --emit-id` writes `module` for you. After a patch, run `regen` for the EXE and for each DLL, so that every file has its build in the table.
+- **In the game**, FableExt looks for the DLL by name among those the game has loaded when FableExt starts, in any folder but Windows' own and `FableExtMods`. It never loads one itself. If the DLL is not there yet, or its code cannot be read, only the IDs in it fail (`FX-E302`). Mods use such an ID like any other.
+- **An older FableExt refuses the table.** A table with `module` or `module_builds` is written with `"min_reader": 3`, because a version before that would look for the ID in the EXE. It then uses its bundled table. Tables without either are written as before.
+- **Not covered yet:** `addrlib readiness` and the [release evidence](#review-every-supported-build) check lifecycle IDs in the EXE only. One in a DLL is reported as `in_dll` and does not pass.
+
+### How an ID is found
 
 Resolution order at startup, per ID (policy `VerifiedOnce`):
 

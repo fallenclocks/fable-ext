@@ -3,14 +3,16 @@
 #![allow(unsafe_code)]
 
 use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
-use std::path::Path;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 
 use fablex_bridge_api::pattern::MAX_REPORTED_MATCHES;
 use fablex_bridge_api::{BridgeError, BridgeResult, BytePattern};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, HMODULE};
-use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+use windows::Win32::System::LibraryLoader::{
+    GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW, GET_MODULE_HANDLE_EX_FLAG_PIN,
+};
 use windows::Win32::System::Memory::{
     VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE, PAGE_EXECUTE_READ,
     PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY,
@@ -201,30 +203,8 @@ pub(crate) fn for_each_game_module(
     let Some(game_dir) = game_dir else {
         return;
     };
-    // SAFETY: A pseudo-handle for this process.
-    let process = unsafe { GetCurrentProcess() };
-    let mut modules = vec![HMODULE::default(); 1024];
-    let size = core::mem::size_of_val(modules.as_slice()) as u32;
-    let mut needed = 0u32;
-    // SAFETY: `modules` is writable for `size` bytes.
-    if unsafe { EnumProcessModules(process, modules.as_mut_ptr(), size, &mut needed) }.is_err() {
-        return;
-    }
-    modules.truncate(needed as usize / core::mem::size_of::<HMODULE>());
-    // Windows gives the paths of modules in the case of the call that loaded them.
-    let plain = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
-    let inside = |file: &str, dir: &Path| {
-        file.strip_prefix(plain(dir).trim_end_matches('\\'))
-            .is_some_and(|rest| rest.starts_with('\\'))
-    };
-    // The first one is the EXE.
-    for module in modules.into_iter().skip(1) {
-        let mut buf = [0u16; 1024];
-        // SAFETY: `module` is a loaded module and `buf` is writable.
-        let len = unsafe { GetModuleFileNameW(Some(module), &mut buf) } as usize;
-        let file = Path::new(&OsString::from_wide(&buf[..len])).to_path_buf();
-        let name = plain(&file);
-        if len == 0 || !inside(&name, game_dir) || inside(&name, mods_dir) {
+    for (module, file) in loaded_libraries() {
+        if !is_inside(&file, game_dir) || is_inside(&file, mods_dir) {
             continue;
         }
         // SAFETY: Loaded a moment ago. A library the game unloads right now is skipped below
@@ -234,6 +214,72 @@ pub(crate) fn for_each_game_module(
             visit(&short, &image, base);
         }
     }
+}
+
+/// The loaded library called `name`, unless it is under one of the folders in `skip`: its image,
+/// load base and file. If there are several, the one under `prefer` is taken.
+/// It stays loaded from here on, because hooks and addresses in it must stay valid.
+pub(crate) fn copy_library(
+    prefer: Option<&Path>,
+    skip: &[&Path],
+    name: &str,
+) -> Option<(Vec<u8>, u64, PathBuf)> {
+    let (_, file) = loaded_libraries()
+        .into_iter()
+        .filter(|(_, file)| {
+            file.file_name()
+                .is_some_and(|f| f.to_string_lossy().to_lowercase() == name)
+                && !skip.iter().any(|dir| is_inside(file, dir))
+        })
+        .min_by_key(|(_, file)| !prefer.is_some_and(|dir| is_inside(file, dir)))?;
+    let path: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
+    let mut module = HMODULE::default();
+    // SAFETY: `path` ends with a zero, and `module` is writable.
+    unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_PIN,
+            PCWSTR(path.as_ptr()),
+            &mut module,
+        )
+    }
+    .ok()?;
+    // SAFETY: The call above keeps the module loaded.
+    let (image, base) = unsafe { copy_module_image(module) }?;
+    Some((image, base, file))
+}
+
+/// `true` when `file` is somewhere under `dir`.
+fn is_inside(file: &Path, dir: &Path) -> bool {
+    // Windows gives the paths of modules in the case of the call that loaded them.
+    let plain = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
+    plain(file)
+        .strip_prefix(plain(dir).trim_end_matches('\\'))
+        .is_some_and(|rest| rest.starts_with('\\'))
+}
+
+/// Every library of this process, with its file.
+fn loaded_libraries() -> Vec<(HMODULE, PathBuf)> {
+    // SAFETY: A pseudo-handle for this process.
+    let process = unsafe { GetCurrentProcess() };
+    let mut modules = vec![HMODULE::default(); 1024];
+    let size = core::mem::size_of_val(modules.as_slice()) as u32;
+    let mut needed = 0u32;
+    // SAFETY: `modules` is writable for `size` bytes.
+    if unsafe { EnumProcessModules(process, modules.as_mut_ptr(), size, &mut needed) }.is_err() {
+        return Vec::new();
+    }
+    modules.truncate(needed as usize / core::mem::size_of::<HMODULE>());
+    let mut found = Vec::new();
+    // The first one is the EXE.
+    for module in modules.into_iter().skip(1) {
+        let mut buf = [0u16; 1024];
+        // SAFETY: `module` is a loaded module and `buf` is writable.
+        let len = unsafe { GetModuleFileNameW(Some(module), &mut buf) } as usize;
+        if len != 0 {
+            found.push((module, PathBuf::from(OsString::from_wide(&buf[..len]))));
+        }
+    }
+    found
 }
 
 /// Copies a loaded module, leaving what cannot be read as zeros.
@@ -294,4 +340,34 @@ unsafe fn copy_module_image(module: HMODULE) -> Option<(Vec<u8>, u64)> {
         cursor = region_end;
     }
     Some((out, base as u64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_a_loaded_library_by_name_wherever_it_is() {
+        // This library of Windows is always loaded. Here Windows' folder is not skipped.
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let elsewhere = Path::new("C:\\game\\bin");
+        let (image, base, file) =
+            copy_library(Some(elsewhere), &[elsewhere], "kernel32.dll").expect("it is loaded");
+        assert_eq!(&image[..2], b"MZ");
+        // SAFETY: Only asks for the address of a loaded module.
+        let module = unsafe { GetModuleHandleW(windows::core::w!("kernel32.dll")) }.unwrap();
+        assert_eq!(base, module.0 as u64);
+        assert!(file.is_file());
+
+        assert!(copy_library(None, &[], "not-loaded.dll").is_none());
+        assert!(copy_library(None, &[&system], "kernel32.dll").is_none());
+    }
+
+    #[test]
+    fn a_folder_with_a_similar_name_is_another_folder() {
+        let file = Path::new("C:\\Games\\One\\Bin\\core.dll");
+        assert!(is_inside(file, Path::new("c:/games/one")));
+        assert!(is_inside(file, Path::new("C:\\Games\\One\\")));
+        assert!(!is_inside(file, Path::new("C:\\Games\\On")));
+    }
 }

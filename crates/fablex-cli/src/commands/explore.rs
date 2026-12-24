@@ -34,7 +34,8 @@ fn explorer(args: &ExploreArgs) -> Result<Box<dyn Explorer>, String> {
     });
     let table = table_path
         .map(|p| IdTable::load(&p).map_err(|e| format!("{}: {e}", p.display())))
-        .transpose()?;
+        .transpose()?
+        .map(|table| super::addrlib::table_for(table, exe));
     let sha = super::addrlib::sha256_hex(&bytes);
     let resolution = table
         .as_ref()
@@ -50,6 +51,7 @@ fn explorer(args: &ExploreArgs) -> Result<Box<dyn Explorer>, String> {
         image.image_base(),
         table.as_ref(),
         resolution.as_ref(),
+        &|_| None,
     );
     Ok(Box::new(CatalogExplorer::new(Arc::new(catalog), None)))
 }

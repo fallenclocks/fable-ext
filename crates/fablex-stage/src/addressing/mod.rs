@@ -646,6 +646,8 @@ pub struct AddressingHost {
     resolution: Option<Resolution>,
     load_base: u64,
     code_ranges: Vec<(u64, u64)>,
+    /// The game's DLLs that hold IDs, by file name ([`Self::resolve_libraries`]).
+    libraries: BTreeMap<String, LoadedLibrary>,
     build: GameBuildInfo,
     table_path: PathBuf,
     backend: Box<dyn HookBackend>,
@@ -675,6 +677,25 @@ impl std::fmt::Debug for AddressingHost {
             )
             .finish_non_exhaustive()
     }
+}
+
+/// Where one of the game's DLLs is loaded.
+#[derive(Debug)]
+struct LoadedLibrary {
+    base: u64,
+    size: u64,
+    sha256: String,
+}
+
+/// A copy of a DLL that the game has loaded, for [`AddressingHost::resolve_libraries`].
+#[derive(Debug)]
+pub struct LibraryImage {
+    /// The loaded image.
+    pub image: Vec<u8>,
+    /// Its load address.
+    pub base: u64,
+    /// Lower-case hex SHA-256 of the file, or empty when it could not be read.
+    pub sha256: String,
 }
 
 /// Inputs for [`AddressingHost::boot`].
@@ -719,71 +740,16 @@ impl AddressingHost {
             Some((bytes, base)) => match PeImage::from_mapped(bytes, base) {
                 Ok(image) => {
                     load_base = base;
-                    code_ranges = image
-                        .sections()
-                        .iter()
-                        .filter(|s| s.is_executable())
-                        .map(|s| {
-                            let start = base + u64::from(s.virtual_address);
-                            (start, start + u64::from(s.virtual_size.max(s.raw_size)))
-                        })
-                        .collect();
-                    if let (Some(table), CodeState::Unreadable { plausible, sampled }) =
-                        (&table, image.code_state())
-                    {
-                        log.push(format!(
-                            "FX-E302: the game's code is still encrypted or not loaded ({plausible} of {sampled} \
-                             function starts look like code). No game function is used this time. \
-                             The next start tries again"
-                        ));
-                        resolution = Some(unreadable_resolution(table, &input.build));
-                    } else if let Some(table) = &table {
+                    code_ranges = code_ranges_of(&image, base);
+                    if let Some(table) = &table {
                         let sha = input.build.exe_sha256.clone().unwrap_or_default();
-                        let opts = ResolveOptions {
-                            runtime_dir: Some(input.mods_dir.join("_runtime")),
-                            ignore_cache: false,
-                        };
-                        let started = std::time::Instant::now();
-                        let (res, stats) = resolve_with_policy(
-                            table,
-                            &sha,
-                            &image,
-                            &opts,
-                            ResolvePolicy::VerifiedOnce,
-                            DEFAULT_RESOLVE_MAX_THREADS,
-                        );
-                        let elapsed_ms = started.elapsed().as_millis();
-                        let boot_failed = res
-                            .failed
-                            .keys()
-                            .filter(|id| {
-                                table.ids.get(*id).and_then(|e| e.tier)
-                                    == Some(fablex_addrlib::IdTier::Boot)
-                            })
-                            .count();
-                        log.push(format!(
-                            "address library: {}: {} resolved, {} failed (boot_tier_failed={}) in {} ms (full_passes={}, table={}, cache={}, scanned={})",
-                            res.build_label(),
-                            res.resolved.len(),
-                            res.failed.len(),
-                            boot_failed,
-                            elapsed_ms,
-                            stats.total_full_passes(),
-                            stats.table_hits,
-                            stats.cache_hits,
-                            stats.scanned,
-                        ));
-                        for (id, failure) in &res.failed {
-                            let tier_tag = table
-                                .ids
-                                .get(id)
-                                .and_then(|e| e.tier)
-                                .map(|t| format!(" [tier={}]", t.as_str()))
-                                .unwrap_or_default();
-                            log.push(format!(
-                                "FX-E302: ID '{id}'{tier_tag} unresolved: {}",
-                                failure.summary()
-                            ));
+                        let mut res =
+                            resolve_file(table, None, &sha, &image, input.mods_dir, &mut log);
+                        for (id, entry) in &table.ids {
+                            if let Some(module) = &entry.module {
+                                let attempts = vec![format!("{module} was not looked at yet")];
+                                res.failed.insert(id.clone(), ResolveFailure { attempts });
+                            }
                         }
                         resolution = Some(res);
                     }
@@ -823,6 +789,7 @@ impl AddressingHost {
                 resolution,
                 load_base,
                 code_ranges,
+                libraries: BTreeMap::new(),
                 build: input.build,
                 table_path,
                 backend,
@@ -841,6 +808,101 @@ impl AddressingHost {
         )
     }
 
+    /// Resolves the IDs that the table has in DLLs of the game. `find` copies a loaded DLL by
+    /// its file name in lower case; without one, the IDs in it stay unresolved.
+    ///
+    /// Call it after [`Self::boot`]. Returns log messages.
+    pub fn resolve_libraries(
+        &mut self,
+        mods_dir: &Path,
+        find: &mut dyn FnMut(&str) -> Option<LibraryImage>,
+    ) -> Vec<String> {
+        let mut log = Vec::new();
+        let (Some(table), Some(all)) = (self.table.clone(), self.resolution.as_mut()) else {
+            return log;
+        };
+        for module in table.modules() {
+            let part = table.part(module);
+            if part.ids.is_empty() {
+                continue;
+            }
+            let library = find(module);
+            let image = match &library {
+                None => Err(format!("the game has not loaded {module} at start-up")),
+                Some(lib) => PeImage::from_mapped(&lib.image, lib.base)
+                    .map(|image| (lib, image))
+                    .map_err(|e| format!("{module} is unreadable: {e}")),
+            };
+            let (lib, image) = match image {
+                Ok(found) => found,
+                Err(why) => {
+                    log.push(format!(
+                        "FX-E302: {why}. Its {} IDs are unresolved",
+                        part.ids.len()
+                    ));
+                    for id in part.ids.into_keys() {
+                        let attempts = vec![why.clone()];
+                        all.failed.insert(id, ResolveFailure { attempts });
+                    }
+                    continue;
+                }
+            };
+            let res = resolve_file(&part, Some(module), &lib.sha256, &image, mods_dir, &mut log);
+            all.known_build &= res.known_build;
+            for id in part.ids.keys() {
+                all.failed.remove(id);
+            }
+            all.resolved.extend(res.resolved);
+            all.failed.extend(res.failed);
+            self.code_ranges.extend(code_ranges_of(&image, lib.base));
+            self.libraries.insert(
+                module.to_owned(),
+                LoadedLibrary {
+                    base: lib.base,
+                    size: lib.image.len() as u64,
+                    sha256: lib.sha256.clone(),
+                },
+            );
+        }
+        log
+    }
+
+    /// Load address of the game's DLL `module`, when it holds IDs and was found.
+    #[must_use]
+    pub fn library_base(&self, module: &str) -> Option<u64> {
+        self.libraries.get(module).map(|lib| lib.base)
+    }
+
+    /// `true` when the table holds `id` back on the running build of the file it is in.
+    #[must_use]
+    pub fn is_held(&self, id: &str) -> bool {
+        let Some(table) = &self.table else {
+            return false;
+        };
+        let build = match table.ids.get(id).and_then(|e| e.module.as_deref()) {
+            None => self
+                .build
+                .exe_sha256
+                .as_ref()
+                .and_then(|sha| table.builds.get(sha)),
+            Some(module) => table
+                .module_builds
+                .get(module)
+                .zip(self.libraries.get(module))
+                .and_then(|(builds, lib)| builds.get(&lib.sha256)),
+        };
+        build.is_some_and(|b| b.held.contains(id))
+    }
+
+    /// Load address of the file that `id` is in.
+    fn base_of(&self, id: &str) -> Option<u64> {
+        let entry = self.table.as_ref().and_then(|t| t.ids.get(id));
+        match entry.and_then(|e| e.module.as_deref()) {
+            None => Some(self.load_base),
+            Some(module) => self.library_base(module),
+        }
+    }
+
     /// Creates a host from an already computed resolution (tests and tools).
     #[must_use]
     pub fn from_parts(
@@ -853,6 +915,7 @@ impl AddressingHost {
             resolution,
             load_base,
             code_ranges: Vec::new(),
+            libraries: BTreeMap::new(),
             build,
             table_path: PathBuf::new(),
             backend,
@@ -1001,7 +1064,7 @@ impl AddressingHost {
                 .any(|(s, e)| target >= *s && target < *e)
         {
             return Err(HookError::InvalidTarget(format!(
-                "{target:#X} is not inside the game executable's code"
+                "{target:#X} is not inside the code of the game's EXE, or of a DLL that the ID table names"
             )));
         }
         Ok(())
@@ -1015,9 +1078,21 @@ impl AddressingHost {
             mod_id,
             kind = "inline",
             callback,
-            "Hooked the game function at +{:#X}",
-            target.wrapping_sub(self.load_base)
+            "Hooked the game function at {}",
+            self.place(target)
         );
+    }
+
+    /// `+0x1234` in the EXE, `game.dll+0x1234` in a DLL.
+    fn place(&self, target: u64) -> String {
+        let (name, base) = self
+            .libraries
+            .iter()
+            .find(|(_, lib)| target >= lib.base && target - lib.base < lib.size)
+            .map_or(("", self.load_base), |(name, lib)| {
+                (name.as_str(), lib.base)
+            });
+        format!("{name}+{:#X}", target.wrapping_sub(base))
     }
 
     fn remove_locked(&self, state: &mut HookState, handle: u64) -> Result<(), HookError> {
@@ -1106,7 +1181,7 @@ impl Addressing for AddressingHost {
                 "'{id}' is a field offset, not an address: read it with read_field/write_field"
             ));
         }
-        if let Some(addr) = res.address(id, self.load_base) {
+        if let Some(addr) = self.base_of(id).and_then(|base| res.address(id, base)) {
             return Ok(addr);
         }
         Err(res.failed.get(id).map_or_else(
@@ -1506,20 +1581,99 @@ pub fn game_update_notice(
     ))
 }
 
+/// The address ranges of the executable sections of an image loaded at `base`.
+fn code_ranges_of(image: &PeImage<'_>, base: u64) -> Vec<(u64, u64)> {
+    image
+        .sections()
+        .iter()
+        .filter(|s| s.is_executable())
+        .map(|s| {
+            let start = base + u64::from(s.virtual_address);
+            (start, start + u64::from(s.virtual_size.max(s.raw_size)))
+        })
+        .collect()
+}
+
+/// Resolves the IDs of one file of the game: the EXE, or the DLL `module` with its part of the
+/// table.
+fn resolve_file(
+    table: &IdTable,
+    module: Option<&str>,
+    sha256: &str,
+    image: &PeImage<'_>,
+    mods_dir: &Path,
+    log: &mut Vec<String>,
+) -> Resolution {
+    if let CodeState::Unreadable { plausible, sampled } = image.code_state() {
+        let what = module.map_or_else(
+            || "the game's code".to_owned(),
+            |m| format!("the code of {m}"),
+        );
+        log.push(format!(
+            "FX-E302: {what} is still encrypted or not loaded ({plausible} of {sampled} \
+             function starts look like code). No game function is used this time. \
+             The next start tries again"
+        ));
+        return unreadable_resolution(table, &what, sha256);
+    }
+    let opts = ResolveOptions {
+        runtime_dir: Some(mods_dir.join("_runtime")),
+        ignore_cache: false,
+    };
+    let started = std::time::Instant::now();
+    let (res, stats) = resolve_with_policy(
+        table,
+        sha256,
+        image,
+        &opts,
+        ResolvePolicy::VerifiedOnce,
+        DEFAULT_RESOLVE_MAX_THREADS,
+    );
+    let elapsed_ms = started.elapsed().as_millis();
+    let tier_of = |id: &String| table.ids.get(id).and_then(|e| e.tier);
+    let boot_failed = res
+        .failed
+        .keys()
+        .filter(|id| tier_of(id) == Some(fablex_addrlib::IdTier::Boot))
+        .count();
+    log.push(format!(
+        "address library{}: {}: {} resolved, {} failed (boot_tier_failed={}) in {} ms (full_passes={}, table={}, cache={}, scanned={})",
+        module.map(|m| format!(" ({m})")).unwrap_or_default(),
+        res.build_label(),
+        res.resolved.len(),
+        res.failed.len(),
+        boot_failed,
+        elapsed_ms,
+        stats.total_full_passes(),
+        stats.table_hits,
+        stats.cache_hits,
+        stats.scanned,
+    ));
+    for (id, failure) in &res.failed {
+        let tier_tag = tier_of(id)
+            .map(|t| format!(" [tier={}]", t.as_str()))
+            .unwrap_or_default();
+        log.push(format!(
+            "FX-E302: ID '{id}'{tier_tag} unresolved: {}",
+            failure.summary()
+        ));
+    }
+    res
+}
+
 /// Every ID unresolved, for a start that cannot read the game's code. Stored offsets are not
 /// used either: a hook written into code that is decrypted later is destroyed, or destroys it.
-fn unreadable_resolution(table: &IdTable, build: &GameBuildInfo) -> Resolution {
-    let exe_sha256 = build.exe_sha256.clone().unwrap_or_default();
+fn unreadable_resolution(table: &IdTable, what: &str, sha256: &str) -> Resolution {
     Resolution {
-        known_build: table.builds.contains_key(&exe_sha256),
-        exe_sha256,
+        known_build: table.builds.contains_key(sha256),
+        exe_sha256: sha256.to_owned(),
         table_version: table.table_version,
         resolved: BTreeMap::new(),
         failed: table
             .ids
             .keys()
             .map(|id| {
-                let attempts = vec!["the game's code was not readable at start-up".to_owned()];
+                let attempts = vec![format!("{what} was not readable at start-up")];
                 (id.clone(), ResolveFailure { attempts })
             })
             .collect(),
@@ -1590,7 +1744,7 @@ pub fn boot_for_runtime(
             Err(e) => hash_log = Some(format!("could not hash the game EXE: {e}")),
         }
     }
-    let (host, mut log) = AddressingHost::boot(
+    let (mut host, mut log) = AddressingHost::boot(
         AddressingBoot {
             mods_dir,
             build,
@@ -1604,6 +1758,30 @@ pub fn boot_for_runtime(
             platform_backend_for(crate::core_runtime::active())
         },
     );
+    drop(image);
+    let exe = std::env::current_exe().ok();
+    log.extend(host.resolve_libraries(mods_dir, &mut |name| {
+        let exe_dir = exe.as_deref().and_then(Path::parent);
+        let mut file = None;
+        let (copy, _) = copy_readable_image(
+            || {
+                let (image, base, path) =
+                    forzatech_bridge::copy_game_library(exe_dir, mods_dir, name)?;
+                file = Some(path);
+                Some((image, base))
+            },
+            std::thread::sleep,
+        );
+        let (image, base) = copy?;
+        Some(LibraryImage {
+            image,
+            base,
+            // Without the hash, the DLL counts as an unknown build and is searched.
+            sha256: file
+                .and_then(|path| file_sha256(&path).ok())
+                .unwrap_or_default(),
+        })
+    }));
     if blocked {
         log.push(format!(
             "{}. Mods that need one will not work fully.",

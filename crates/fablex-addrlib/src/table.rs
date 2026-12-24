@@ -56,26 +56,30 @@ pub const ID_TABLE_FORMAT: u32 = 1;
 /// The writer ([`IdTable::to_json`]) stamps the top-level `min_reader` from
 /// `IdTable::required_reader_level`. Whoever raises this level adds the rule that asks
 /// for it there, in the same change, or tables that need the new level go out unmarked.
-pub const ID_TABLE_READER_LEVEL: u32 = 2;
+pub const ID_TABLE_READER_LEVEL: u32 = 3;
 // Level 2: a build's `held` list (IDs withheld on that build because patch day's
 // independent roads disagreed). A reader that ignored it would resolve a held ID from
 // its signatures, one of which may be the disputed road.
+// Level 3: an ID's `module` and the table's `module_builds` (IDs in a DLL of the game). A reader
+// that ignored them would look for such an ID in the EXE.
 
 /// Keys of the table object this build knows.
-const TABLE_KEYS: [&str; 9] = [
+const TABLE_KEYS: [&str; 10] = [
     "format",
     "game",
     "table_version",
     "ids",
     "builds",
+    "module_builds",
     "gameplay",
     "records",
     "save_folder",
     "min_reader",
 ];
 /// Keys of one ID this build knows.
-const ID_KEYS: [&str; 9] = [
+const ID_KEYS: [&str; 10] = [
     "kind",
+    "module",
     "tier",
     "description",
     "signatures",
@@ -258,6 +262,10 @@ impl IdTier {
 pub struct IdEntry {
     /// What the ID points at.
     pub kind: IdKind,
+    /// The DLL of the game that holds it, as a file name in lower case
+    /// (`game-win64-shipping.dll`). Absent for the game's EXE.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
     /// Optional patch-day criticality tier (`boot`, `common`, `domain`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<IdTier>,
@@ -339,6 +347,9 @@ impl SaveFolder {
 /// this build, which fail to resolve on it under every policy).
 pub use sledgehammer_scan::BuildEntry;
 
+/// Known builds of the game's DLLs: file name in lower case, then SHA-256 of the DLL.
+pub type ModuleBuilds = BTreeMap<String, BTreeMap<String, BuildEntry>>;
+
 /// The whole ID table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -354,6 +365,10 @@ pub struct IdTable {
     /// Known builds keyed by lowercase hex SHA-256 of the game EXE.
     #[serde(default)]
     pub builds: BTreeMap<String, BuildEntry>,
+    /// The same for the game's DLLs: by the file name that IDs give as their `module`, and
+    /// then by the lowercase hex SHA-256 of that DLL.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub module_builds: ModuleBuilds,
     /// How the gameplay functions (`fablex.player`, `fablex.inventory`, ...) use the IDs.
     #[serde(default, skip_serializing_if = "GameplayBindings::is_empty")]
     pub gameplay: GameplayBindings,
@@ -379,6 +394,8 @@ struct RawTable {
     ids: BTreeMap<String, IdEntry>,
     #[serde(default)]
     builds: BTreeMap<String, BuildEntry>,
+    #[serde(default)]
+    module_builds: ModuleBuilds,
     #[serde(default)]
     gameplay: GameplayBindings,
     #[serde(default)]
@@ -508,6 +525,17 @@ pub fn is_valid_id_name(name: &str) -> bool {
     segments >= 2 && name.as_bytes()[0].is_ascii_lowercase()
 }
 
+/// Returns `true` if `name` can be the `module` of an ID: the file name of a DLL, in lower
+/// case and without a folder.
+#[must_use]
+pub fn is_valid_module_name(name: &str) -> bool {
+    name.len() <= 128
+        && name.len() > ".dll".len()
+        && name.ends_with(".dll")
+        && !name.contains(['/', '\\', ':'])
+        && !name.chars().any(|c| c.is_uppercase() || c.is_control())
+}
+
 /// Returns `true` if `hash` is 64 lowercase hex digits.
 pub use sledgehammer_scan::is_valid_sha256;
 
@@ -537,6 +565,7 @@ impl IdTable {
             table_version: 1,
             ids: BTreeMap::new(),
             builds: BTreeMap::new(),
+            module_builds: BTreeMap::new(),
             gameplay: GameplayBindings::default(),
             records: RecordBindings::default(),
             save_folder: None,
@@ -565,6 +594,7 @@ impl IdTable {
             table_version,
             ids,
             builds,
+            module_builds,
             gameplay,
             records,
             save_folder,
@@ -575,6 +605,7 @@ impl IdTable {
             table_version,
             ids,
             builds,
+            module_builds,
             gameplay,
             records,
             save_folder,
@@ -657,23 +688,29 @@ impl IdTable {
             }
         }
 
-        let mut builds = BTreeMap::new();
-        match root.get("builds") {
+        let mut builds = match root.get("builds") {
+            None | Some(Value::Null) => BTreeMap::new(),
+            Some(Value::Object(map)) => read_builds_tolerant(map, None, &ids, &mut report),
+            Some(_) => return Err(bad("\"builds\" must be an object".to_owned())),
+        };
+        let mut module_builds = ModuleBuilds::new();
+        match root.get("module_builds") {
             None | Some(Value::Null) => {}
-            Some(Value::Object(map)) => {
-                for (sha, value) in map {
-                    match read_build_tolerant(sha, value, &ids, &mut report) {
-                        Ok(build) => {
-                            builds.insert(sha.clone(), build);
+            Some(Value::Object(modules)) => {
+                for (module, value) in modules {
+                    match value {
+                        Value::Object(map) if is_valid_module_name(module) => {
+                            let read = read_builds_tolerant(map, Some(module), &ids, &mut report);
+                            module_builds.insert(module.clone(), read);
                         }
-                        Err(why) => {
-                            report.dropped_offsets.remove(sha);
-                            report.skipped_builds.insert(sha.clone(), why);
+                        _ => {
+                            let why = "not the builds of a DLL".to_owned();
+                            report.skipped_builds.insert(module.clone(), why);
                         }
                     }
                 }
             }
-            Some(_) => return Err(bad("\"builds\" must be an object".to_owned())),
+            Some(_) => return Err(bad("\"module_builds\" must be an object".to_owned())),
         }
 
         // An ID with no signature left can still be served from a stored offset. With
@@ -684,6 +721,7 @@ impl IdTable {
                 entry.signatures.is_empty()
                     && !builds
                         .values()
+                        .chain(module_builds.values().flat_map(BTreeMap::values))
                         .any(|b: &BuildEntry| b.offsets.contains_key(*name))
             })
             .map(|(name, _)| name.clone())
@@ -703,7 +741,8 @@ impl IdTable {
         }
 
         // A hold on an ID that was left out has nothing left to hold.
-        for build in builds.values_mut() {
+        let of_modules = module_builds.values_mut().flat_map(BTreeMap::values_mut);
+        for build in builds.values_mut().chain(of_modules) {
             build.held.retain(|id| ids.contains_key(id));
         }
 
@@ -741,6 +780,7 @@ impl IdTable {
             table_version,
             ids,
             builds,
+            module_builds,
             gameplay,
             records,
             save_folder,
@@ -777,9 +817,13 @@ impl IdTable {
 
     /// The lowest table reader level that reads this table correctly: 0 when every
     /// reader does, 2 when a build holds an ID (an older reader would resolve a held ID
-    /// from its signatures). Add the rule for a new level here.
-    fn required_reader_level(&self) -> u32 {
-        if self.builds.values().any(|b| !b.held.is_empty()) {
+    /// from its signatures), 3 when an ID is in a DLL (an older reader would look for it in
+    /// the EXE). Add the rule for a new level here.
+    #[must_use]
+    pub fn required_reader_level(&self) -> u32 {
+        if !self.modules().is_empty() {
+            3
+        } else if self.builds.values().any(|b| !b.held.is_empty()) {
             2
         } else {
             0
@@ -818,6 +862,13 @@ impl IdTable {
                     return bad(format!(
                         "ID '{name}' path_arg.index {} is above {MAX_PATH_ARG_INDEX}",
                         p.index
+                    ));
+                }
+            }
+            if let Some(module) = &entry.module {
+                if !is_valid_module_name(module) {
+                    return bad(format!(
+                        "ID '{name}' module '{module}' must be the file name of a DLL in lower case, without a folder"
                     ));
                 }
             }
@@ -870,7 +921,19 @@ impl IdTable {
                 }
             }
         }
-        for (hash, build) in &self.builds {
+        for module in self.module_builds.keys() {
+            if !is_valid_module_name(module) {
+                return bad(format!(
+                    "module_builds key '{module}' must be the file name of a DLL in lower case"
+                ));
+            }
+        }
+        let of_exe = self.builds.iter().map(|b| (None, b));
+        let of_modules = self
+            .module_builds
+            .iter()
+            .flat_map(|(module, builds)| builds.iter().map(move |b| (Some(module.as_str()), b)));
+        for (module, (hash, build)) in of_exe.chain(of_modules) {
             if !is_valid_sha256(hash) {
                 return bad(format!(
                     "build key '{hash}' is not a lowercase SHA-256 hex digest"
@@ -890,6 +953,13 @@ impl IdTable {
                 let Some(entry) = self.ids.get(id) else {
                     return bad(format!("build {hash} lists unknown ID '{id}'"));
                 };
+                if entry.module.as_deref() != module {
+                    return bad(format!(
+                        "build {hash} is a build of {}, but '{id}' is in {}",
+                        module.unwrap_or("the EXE"),
+                        entry.module.as_deref().unwrap_or("the EXE")
+                    ));
+                }
                 if entry.kind == IdKind::FieldOffset && value.0 > MAX_FIELD_OFFSET {
                     return bad(format!(
                         "build {hash}: field offset {value} of '{id}' is above {MAX_FIELD_OFFSET:#X}"
@@ -919,15 +989,80 @@ impl IdTable {
         format!("{hash:016x}")
     }
 
-    /// The anchors Sledgehammer resolves, regenerates and repairs: each ID's kind and
-    /// signatures, the known builds, and `table_version` as the revision.
+    /// The DLLs that the table's IDs are in.
+    #[must_use]
+    pub fn modules(&self) -> BTreeSet<&str> {
+        let of_ids = self.ids.values().filter_map(|e| e.module.as_deref());
+        of_ids
+            .chain(self.module_builds.keys().map(String::as_str))
+            .collect()
+    }
+
+    /// The part of the table for one DLL: a table of its own with that DLL's IDs and builds in
+    /// the places of the EXE's. What works on one file of the game ([`crate::resolve`],
+    /// [`crate::regenerate`], [`crate::patch()`]) looks at the EXE's IDs, and at a DLL's when it
+    /// is given the DLL's part. [`Self::with_part`] puts a changed part back.
+    ///
+    /// What joins IDs of several files (`gameplay`, `records`) is not in a part.
+    #[must_use]
+    pub fn part(&self, module: &str) -> Self {
+        let mut part = Self::new(&self.game);
+        part.table_version = self.table_version;
+        for (name, entry) in &self.ids {
+            if entry.module.as_deref() == Some(module) {
+                let entry = IdEntry {
+                    module: None,
+                    ..entry.clone()
+                };
+                part.ids.insert(name.clone(), entry);
+            }
+        }
+        part.builds = self.module_builds.get(module).cloned().unwrap_or_default();
+        part
+    }
+
+    /// This table with the IDs, builds and version of `part`, a changed [`Self::part`] of
+    /// `module`. IDs of other files stay as they are.
+    ///
+    /// # Errors
+    /// `part` has an ID that this table keeps in another file, or the result breaks a rule.
+    pub fn with_part(&self, module: &str, part: Self) -> Result<Self, AddrlibError> {
+        let mut out = self.clone();
+        out.ids.retain(|_, e| e.module.as_deref() != Some(module));
+        for (name, mut entry) in part.ids {
+            if let Some(other) = out.ids.get(&name) {
+                return Err(AddrlibError::InvalidTable(format!(
+                    "ID '{name}' is already in {}",
+                    other.module.as_deref().unwrap_or("the EXE")
+                )));
+            }
+            entry.module = Some(module.to_owned());
+            out.ids.insert(name, entry);
+        }
+        if part.builds.is_empty() {
+            out.module_builds.remove(module);
+        } else {
+            out.module_builds.insert(module.to_owned(), part.builds);
+        }
+        out.table_version = part.table_version;
+        out.validate()?;
+        Ok(out)
+    }
+
+    /// The IDs in the EXE itself.
+    fn exe_ids(&self) -> impl Iterator<Item = (&String, &IdEntry)> {
+        self.ids.iter().filter(|(_, e)| e.module.is_none())
+    }
+
+    /// The anchors Sledgehammer resolves, regenerates and repairs: the kind and signatures of
+    /// each ID in the EXE, the known builds, and `table_version` as the revision. IDs in a DLL
+    /// are left out, so that nothing looks for them in the EXE: see [`Self::part`].
     #[must_use]
     pub fn anchors(&self) -> AnchorTable {
         AnchorTable {
             revision: self.table_version,
             anchors: self
-                .ids
-                .iter()
+                .exe_ids()
                 .map(|(name, e)| (name.clone(), Anchor::new(e.kind, e.signatures.clone())))
                 .collect(),
             builds: self.builds.clone(),
@@ -946,7 +1081,8 @@ impl IdTable {
     /// writing nothing.
     pub fn with_anchors(&self, anchors: &AnchorTable) -> Result<Self, AddrlibError> {
         let bad = |msg: String| Err(AddrlibError::InvalidTable(msg));
-        for (name, entry) in &self.ids {
+        let of_exe = |name: &String| self.ids.get(name).is_some_and(|e| e.module.is_none());
+        for (name, entry) in self.exe_ids() {
             match anchors.anchors.get(name) {
                 None => return bad(format!("anchors have no anchor for ID \"{name}\"")),
                 Some(a) if a.kind != entry.kind => {
@@ -958,16 +1094,16 @@ impl IdTable {
                 Some(_) => {}
             }
         }
-        if let Some(name) = anchors.anchors.keys().find(|k| !self.ids.contains_key(*k)) {
+        if let Some(name) = anchors.anchors.keys().find(|k| !of_exe(k)) {
             return bad(format!("anchor \"{name}\" is not an ID of this table"));
         }
         for (sha, build) in &anchors.builds {
-            if let Some(key) = build.offsets.keys().find(|k| !self.ids.contains_key(*k)) {
+            if let Some(key) = build.offsets.keys().find(|k| !of_exe(k)) {
                 return bad(format!(
                     "build {sha} stores an offset for \"{key}\", which is not an ID of this table"
                 ));
             }
-            if let Some(key) = build.held.iter().find(|k| !self.ids.contains_key(*k)) {
+            if let Some(key) = build.held.iter().find(|k| !of_exe(k)) {
                 return bad(format!(
                     "build {sha} holds \"{key}\", which is not an ID of this table"
                 ));
@@ -1045,6 +1181,12 @@ fn read_id_tolerant(
     let kind: IdKind = match obj.get("kind") {
         Some(kind) => serde_json::from_value(kind.clone()).map_err(|e| format!("kind: {e}"))?,
         None => return Err("no \"kind\"".to_owned()),
+    };
+    // Without it, the ID would be looked for in the EXE.
+    let module = match obj.get("module") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) if is_valid_module_name(name) => Some(name.clone()),
+        Some(_) => return Err("\"module\" is not the file name of a DLL".to_owned()),
     };
     let is_field = kind == IdKind::FieldOffset;
     let tier: Option<IdTier> = match obj.get("tier") {
@@ -1126,6 +1268,7 @@ fn read_id_tolerant(
     note_unknown_keys(obj, &ID_KEYS, "ids.*.", report);
     Ok(IdEntry {
         kind,
+        module,
         tier,
         description,
         signatures,
@@ -1151,11 +1294,34 @@ fn read_signature(value: &Value, is_field: bool) -> Result<Signature, String> {
     Ok(sig)
 }
 
+/// Reads the builds of one file: the EXE, or a DLL.
+fn read_builds_tolerant(
+    map: &Map<String, Value>,
+    module: Option<&str>,
+    ids: &BTreeMap<String, IdEntry>,
+    report: &mut TableReadReport,
+) -> BTreeMap<String, BuildEntry> {
+    let mut builds = BTreeMap::new();
+    for (sha, value) in map {
+        match read_build_tolerant(sha, value, module, ids, report) {
+            Ok(build) => {
+                builds.insert(sha.clone(), build);
+            }
+            Err(why) => {
+                report.dropped_offsets.remove(sha);
+                report.skipped_builds.insert(sha.clone(), why);
+            }
+        }
+    }
+    builds
+}
+
 /// Reads one build, leaving out the offsets this build cannot use. `Err` is the reason
 /// the whole build is left out.
 fn read_build_tolerant(
     sha: &str,
     value: &Value,
+    module: Option<&str>,
     ids: &BTreeMap<String, IdEntry>,
     report: &mut TableReadReport,
 ) -> Result<BuildEntry, String> {
@@ -1174,6 +1340,9 @@ fn read_build_tolerant(
                     // Its ID was left out and already reported.
                     (None, _) if report.skipped_ids.contains_key(id) => continue,
                     (None, _) => "the table does not define this ID".to_owned(),
+                    (Some(entry), _) if entry.module.as_deref() != module => {
+                        "the ID is in another file".to_owned()
+                    }
                     (Some(_), Err(e)) => e.to_string(),
                     (Some(entry), Ok(rva))
                         if entry.kind == IdKind::FieldOffset && rva.0 > MAX_FIELD_OFFSET =>

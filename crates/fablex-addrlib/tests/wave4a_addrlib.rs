@@ -143,6 +143,7 @@ fn issue297_leaf_function_resolves_and_second_sig_wins_over_mid_function_first_s
     table.ids.insert(
         "test.leaf_fn".into(),
         IdEntry {
+            module: None,
             kind: IdKind::Function,
             tier: Some(fablex_addrlib::IdTier::Boot),
             description: "leaf".into(),
@@ -160,6 +161,7 @@ fn issue297_leaf_function_resolves_and_second_sig_wins_over_mid_function_first_s
     table.ids.insert(
         "test.fallback_fn".into(),
         IdEntry {
+            module: None,
             kind: IdKind::Function,
             tier: None,
             description: "two-sig fallback".into(),
@@ -241,6 +243,7 @@ fn build_many_two_sig_ids(
         table.ids.insert(
             id.clone(),
             IdEntry {
+                module: None,
                 kind: IdKind::Function,
                 tier: None,
                 description: format!("synthetic #{i}"),
@@ -372,6 +375,7 @@ fn issue289_verified_once_zero_full_passes_byte_mutation_and_fingerprint_change(
         table.ids.insert(
             "bench.extra_fp".into(),
             IdEntry {
+                module: None,
                 kind: IdKind::Function,
                 tier: None,
                 description: "fingerprint bump".into(),

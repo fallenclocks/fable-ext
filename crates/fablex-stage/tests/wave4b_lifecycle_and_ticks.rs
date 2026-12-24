@@ -106,6 +106,7 @@ fn wave4b_tick_source_and_failed_save_skip_end_to_end() {
 
 fn function_entry() -> IdEntry {
     IdEntry {
+        module: None,
         kind: IdKind::Function,
         tier: Some(fablex_addrlib::IdTier::Boot),
         description: String::new(),
@@ -130,6 +131,7 @@ fn host_with_function(
         table_version: 1,
         ids: BTreeMap::from([(id.to_owned(), entry)]),
         builds: BTreeMap::new(),
+        module_builds: Default::default(),
         gameplay: Default::default(),
         records: Default::default(),
         save_folder: None,

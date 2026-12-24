@@ -91,6 +91,7 @@ impl GameExplorer {
             host.load_base(),
             table.as_deref(),
             host.resolution(),
+            &|module| host.library_base(module),
         );
         let ids_only = CatalogExplorer::new(Arc::new(catalog), host.memory());
         Self {
@@ -131,6 +132,7 @@ impl GameExplorer {
                                 base,
                                 table.as_deref(),
                                 host.resolution(),
+                                &|module| host.library_base(module),
                             );
                             Ok(CatalogExplorer::new(Arc::new(catalog), host.memory()))
                         }

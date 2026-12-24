@@ -182,6 +182,7 @@ impl Candidate {
             _ => return Err("inconsistent field metadata".into()),
         };
         Ok(IdEntry {
+            module: None,
             kind: self.kind,
             tier: None,
             description: String::new(),

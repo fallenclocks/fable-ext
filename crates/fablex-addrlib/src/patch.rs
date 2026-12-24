@@ -69,6 +69,7 @@ pub fn drill_table(image: &PeImage<'_>, samples: usize) -> IdTable {
         table.ids.insert(
             name,
             crate::table::IdEntry {
+                module: None,
                 kind: anchor.kind,
                 tier: None,
                 description: "Patch-day rehearsal sample".to_owned(),

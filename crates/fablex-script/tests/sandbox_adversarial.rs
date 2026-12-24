@@ -169,6 +169,12 @@ fn sandbox_blocks_os_io_debug_loader_escapes_and_pathological_patterns() {
 /// `result` holds afterwards. The point is that it returns at all.
 fn result_of_one_frame(body: &str) -> serde_json::Value {
     let host = new_host();
+    // On a busy machine the default frame budget can run out and push the healthy mod to the
+    // next frame. This is about calls that never return, so give the frame room.
+    host.set_frame_settings(fablex_script::FrameSettings {
+        budget: std::time::Duration::from_secs(10),
+        ..host.frame_settings()
+    });
     let healthy = "ticks = 0 function on_tick() ticks = ticks + 1 end";
     host.load_inline_mod("healthy_mod", "healthy.lua", healthy, None, None)
         .unwrap();
