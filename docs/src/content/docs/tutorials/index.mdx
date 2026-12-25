@@ -6,7 +6,7 @@ description: Pick a language and make your first FableExt mod.
 import { Aside, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 
 <Aside title="No code, or stuck?">
-**No code needed** to replace textures and models or change game data: start with [Your first data mod](/tutorials/first-data-mod/). **Stuck?** Look up the `FX-` code in the [error catalog](/reference/error-codes/), or see [Getting help](/getting-started/help/).
+**No code needed** to [replace a texture](/tutorials/first-texture-swap/) or to [change game data](/tutorials/first-data-mod/) such as prices. **Stuck?** Look up the `FX-` code in the [error catalog](/reference/error-codes/), or see [Getting help](/getting-started/help/).
 </Aside>
 
 Every tutorial ends with a working mod. You check it quickly with `fablex run`, which loads
@@ -20,6 +20,11 @@ runs it on every change.
     title="Your first data mod"
     description="No code: change shop prices with a patch that stacks with other mods, and preview the result."
     href="/tutorials/first-data-mod/"
+  />
+  <LinkCard
+    title="Your first texture swap"
+    description="No code: turn your own picture into a game texture and replace one of the game's with it."
+    href="/tutorials/first-texture-swap/"
   />
   <LinkCard
     title="Your first Lua mod"
@@ -40,6 +45,18 @@ runs it on every change.
 
 You can mix languages: a native plugin and a Lua mod talk to each other through
 `fablex.events`, whatever language each is written in.
+
+## Words you will meet
+
+| Word | What it means |
+| :--- | :--- |
+| **Tier 1, 2, 3** | The three kinds of mod. Tier 1 is files and patches without code, Tier 2 is Lua scripts, and Tier 3 is a compiled plugin in Rust or C++. One mod can use all three. |
+| **Mock game** | A small stand-in for Fable that runs your mod in a few seconds. It has made-up gold, items and health, and draws nothing. |
+| **Manifest** | `manifest.json`, the file that names your mod and lists its parts. |
+| **Patch** | A file that changes single values in the game's data, so other mods can change other values in the same file. |
+| **Co-save** | A file next to each game save that keeps your mod's own data for that save. |
+| **ID table** | The list that tells FableExt where things are in each version of the game. Until something is in it, the functions that need it say they are not available. |
+| **Suspended, quarantined** | A mod that keeps causing errors is paused for a while (suspended), and then switched off until it is reloaded (quarantined). |
 
 ## The tools
 

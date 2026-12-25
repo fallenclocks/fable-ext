@@ -34,4 +34,4 @@ Settings live in `%APPDATA%\Vortex\fablex-diagnostics.json` (there is no setting
 { "cliPath": "C:\\tools\\fablex.exe", "timeoutSeconds": 15, "includeWarnings": true, "includeInfo": false }
 ```
 
-See also [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/) and the [error code catalog](/reference/error-codes/). The full source README is `vortex-extension/README.md`.
+See also [Publish your mod on Nexus](/getting-started/mo2-and-nexus/) and the [error code catalog](/reference/error-codes/). The full source README is `vortex-extension/README.md`.

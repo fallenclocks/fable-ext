@@ -294,7 +294,8 @@ where
 }
 
 /// `is_available([name])` of `fablex.<area>`: whether the build has that function, or any
-/// function of the area.
+/// function of the area. The lists of names (`known_items`, `known_stats`) are not game
+/// functions of their own: they work whenever the area does.
 fn new_table(lua: &Lua, host: &Arc<HostShared>, area: &'static str) -> LuaResult<Table> {
     let tbl = lua.create_table()?;
     let host = Arc::clone(host);
@@ -306,8 +307,10 @@ fn new_table(lua: &Lua, host: &Arc<HostShared>, area: &'static str) -> LuaResult
                     .strip_prefix(area)
                     .is_some_and(|rest| rest.starts_with('.'))
             };
-            let wanted = match &name {
+            let wanted = match name.as_deref() {
                 None => None,
+                Some("known_items") if area == "inventory" => None,
+                Some("known_stats") if area == "stats" => None,
                 Some(name) => Some(GameplayOp::from_name(&format!("{area}.{name}")).ok_or_else(
                     || {
                         let known: Vec<&str> = GameplayOp::ALL

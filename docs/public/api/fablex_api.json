@@ -3,13 +3,13 @@
   "functions": [
     {
       "path": "fablex.log.trace",
-      "signature": "fablex.log.trace(message)",
-      "description": "Writes a trace line to this mod's log (`[mod_id]` is added for you).",
+      "signature": "fablex.log.trace(...)",
+      "description": "Writes a trace line to this mod's log (`[mod_id]` is added for you). Takes any values, as `print` does: a space goes between them, and a table is written out with its contents.",
       "stability": "stable",
       "params": [
         {
-          "name": "message",
-          "type": "string",
+          "name": "...",
+          "type": "any",
           "optional": false,
           "description": ""
         }
@@ -18,13 +18,13 @@
     },
     {
       "path": "fablex.log.debug",
-      "signature": "fablex.log.debug(message)",
+      "signature": "fablex.log.debug(...)",
       "description": "Writes a debug line to this mod's log.",
       "stability": "stable",
       "params": [
         {
-          "name": "message",
-          "type": "string",
+          "name": "...",
+          "type": "any",
           "optional": false,
           "description": ""
         }
@@ -33,13 +33,13 @@
     },
     {
       "path": "fablex.log.info",
-      "signature": "fablex.log.info(message)",
-      "description": "Writes an info line to this mod's log. `fablex run` prints these.",
+      "signature": "fablex.log.info(...)",
+      "description": "Writes an info line to this mod's log. `fablex run` prints these. `print` does the same.",
       "stability": "stable",
       "params": [
         {
-          "name": "message",
-          "type": "string",
+          "name": "...",
+          "type": "any",
           "optional": false,
           "description": ""
         }
@@ -48,13 +48,13 @@
     },
     {
       "path": "fablex.log.warn",
-      "signature": "fablex.log.warn(message)",
+      "signature": "fablex.log.warn(...)",
       "description": "Writes a warning to this mod's log.",
       "stability": "stable",
       "params": [
         {
-          "name": "message",
-          "type": "string",
+          "name": "...",
+          "type": "any",
           "optional": false,
           "description": ""
         }
@@ -63,13 +63,13 @@
     },
     {
       "path": "fablex.log.error",
-      "signature": "fablex.log.error(message)",
+      "signature": "fablex.log.error(...)",
       "description": "Writes an error to this mod's log. Does not stop the script; use `error()` for that.",
       "stability": "stable",
       "params": [
         {
-          "name": "message",
-          "type": "string",
+          "name": "...",
+          "type": "any",
           "optional": false,
           "description": ""
         }
@@ -106,6 +106,27 @@
       "returns": [
         {
           "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.mod.plugin_state",
+      "signature": "fablex.mod.plugin_state(mod_id)",
+      "description": "How the native plugin of a mod is doing: `\"running\"`, `\"suspended\"` (paused for a while after repeated errors), `\"quarantined\"` (off until the game restarts) or `\"disabled\"` (the mod is off for the loaded save). Returns nil when no plugin of that mod is loaded.",
+      "stability": "stable",
+      "params": [
+        {
+          "name": "mod_id",
+          "type": "string",
+          "optional": true,
+          "description": "Defaults to this mod"
+        }
+      ],
+      "returns": [
+        {
+          "type": "\"running\"|\"suspended\"|\"quarantined\"|\"disabled\"|nil",
           "name": "",
           "description": ""
         }
@@ -176,7 +197,7 @@
     {
       "path": "fablex.config.set",
       "signature": "fablex.config.set(key, value)",
-      "description": "Stores a value (dotted keys allowed) and saves it to the player's override file. Keys declared in config.ui.toml are checked and clamped; nil resets to the default. Raises an error for a value of the wrong type. Returns the value actually stored.",
+      "description": "Stores a value (dotted keys allowed) and saves it to the player's override file shortly after the call. Keys declared in config.ui.toml are checked and clamped; nil resets to the default. Raises an error for a value of the wrong type. Returns the value actually stored.",
       "stability": "stable",
       "params": [
         {
@@ -265,7 +286,7 @@
     {
       "path": "fablex.cosave.set",
       "signature": "fablex.cosave.set(key, value)",
-      "description": "Stores a JSON-like value in the co-save. It is written next to the game save when the game saves, and only this mod can read it. Raises an error if this mod is disabled for the current save.",
+      "description": "Stores a JSON-like value in the co-save. It is written to disk when the game saves, and only this mod can read it. Raises an error if this mod is disabled for the current save. Number keys and text keys come back as they were: `[42]` and `[\"42\"]` stay different.",
       "stability": "stable",
       "params": [
         {
@@ -307,7 +328,7 @@
     {
       "path": "fablex.cosave.list_keys",
       "signature": "fablex.cosave.list_keys()",
-      "description": "Every co-save key this mod has stored.",
+      "description": "Every co-save key this mod has stored. World flags are not listed.",
       "stability": "stable",
       "params": [],
       "returns": [
@@ -404,7 +425,7 @@
     {
       "path": "fablex.events.emit",
       "signature": "fablex.events.emit(topic, payload)",
-      "description": "Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a prefix (`\"my_mod.something\"`) so topics from different mods do not collide. `actor.*` topics are sent by the core only.",
+      "description": "Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a prefix (`\"my_mod.something\"`) so topics from different mods do not collide. Only the game and FableExt send `actor.*`, `config.changed`, `world.time_skipped` and `fablex.*` topics. The exception is `fablex.quest.event`, which moves a quest file on.",
       "stability": "stable",
       "params": [
         {
@@ -1567,7 +1588,7 @@
     {
       "path": "fablex.addr.hook",
       "signature": "fablex.addr.hook(id, callback)",
-      "description": "Hooks the function behind `id` using the `prototype` declared on that ID in `fablex-ids.json` (up to 8 arguments of `ptr`, `int`, `f32`, `f64`, or `bool`, and a matching return type or `void`). IDs without a prototype are refused so registers are never silently corrupted; use a native plugin for wider signatures. Multiple Lua mods may hook the same ID and chain in load order (with one overlap warning). Calls arriving off FableExt's frame thread pass straight through to `original`.",
+      "description": "Hooks the function behind `id` using the `prototype` declared on that ID in `fablex-ids.json` (up to 8 arguments of `ptr`, `int`, `f32`, `f64`, or `bool`, and a matching return type or `void`). IDs without a prototype are refused so registers are never silently corrupted; use a native plugin for wider signatures. Multiple Lua mods may hook the same ID and chain in load order (with one overlap warning). Callbacks run on the thread that called the function, which is often not the frame thread. In such a callback, use its arguments and `fablex.addr`, and pass everything else to `fablex.after(0, fn)`. One thread runs Lua at a time: a call that would have to wait too long goes on without the callback (`FX-W414`). The console's `hooks` command shows how often that happened.",
       "stability": "preview",
       "params": [
         {
@@ -2225,7 +2246,7 @@
     {
       "path": "fablex.task",
       "signature": "fablex.task(fn, scope)",
-      "description": "Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on. Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds, so heavy work can be spread across frames instead of stalling one.",
+      "description": "Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on. Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds, so heavy work can be spread across frames instead of stalling one. A task that uses up the mod's instructions for a frame is paused and continues next frame. That can happen between any two instructions, and the mod's other callbacks may run in between.",
       "stability": "stable",
       "params": [
         {
@@ -2715,6 +2736,160 @@
       ]
     },
     {
+      "path": "fablex.residents.is_available",
+      "signature": "fablex.residents.is_available(field)",
+      "description": "Whether the running game build has residents, or the value called `field` of them (such as `\"opinion\"`).",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "field",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.residents.fields",
+      "signature": "fablex.residents.fields()",
+      "description": "Names of the values residents can have on this build, sorted. A name with a dot is a group: `mood.anger` is read as `resident.mood.anger`.",
+      "stability": "preview",
+      "params": [],
+      "returns": [
+        {
+          "type": "string[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.residents.all",
+      "signature": "fablex.residents.all(filter)",
+      "description": "Every resident, or those whose values equal all of `filter`. Each call reads the game again, so keep the result instead of calling this every frame.",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "filter",
+          "type": "FablexRecordFilter",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexResident[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.residents.get",
+      "signature": "fablex.residents.get(id)",
+      "description": "The resident with this ID, or nil.",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexResident?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.settlements.is_available",
+      "signature": "fablex.settlements.is_available(field)",
+      "description": "Whether the running game build has settlements, or the value called `field` of them (such as `\"reputation.generous\"`).",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "field",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.settlements.fields",
+      "signature": "fablex.settlements.fields()",
+      "description": "Names of the values settlements can have on this build, sorted. A name with a dot is a group: `reputation.generous` is read as `settlement.reputation.generous`.",
+      "stability": "preview",
+      "params": [],
+      "returns": [
+        {
+          "type": "string[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.settlements.all",
+      "signature": "fablex.settlements.all(filter)",
+      "description": "Every settlement, or those whose values equal all of `filter`.",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "filter",
+          "type": "FablexRecordFilter",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexSettlement[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.settlements.get",
+      "signature": "fablex.settlements.get(id)",
+      "description": "The settlement with this ID, or nil.",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexSettlement?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
       "path": "fablex.ui.is_available",
       "signature": "fablex.ui.is_available()",
       "description": "Whether the overlay is on, so windows will be shown. Windows created while it is off still work as objects but are never drawn.",
@@ -3123,6 +3298,27 @@
       ]
     },
     {
+      "path": "fablex.act.get_world_flag",
+      "signature": "fablex.act.get_world_flag(flag)",
+      "description": "Reads a world flag this mod set in the current save, by a script, a plugin or a quest file. Returns nil when the flag is not set. Raises an error for a flag of the game or another mod.",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "flag",
+          "type": "string",
+          "optional": false,
+          "description": "`<mod_id>:<flag>`, with the ID of this mod"
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean|integer|string|nil",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
       "path": "fablex.act.register_interact_prompt",
       "signature": "fablex.act.register_interact_prompt(target_id, label)",
       "description": "Registers a transient interaction prompt on a target (`ephemeral`).",
@@ -3164,7 +3360,7 @@
     {
       "name": "on_world_ready",
       "type": "fun()?",
-      "description": "Optional lifecycle callback invoked once the world is ready."
+      "description": "Optional lifecycle callback invoked once the world is ready, after each save the player loads. A mod that is suspended at that moment gets it when it runs again."
     },
     {
       "name": "on_reload",
@@ -3184,7 +3380,7 @@
     {
       "name": "on_shutdown",
       "type": "fun()?",
-      "description": "Optional callback invoked when the game exits."
+      "description": "Optional callback invoked when the player closes the game, right after the event `fablex.game.closing`. The save is already written, so co-save values set here are lost."
     },
     {
       "name": "on_tick",
@@ -4497,6 +4693,18 @@
           "description": ""
         },
         {
+          "name": "residents",
+          "type": "FablexResidents",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "settlements",
+          "type": "FablexSettlements",
+          "optional": false,
+          "description": ""
+        },
+        {
           "name": "world",
           "type": "FablexWorld",
           "optional": false,
@@ -4557,6 +4765,108 @@
           "description": ""
         }
       ]
+    },
+    {
+      "name": "FablexResident",
+      "description": "",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": "the game's own ID, which stays the same in a save"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "job",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "trait",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "home",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "settlement",
+          "type": "string",
+          "optional": true,
+          "description": "ID for `fablex.settlements.get`"
+        },
+        {
+          "name": "opinion",
+          "type": "number",
+          "optional": true,
+          "description": "what this resident thinks of the player"
+        },
+        {
+          "name": "alive",
+          "type": "boolean",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "[string]",
+          "type": "any",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexResidents",
+      "path": "fablex.residents",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexSettlement",
+      "description": "",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": "the game's own ID, which stays the same in a save"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "reputation",
+          "type": "table<string, number>",
+          "optional": true,
+          "description": "what the settlement knows the player for, by name"
+        },
+        {
+          "name": "[string]",
+          "type": "any",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexSettlements",
+      "path": "fablex.settlements",
+      "description": "",
+      "fields": []
     },
     {
       "name": "FablexUi",
@@ -5334,7 +5644,7 @@
         },
         {
           "name": "reason",
-          "type": "\"invalid_argument\"|\"pure_phase\"|\"suspended\"|\"isolation\"",
+          "type": "\"invalid_argument\"|\"pure_phase\"|\"wrong_thread\"|\"suspended\"|\"isolation\"",
           "optional": true,
           "description": ""
         },
@@ -5441,6 +5751,11 @@
     {
       "name": "FablexActorRef",
       "type": "integer|string|FablexActorFacts|{handle?: integer, id?: integer|string, persistent_id?: integer|string}",
+      "values": []
+    },
+    {
+      "name": "FablexRecordFilter",
+      "type": "table<string, string|number|boolean>",
       "values": []
     },
     {

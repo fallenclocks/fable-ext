@@ -42,7 +42,7 @@ Adds items to the player's inventory (count 1 to 9999, default 1).
 
 **Returns:** `integer` new_total
 
-**Errors:** Raises an error when `is_available()` is false, for a malformed item ID, an unknown item, or a count outside 1 to 9999.
+**Errors:** Raises an error when `is_available()` is false, for a malformed item ID, an unknown item, or a count outside 1 to 9999. For gold, `fablex.act.adjust_gold` allows larger amounts and raises no errors.
 
 ```lua
 fablex.inventory.add_item("fable:health_potion", 3)

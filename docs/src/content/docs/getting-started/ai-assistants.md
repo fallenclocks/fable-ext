@@ -73,7 +73,7 @@ language and copy its `AGENTS.md` and `CLAUDE.md` across, changing the mod id.
    `--json`) says what it means and how to fix it. The full list is on the
    [error code page](/reference/error-codes/).
 
-4. **Validate before release.** `fablex check ..` checks the manifest, load order and scripts.
+4. **Validate before release.** `fablex check .` checks the manifest, load order and scripts.
 
 The mock game proves a mod loads and runs. It is not the real game, so a passing run does not
 show that the game reacts the same way; test in game before you publish.

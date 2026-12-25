@@ -16,7 +16,7 @@ export const GET: APIRoute = async () => {
     '- Look up Lua functions with `fablex api <name>` instead of guessing; the whole Lua API is',
     `  [fablex_api.json](${SITE}/api/fablex_api.json) (LuaLS stubs: [fablex_api.lua](${SITE}/api/fablex_api.lua)).`,
     '- Check every change with `fablex run . --expect "<log text>"` (add `--json` for a report) and',
-    '  `fablex check ..`. Errors carry `FX-*` codes: `fablex explain <code>` says how to fix them.',
+    '  `fablex check .`. Errors carry `FX-*` codes: `fablex explain <code>` says how to fix them.',
     '- `fablex new <id> --lang lua|rust|cpp` writes an `AGENTS.md` with the rules for that kind of mod.',
     `- Every page below as one file: [llms-full.txt](${SITE}/llms-full.txt). Any single page is`,
     `  also served as Markdown: add \`.md\` to its path, for example ${SITE}/reference/cli.md.`,

@@ -202,6 +202,7 @@ fablex texture unpack <input.swatchbin> [-o <out.dds>] [--entry <path in zip>] [
 fablex texture check  <file, mod or mods folder> [--strict] [--json]
 ```
 
+- `pack` takes `.dds` files only. Save a `.png` as `.dds` first; see [Your first texture swap](/tutorials/first-texture-swap/).
 - `pack` writes `<input>.swatchbin` by default. Use `--linear` for normal and mask maps, and `--srgb` for color textures whose `.dds` does not say so.
 - `--container` is `grub-pc` (default), `grub-durango` or `direct-txcb`. Which one Fable uses is not known yet.
 - `check` looks for sizes DirectX 12 refuses, incomplete mip chains and normal maps saved as sRGB. `--strict` makes warnings fail too.
@@ -527,7 +528,23 @@ Run offline Lua unit tests (`tests/**/*.test.lua`) for a single mod folder or ac
 fablex test [<path>] [--filter <substring>] [--config-dir <dir>] [--allow-empty] [--json]
 ```
 
-Each test file runs in an isolated mock `ScriptHost` with the mod's lifecycle booted (`on_init`, `on_world_pre_init`, `on_world_ready`). Test scripts use `test(name, fn)`, `assert_eq`, `assert_ne`, `assert_true`, `assert_false`, `assert_near`, `assert_contains`, `assert_throws`, and `fablex_test` helpers (`tick`, `emit`, `trigger_keybind`, `set_config`, `save`, `load`, `logs`). A failed `assert_eq` on two tables shows both and names the first field that differs. `--json` emits `fablex.test/1`.
+Each test file runs in an isolated mock `ScriptHost` with the mod's lifecycle booted (`on_init`, `on_world_pre_init`, `on_world_ready`). Test scripts use `test(name, fn)`, `assert_eq`, `assert_ne`, `assert_true`, `assert_false`, `assert_near`, `assert_contains`, `assert_throws`, and `fablex_test` helpers (`tick`, `emit`, `trigger_keybind`, `set_config`, `click`, `edit`, `value`, `save`, `load`, `logs`). A failed `assert_eq` on two tables shows both and names the first field that differs. `--json` emits `fablex.test/1`.
+
+`fablex_test.click(window, widget)` presses a button, checkbox or selectable row of one of the mod's [windows](/reference/lua/ui/), and `fablex_test.edit(window, widget, value)` changes a slider, combo, checkbox or text box. `window` is the window's `id`; `widget` is the widget's `id` or its label. Both call the mod's `on_click` or `on_change` right away, and fail for a widget that is missing or disabled.
+
+`fablex_test.value(name, base, fields)` asks the mod's [`fablex.pipeline`](/reference/lua/pipeline/) handlers what they make of a value:
+
+```lua nocheck
+test("hits hurt less on easy", function()
+  fablex_test.set_config("difficulty.preset", "easy")
+  assert_near(fablex_test.value("combat.damage", 20, { defender_is_player = true }), 10)
+end)
+
+test("the first gold button gives 100 gold", function()
+  fablex_test.click("menu", "+100")
+  assert_eq(fablex.inventory.get_count("fable:gold"), 100)
+end)
+```
 
 `fablex_test.save()` saves as the game does and runs `on_save`. `fablex_test.load()` goes back to that save and runs `on_load` and `on_world_ready`:
 

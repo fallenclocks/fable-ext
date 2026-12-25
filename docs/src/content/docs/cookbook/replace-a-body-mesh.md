@@ -33,7 +33,7 @@ my_body_replacer/
         └── <path to the model, mirroring the original>
 ```
 
-Scaffold with `fablex new my_body_replacer --tier asset`, and set `"tiers": { "assets": true }` in `manifest.json`. See [Tier 1: Patches & Assets](/cookbook/tier1-patches-and-assets/).
+Scaffold with `fablex new my_body_replacer --tier asset`, and set `"tiers": { "assets": true }` in `manifest.json`. See [Patches and replaced files](/cookbook/tier1-patches-and-assets/).
 
 ## 3. Avoid conflicts
 
@@ -59,7 +59,7 @@ fablex check ./FableExtMods --explain-template guard
 
 ## 6. Packaging and content rules
 
-Package for Nexus following [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/). If your mod contains adult content, you must follow Nexus Mods' rules for adult content: tag it correctly according to Nexus's current adult content policy, and do not publish it where it does not belong. Check those rules before uploading. See [Rules for mods built on these hooks](/architecture/character-extension-points/#rules-for-mods-built-on-these-hooks) for a summary.
+Package for Nexus following [Publish your mod on Nexus](/getting-started/mo2-and-nexus/). If your mod contains adult content, you must follow Nexus Mods' rules for adult content: tag it correctly according to Nexus's current adult content policy, and do not publish it where it does not belong. Check those rules before uploading. See [Rules for mods built on these hooks](/architecture/character-extension-points/#rules-for-mods-built-on-these-hooks) for a summary.
 
 ## What to expect next
 

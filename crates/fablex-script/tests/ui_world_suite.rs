@@ -308,6 +308,50 @@ fn bad_specs_and_widgets_are_reported_clearly() {
 }
 
 #[test]
+fn a_field_nobody_reads_is_named_in_the_log_once() {
+    let (_bridge, _reg, host) = host();
+    host.load_inline_mod(
+        "m1",
+        "main.lua",
+        r#"
+            w = fablex.ui.create_window{ id = "w", key = "F7" }
+            function fill()
+              w:set_widgets{
+                { type = "tab_bar", tabs = { { label = "A", children = {} } } },
+                { type = "button", label = "Go", onclick = function() end },
+                { type = "slider", id = "s", label = "S", min = 1, max = 5, tooltip = "ok" },
+              }
+            end
+            fill()
+            fill()
+        "#,
+        None,
+        None,
+    )
+    .unwrap();
+    let warnings: Vec<String> = host
+        .logs()
+        .into_iter()
+        .filter(|l| l.level == "warn")
+        .map(|l| l.message)
+        .collect();
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+    assert!(
+        warnings[0].contains("create_window: the field 'key'"),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings[1]
+            .contains("tab 1: the field 'children' does nothing here (fields: label, widgets)"),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings[2].contains("(button): the field 'onclick'") && warnings[2].contains("on_click"),
+        "{warnings:?}"
+    );
+}
+
+#[test]
 fn hotkey_clash_keeps_the_window_without_the_key() {
     let (_bridge, reg, host) = host();
     host.load_inline_mod(
