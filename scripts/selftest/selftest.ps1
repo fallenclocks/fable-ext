@@ -79,7 +79,8 @@
   ssh-keygen -Y sign. Defaults to the FABLEXT_SIGNING_KEY environment variable.
 
 .PARAMETER NoPost
-  Do not offer to post the report comment to the pull request at the end. Without it, the
+  Do not offer to post the report comment to the pull request at the end, and leave the
+  clipboard alone (the comment is in pr-comment.md). Without it, the
   script asks first (naming the GitHub account) and posts only with the GitHub CLI (gh)
   you signed in with yourself.
 
@@ -203,7 +204,7 @@ function Import-GameProfile([string]$name) {
         if (-not $p.ContainsKey($k)) { Stop-WithMessage "Game profile $file is missing $k." }
     }
     $defaults = @{
-        ExeCandidates = @(); Args = @(); SaveArg = ''; SaveHint = ''; SaveDir = ''; SavePattern = ''
+        ExeCandidates = @(); Args = @(); SaveArg = ''; SaveHint = ''; SaveDir = ''; SavePattern = ''; SaveSkip = @()
         SaveLoadedLog = ''; SaveLoadedPattern = ''; SaveLoadSeconds = 300; BenchFile = ''; BenchArchive = ''; OtherModFiles = @(); OtherModFilesNextToExe = @()
         OtherModDirsNonEmpty = @(); IgnoreInModDirs = @(); ModPackageDirs = @(); ModPackageManifest = ''
         OtherModHint = 'other mod tools'; VersionDllOwnerHint = 'another mod loader'
@@ -590,14 +591,17 @@ function Get-GameplayTable([string]$path, [string]$exeHash) {
 
 function Get-NewestSave($prof) {
     # The name of the newest save, for -Save newest. A profile says what a save looks like
-    # (SavePattern), because games keep other files in the same folder.
+    # (SavePattern), because games keep other files in the same folder. SaveSkip names those
+    # that still match: Satisfactory's list of servers ends in .sav and is often the newest.
     $dir = [string]$prof.SaveDir
     $pattern = [string]$prof.SavePattern
     if (-not $dir -or (Test-Todo $dir) -or -not $pattern -or (Test-Todo $pattern)) {
         Stop-WithMessage "The $($prof.Name) profile does not say how to find a save (SaveDir and SavePattern in $($prof.File)). Name one: -Save `"<save name>`"."
     }
     $dir = Expand-ProfilePath $dir
-    $found = @(Get-ChildItem -LiteralPath $dir -Filter $pattern -Recurse -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+    $found = @(Get-ChildItem -LiteralPath $dir -Filter $pattern -Recurse -ErrorAction SilentlyContinue |
+        Where-Object { $name = $_.Name; @($prof.SaveSkip | Where-Object { $name -like $_ }).Count -eq 0 } |
+        Sort-Object LastWriteTime -Descending)
     if ($found.Count -eq 0) { Stop-WithMessage "No save like '$pattern' was found in:`n  $dir" }
     # Some games keep each save in a folder of its own.
     if ($found[0].PSIsContainer) { return $found[0].Name }
@@ -1557,7 +1561,10 @@ if ($IdTable -and -not (Test-Path -LiteralPath $IdTable)) { Stop-WithMessage "ID
 if ($Save -and -not $prof.SaveArg) {
     Stop-WithMessage "The $($prof.Name) profile has no launch argument for loading a save yet (SaveArg in $($prof.File)). Run without -Save."
 }
-if ($Save -eq 'newest') { $Save = Get-NewestSave $prof }
+if ($Save -eq 'newest') {
+    $Save = Get-NewestSave $prof
+    Write-Step "Newest save: $Save"
+}
 if (@($prof.Todo).Count -gt 0) {
     Write-Step "The $($prof.Name) profile still has values to confirm"
     foreach ($t in @($prof.Todo)) { Write-Warn2 $t }
@@ -1781,15 +1788,19 @@ Write-Host "    Summary:"
 Write-Host ''
 Write-Host $result.Summary
 Write-Host "    In-game report for commit $($ingame.Commit) ($(if ($ingame.Signed) { 'signed' } else { 'unsigned' })): $runDir\ingame-report.json"
-Write-Host '    A pull request comment with the summary and the report is copied to the clipboard'
-Write-Host '    and saved as pr-comment.md.'
-try { Set-Clipboard -Value $ingame.Comment } catch { }
+if ($NoPost) {
+    Write-Host '    A pull request comment with the summary and the report is saved as pr-comment.md.'
+} else {
+    Write-Host '    A pull request comment with the summary and the report is copied to the clipboard'
+    Write-Host '    and saved as pr-comment.md.'
+    try { Set-Clipboard -Value $ingame.Comment } catch { }
+}
 $postedUrl = $null
 if (-not $NoPost -and [Environment]::UserInteractive) {
     Write-Step 'Post the report to the pull request?'
     $postedUrl = Send-ReportComment -RunDir $runDir -Stamp $bundleStamp -Commit $ingame.Commit -Pr $Pr
 }
-if (-not $postedUrl) {
+if (-not $postedUrl -and -not $NoPost) {
     Write-Host '    Paste the comment from your clipboard on the pull request you tested (or into the chat).'
 }
 if (-not $NoOpen) { Start-Process (Join-Path $runDir 'report.html') }

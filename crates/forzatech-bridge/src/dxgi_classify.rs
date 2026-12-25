@@ -8,7 +8,7 @@ pub mod dxgi_formats {
     pub const UNKNOWN: u32 = 0;
     /// `DXGI_FORMAT_R16G16B16A16_FLOAT` (`10`) — linear scRGB 16-bit floating-point HDR
     pub const R16G16B16A16_FLOAT: u32 = 10;
-    /// `DXGI_FORMAT_R10G10B10A2_UNORM` (`24`) — HDR10 ST.2084 PQ 10-bit
+    /// `DXGI_FORMAT_R10G10B10A2_UNORM` (`24`) — 10-bit, HDR10 only with the PQ color space
     pub const R10G10B10A2_UNORM: u32 = 24;
     /// `DXGI_FORMAT_R8G8B8A8_UNORM` (`28`) — standard 8-bit SDR
     pub const R8G8B8A8_UNORM: u32 = 28;
@@ -42,12 +42,12 @@ pub mod d3d12_queue_types {
     pub const COPY: i32 = 3;
 }
 
-/// Color-space / tone-mapping pipeline mode derived from the active swapchain backbuffer format.
+/// Color-space / tone-mapping pipeline mode derived from the active swapchain's format and color space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HdrColorMode {
-    /// Standard 8-bit SDR (`R8G8B8A8_UNORM` / `B8G8R8A8_UNORM`).
+    /// SDR: 8-bit (`R8G8B8A8_UNORM` / `B8G8R8A8_UNORM`), or 10-bit without the PQ color space.
     Sdr8,
-    /// 10-bit HDR10 ST.2084 PQ (`R10G10B10A2_UNORM`).
+    /// 10-bit HDR10 ST.2084 PQ (`R10G10B10A2_UNORM` with `RGB_FULL_G2084_NONE_P2020`).
     Hdr10,
     /// 16-bit linear scRGB (`R16G16B16A16_FLOAT`).
     ScRgb16,
@@ -65,13 +65,70 @@ impl HdrColorMode {
     }
 }
 
-/// Classifies a numeric `DXGI_FORMAT` into SDR, HDR10, or scRGB overlay mode.
+/// Classifies a swapchain's `DXGI_FORMAT` and `DXGI_COLOR_SPACE_TYPE` into SDR, HDR10, or
+/// scRGB overlay mode.
+///
+/// Games also use 10-bit backbuffers for SDR (Unreal does by default), so that format is
+/// HDR10 only once the game has set the PQ color space. A swapchain starts in
+/// `RGB_FULL_G22_NONE_P709`.
 #[must_use]
-pub const fn classify_dxgi_format(dxgi_format: u32) -> HdrColorMode {
-    match dxgi_format {
-        dxgi_formats::R10G10B10A2_UNORM => HdrColorMode::Hdr10,
-        dxgi_formats::R16G16B16A16_FLOAT => HdrColorMode::ScRgb16,
+pub const fn classify_swapchain(dxgi_format: u32, color_space: i32) -> HdrColorMode {
+    match (dxgi_format, color_space) {
+        (dxgi_formats::R10G10B10A2_UNORM, dxgi_colorspaces::RGB_FULL_G2084_NONE_P2020) => {
+            HdrColorMode::Hdr10
+        }
+        (dxgi_formats::R16G16B16A16_FLOAT, _) => HdrColorMode::ScRgb16,
         _ => HdrColorMode::Sdr8,
+    }
+}
+
+/// The color space each swapchain was last given with `SetColorSpace1`. DXGI has no getter.
+#[derive(Debug, Default)]
+pub struct SwapchainColorSpaces {
+    /// `(swapchain, color space)`, oldest first.
+    entries: Vec<(usize, i32)>,
+    last_set: i32,
+}
+
+impl SwapchainColorSpaces {
+    const MAX_ENTRIES: usize = 16;
+
+    /// An empty table: every swapchain is in DXGI's default color space.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            last_set: dxgi_colorspaces::RGB_FULL_G22_NONE_P709,
+        }
+    }
+
+    /// A swapchain was created: whatever an old one at the same address was given is gone.
+    pub fn on_created(&mut self, swapchain: usize) {
+        self.put(swapchain, dxgi_colorspaces::RGB_FULL_G22_NONE_P709);
+    }
+
+    /// The game called `SetColorSpace1`.
+    pub fn on_set(&mut self, swapchain: usize, color_space: i32) {
+        self.put(swapchain, color_space);
+        self.last_set = color_space;
+    }
+
+    /// The color space of `swapchain`. For one never seen here (a frame-generation proxy
+    /// can present through another object than the game set up), the last one set.
+    #[must_use]
+    pub fn get(&self, swapchain: usize) -> i32 {
+        self.entries
+            .iter()
+            .find(|(sc, _)| *sc == swapchain)
+            .map_or(self.last_set, |(_, cs)| *cs)
+    }
+
+    fn put(&mut self, swapchain: usize, color_space: i32) {
+        self.entries.retain(|(sc, _)| *sc != swapchain);
+        if self.entries.len() >= Self::MAX_ENTRIES {
+            self.entries.remove(0);
+        }
+        self.entries.push((swapchain, color_space));
     }
 }
 

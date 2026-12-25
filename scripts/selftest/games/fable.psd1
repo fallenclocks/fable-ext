@@ -31,7 +31,7 @@
     # gameplay tests copy it before a check may change a save, and refuse without it.
     SaveDir       = 'TODO'
     # Optional, for -Save: what a save's file or folder is called (SavePattern, for -Save
-    # newest), and the game's own log with a pattern that appears once a save is loaded
+    # newest; SaveSkip lists other files that match it), and the game's own log with a pattern that appears once a save is loaded
     # (SaveLoadedLog, SaveLoadedPattern; {0} is the save name).
     # TODO(day one): a small loose file the game opens after its first frame, relative to
     # the install folder. The gameplay tests replace it with its own copy.

@@ -35,5 +35,5 @@ MO2's USVFS hooks `ntdll.dll` (`NtCreateFile`, `NtOpenFile`, `NtQueryDirectoryFi
 
 - Filters `ID3D12CommandQueue::ExecuteCommandLists` strictly for `D3D12_COMMAND_LIST_TYPE_DIRECT` (ignoring `COPY` and `COMPUTE` queues).
 - Maintains its own `ID3D12CommandAllocator`, `ID3D12GraphicsCommandList`, and shader-visible SRV descriptor heap for clean coexistence with Steam Overlay and ReShade.
-- Releases backbuffer RTVs cleanly before `ResizeBuffers` / `ResizeBuffers1` and dynamically switches PSO formats between SDR (`R8G8B8A8_UNORM`), HDR10 (`R10G10B10A2_UNORM`), and scRGB (`R16G16B16A16_FLOAT`).
+- Releases backbuffer RTVs cleanly before `ResizeBuffers` / `ResizeBuffers1` and dynamically switches PSO formats between SDR (`R8G8B8A8_UNORM`), HDR10 (`R10G10B10A2_UNORM` with the PQ color space; without it that format is 10-bit SDR), and scRGB (`R16G16B16A16_FLOAT`).
 - Captures swapchains early at `CreateSwapChainForHwnd` to stay compatible with NVIDIA Streamline (`sl.interposer.dll`) and FSR Frame Generation, with safe-mode fallback `FX-E310`.

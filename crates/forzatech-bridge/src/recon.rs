@@ -649,21 +649,15 @@ fn module_matches(module_name: &str, target_dll: &str) -> bool {
         .contains(&target_dll.to_ascii_lowercase())
 }
 
+/// A 10-bit backbuffer (`format=24`) alone does not count: games use it for SDR too.
 fn is_hdr_dxgi_event(ev: &str) -> bool {
     let lower = ev.to_ascii_lowercase();
-    if lower.contains("hdr10")
-        || lower.contains("scrgb")
-        || lower.contains("r10g10b10a2")
-        || lower.contains("r16g16b16a16")
-    {
+    if lower.contains("hdr10") || lower.contains("scrgb") || lower.contains("r16g16b16a16") {
         return true;
     }
-    lower.split_whitespace().any(|tok| {
-        matches!(
-            tok,
-            "format=10" | "format=24" | "colorspace=1" | "colorspace=12"
-        )
-    })
+    lower
+        .split_whitespace()
+        .any(|tok| matches!(tok, "format=10" | "colorspace=1" | "colorspace=12"))
 }
 
 fn count_archive_extensions<'a>(events: impl Iterator<Item = &'a String>) -> (usize, usize, usize) {
@@ -743,6 +737,14 @@ mod tests {
             .any(|w| w.contains("HDR10/scRGB")));
         assert!(t_ds.notes.iter().any(|n| n.contains("steam_api64.dll")));
         assert!(t_ds.notes.iter().any(|n| n.contains("minizip=1")));
+
+        // 10-bit SDR, as Unreal games present it, is not HDR.
+        assert!(!is_hdr_dxgi_event(
+            "CreateSwapChainForHwnd format=24 mode=Sdr8 size=2560x1440"
+        ));
+        assert!(is_hdr_dxgi_event(
+            "SetColorSpace1 sc=0x1 hwnd=0x1 colorspace=12"
+        ));
 
         // 3. TFIT / method-22 encrypted archives -> post_decryption_loader
         let enc = ReconReport {

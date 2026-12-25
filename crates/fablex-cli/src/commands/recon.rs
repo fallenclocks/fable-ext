@@ -704,21 +704,15 @@ fn module_matches(module_name: &str, target_dll: &str) -> bool {
         .contains(&target_dll.to_ascii_lowercase())
 }
 
+/// A 10-bit backbuffer (`format=24`) alone does not count: games use it for SDR too.
 fn is_hdr_dxgi_event(ev: &str) -> bool {
     let lower = ev.to_ascii_lowercase();
-    if lower.contains("hdr10")
-        || lower.contains("scrgb")
-        || lower.contains("r10g10b10a2")
-        || lower.contains("r16g16b16a16")
-    {
+    if lower.contains("hdr10") || lower.contains("scrgb") || lower.contains("r16g16b16a16") {
         return true;
     }
-    lower.split_whitespace().any(|tok| {
-        matches!(
-            tok,
-            "format=10" | "format=24" | "colorspace=1" | "colorspace=12"
-        )
-    })
+    lower
+        .split_whitespace()
+        .any(|tok| matches!(tok, "format=10" | "colorspace=1" | "colorspace=12"))
 }
 
 fn count_archive_extensions<'a>(events: impl Iterator<Item = &'a String>) -> (usize, usize, usize) {

@@ -295,8 +295,11 @@ Check 'dlls: no imports, no DLLs' (@(Get-GameDlls $g (Join-Path $g 'Game.exe') @
 $sv = New-Fake @('one.sav', 'sub\two words.sav', 'settings.dat')
 (Get-Item -LiteralPath (Join-Path $sv 'one.sav')).LastWriteTime = (Get-Date).AddDays(-2)
 $log = Join-Path $sv 'game.log'
-$saveProf = @{ Name = 'Test'; File = 'test.psd1'; SaveDir = $sv; SavePattern = '*.sav'; SaveArg = @('-a', '-load={0}'); SaveLoadedLog = $log; SaveLoadedPattern = 'loaded {0}!'; SaveLoadSeconds = 0 }
+$saveProf = @{ Name = 'Test'; File = 'test.psd1'; SaveDir = $sv; SavePattern = '*.sav'; SaveSkip = @(); SaveArg = @('-a', '-load={0}'); SaveLoadedLog = $log; SaveLoadedPattern = 'loaded {0}!'; SaveLoadSeconds = 0 }
 Check 'save: newest takes the newest file that looks like a save' ((Get-NewestSave $saveProf) -eq 'two words')
+$saveProf.SaveSkip = @('two*')
+Check 'save: newest leaves out what the profile skips' ((Get-NewestSave $saveProf) -eq 'one')
+$saveProf.SaveSkip = @()
 Check 'save: newest stops without a pattern' (Stops { Get-NewestSave (Import-GameProfile 'fable') })
 $a = @(Get-SaveArgs $saveProf 'two words')
 Check 'save: an argument with a space is quoted' ($a.Count -eq 2 -and $a[0] -eq '-a' -and $a[1] -eq '"-load=two words"')
