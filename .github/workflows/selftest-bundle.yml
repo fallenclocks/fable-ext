@@ -392,7 +392,7 @@ jobs:
           Copy-Item "$b/BUILD.json", "$b/BUNDLE-FILES.sha256" "_manifest" -Force
 
           # Guard: the bundle may only hold files built or written in this repository.
-          $allowedExt = @(".dll", ".exe", ".ps1", ".psd1", ".cmd", ".txt", ".json", ".lua", ".toml", ".sha256")
+          $allowedExt = @(".dll", ".exe", ".ps1", ".psd1", ".cs", ".cmd", ".txt", ".json", ".lua", ".toml", ".sha256")
           $ourBinaries = @("version.dll", "fablex_core.dll", "fablex-crashwatch.exe", "fablex.exe", "fablex_selftest_native.dll")
           foreach ($f in Get-ChildItem $b -Recurse -File) {
             if ($allowedExt -notcontains $f.Extension.ToLower()) { throw "unexpected file in bundle: $($f.FullName)" }
