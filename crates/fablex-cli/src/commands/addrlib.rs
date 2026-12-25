@@ -416,9 +416,19 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
                 ExitCode::SUCCESS
             })
         }
-        AddrlibCommand::StandinTable { exe, out } => {
+        AddrlibCommand::StandinTable { exe, dlls, out } => {
             let bytes = read(exe)?;
-            let (table, summary) = standin_table(&bytes)?;
+            let (mut table, mut summary) = standin_table(&bytes)?;
+            for dll in dlls {
+                match read(dll).and_then(|bytes| add_dll_ids(&table, dll, &bytes)) {
+                    Ok((with_dll, note)) => {
+                        table = with_dll;
+                        summary.push_str(&note);
+                        break;
+                    }
+                    Err(e) => eprintln!("skipped {}: {e}", dll.display()),
+                }
+            }
             write_text(out, &table.to_json().map_err(|e| e.to_string())?)?;
             println!("wrote {} ({summary})", out.display());
             Ok(ExitCode::SUCCESS)
@@ -1143,6 +1153,10 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
 pub const STANDIN_OFFSET_ID: &str = "selftest.entry_by_offset";
 /// Stand-in ID resolved by signature scan only.
 pub const STANDIN_SIGNATURE_ID: &str = "selftest.entry_by_signature";
+/// Stand-in ID in a DLL of the game, resolved from the table's stored offset.
+pub const STANDIN_DLL_OFFSET_ID: &str = "selftest.dll_entry_by_offset";
+/// Stand-in ID in a DLL of the game, resolved by signature scan only.
+pub const STANDIN_DLL_SIGNATURE_ID: &str = "selftest.dll_entry_by_signature";
 
 /// Stand-in ID of a function in the EXE that only returns 1 (absent when there is none).
 pub const STANDIN_CALL_ID: &str = "selftest.returns_one";
@@ -1265,11 +1279,46 @@ fn pattern_for(code: &[u8]) -> String {
     parts.join(" ")
 }
 
-/// Builds the stand-in table for an EXE: the shortest entry-point pattern (16 to 96
-/// bytes) that resolves uniquely back to the entry point.
+/// Builds the stand-in table for an EXE.
 ///
 /// Returns the table and a summary without any bytes from the EXE.
 pub fn standin_table(bytes: &[u8]) -> Result<(IdTable, String), String> {
+    let (mut table, len) = entry_table(bytes, STANDIN_OFFSET_ID, STANDIN_SIGNATURE_ID)?;
+    let image = PeImage::from_file_bytes(bytes).map_err(|e| e.to_string())?;
+    let sha = sha256_hex(bytes);
+    let callable = if add_call_id(&mut table, &sha, &image)? {
+        "found a harmless function to call"
+    } else {
+        "no harmless function to call"
+    };
+    let summary = format!(
+        "entry point pattern of {len} bytes resolves uniquely; {callable}; build {}",
+        sha.get(..12).unwrap_or(&sha)
+    );
+    Ok((table, summary))
+}
+
+/// Adds the entry point of `dll`, a DLL of the game, to a stand-in table. Returns the new
+/// table and a note for the summary.
+fn add_dll_ids(table: &IdTable, dll: &Path, bytes: &[u8]) -> Result<(IdTable, String), String> {
+    let name = dll
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("not a file name")?
+        .to_lowercase();
+    let (part, len) = entry_table(bytes, STANDIN_DLL_OFFSET_ID, STANDIN_DLL_SIGNATURE_ID)?;
+    let table = table.with_part(&name, part).map_err(|e| e.to_string())?;
+    table.validate().map_err(|e| e.to_string())?;
+    Ok((table, format!("; {name}: pattern of {len} bytes")))
+}
+
+/// A table with the entry point of one file as `offset_id` and `signature_id`: the shortest
+/// pattern (16 to 96 bytes) that resolves uniquely back to it. Also returns its length.
+fn entry_table(
+    bytes: &[u8],
+    offset_id: &str,
+    signature_id: &str,
+) -> Result<(IdTable, usize), String> {
     let image = PeImage::from_file_bytes(bytes).map_err(|e| e.to_string())?;
     let entry = entry_point_rva(bytes)?;
     if !image.is_code(u64::from(entry)) {
@@ -1300,11 +1349,11 @@ pub fn standin_table(bytes: &[u8]) -> Result<(IdTable, String), String> {
         };
         let mut table = IdTable::new("selftest-standin");
         table.ids.insert(
-            STANDIN_OFFSET_ID.to_owned(),
+            offset_id.to_owned(),
             entry_def("Stand-in game entry point (stored offset)"),
         );
         table.ids.insert(
-            STANDIN_SIGNATURE_ID.to_owned(),
+            signature_id.to_owned(),
             entry_def("Stand-in game entry point (signature only)"),
         );
         table.builds.insert(
@@ -1312,31 +1361,22 @@ pub fn standin_table(bytes: &[u8]) -> Result<(IdTable, String), String> {
             BuildEntry {
                 exe_version: String::new(),
                 steam_build_id: None,
-                offsets: BTreeMap::from([(STANDIN_OFFSET_ID.to_owned(), Rva(entry))]),
+                offsets: BTreeMap::from([(offset_id.to_owned(), Rva(entry))]),
                 held: std::collections::BTreeSet::new(),
             },
         );
         table.validate().map_err(|e| e.to_string())?;
         let res = resolve(&table, &sha, &image, &ResolveOptions::default());
-        let by_sig = res.resolved.get(STANDIN_SIGNATURE_ID);
+        let by_sig = res.resolved.get(signature_id);
         match by_sig {
             Some(r) if r.rva == Rva(entry) && matches!(r.source, ResolvedSource::Scan { .. }) => {
-                let callable = if add_call_id(&mut table, &sha, &image)? {
-                    "found a harmless function to call"
-                } else {
-                    "no harmless function to call"
-                };
-                let summary = format!(
-                    "entry point pattern of {len} bytes resolves uniquely; {callable}; build {}",
-                    sha.get(..12).unwrap_or(&sha)
-                );
-                return Ok((table, summary));
+                return Ok((table, len));
             }
             Some(_) => last_err = format!("{len}-byte pattern resolved elsewhere"),
             None => {
                 last_err = res
                     .failed
-                    .get(STANDIN_SIGNATURE_ID)
+                    .get(signature_id)
                     .map_or_else(|| "not resolved".to_owned(), |f| f.summary());
             }
         }
@@ -1395,6 +1435,33 @@ mod standin_tests {
             res.resolved[STANDIN_SIGNATURE_ID].source,
             ResolvedSource::Scan { .. }
         ));
+    }
+
+    #[test]
+    fn standin_table_adds_the_entry_point_of_a_dll() {
+        let code = |step: u8| -> Vec<u8> {
+            (0u8..48)
+                .map(|i| i.wrapping_mul(step).wrapping_add(11))
+                .collect()
+        };
+        let (table, _) = standin_table(&exe_with_entry(&code(37), 0x80)).unwrap();
+        let dll = exe_with_entry(&code(41), 0x100);
+        let (table, note) = add_dll_ids(&table, Path::new("dir/Game-Core.DLL"), &dll).unwrap();
+        assert!(note.contains("game-core.dll"), "{note}");
+        assert!(
+            table.ids.contains_key(STANDIN_OFFSET_ID),
+            "the EXE's IDs stay"
+        );
+        let res = resolve(
+            &table.part("game-core.dll"),
+            &sha256_hex(&dll),
+            &PeImage::from_file_bytes(&dll).unwrap(),
+            &ResolveOptions::default(),
+        );
+        for id in [STANDIN_DLL_OFFSET_ID, STANDIN_DLL_SIGNATURE_ID] {
+            assert_eq!(res.resolved[id].rva, Rva(section_rva(0) + 0x100), "{id}");
+        }
+        assert!(add_dll_ids(&table, Path::new("x.dll"), b"no PE file").is_err());
     }
 
     /// An EXE with the entry point at 0x80 and each `(offset, bytes)` in `.text`.

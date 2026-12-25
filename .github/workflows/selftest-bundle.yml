@@ -139,8 +139,9 @@ jobs:
             Copy-Item target/release/fablex_selftest_native.dll "$mods/fablex_selftest_native/plugins" -Force
 
             # Local stand-in table for the host EXE: exercises stored-offset and signature resolution
-            # and a real hook install/remove on the host's own code.
-            & target/release/fablex.exe addrlib standin-table --exe "$root/dummy-dx12-host.exe" --out "$mods/_bin/fablex-ids.json"
+            # and a real hook install/remove on the host's own code. version.dll stands for a DLL of
+            # the game: Windows loads it with the EXE.
+            & target/release/fablex.exe addrlib standin-table --exe "$root/dummy-dx12-host.exe" --dll "$root/version.dll" --out "$mods/_bin/fablex-ids.json"
             if ($LASTEXITCODE -ne 0) { throw "standin-table failed" }
 
             @"
@@ -355,7 +356,7 @@ jobs:
           Copy-Item tests/selftest/mods/* "$b/mods" -Recurse -Force
           New-Item -ItemType Directory -Force -Path "$b/mods/fablex_selftest_native/plugins" | Out-Null
           Copy-Item target/release/fablex_selftest_native.dll "$b/mods/fablex_selftest_native/plugins" -Force
-          Copy-Item scripts/selftest/selftest.ps1, scripts/selftest/recon.ps1, scripts/selftest/Run-Recon-Fable.cmd, scripts/selftest/Run-ReconDrill.cmd, scripts/selftest/ingame-report.ps1, scripts/selftest/Run-SelfTest.cmd, scripts/selftest/Run-OverlayCheck.cmd, scripts/selftest/Run-SelfTest-Fable.cmd, scripts/selftest/Run-OverlayCheck-Fable.cmd, scripts/selftest/Run-SelfTest-RDR2.cmd, scripts/selftest/Run-OverlayCheck-RDR2.cmd, scripts/selftest/Run-SelfTest-FH6.cmd, scripts/selftest/Run-OverlayCheck-FH6.cmd, scripts/selftest/README.txt $b -Force
+          Copy-Item scripts/selftest/selftest.ps1, scripts/selftest/recon.ps1, scripts/selftest/Run-Recon-Fable.cmd, scripts/selftest/Run-ReconDrill.cmd, scripts/selftest/ingame-report.ps1, scripts/selftest/screen-check.cs, scripts/selftest/Run-SelfTest.cmd, scripts/selftest/Run-OverlayCheck.cmd, scripts/selftest/Run-SelfTest-Fable.cmd, scripts/selftest/Run-OverlayCheck-Fable.cmd, scripts/selftest/Run-SelfTest-RDR2.cmd, scripts/selftest/Run-OverlayCheck-RDR2.cmd, scripts/selftest/Run-SelfTest-FH6.cmd, scripts/selftest/Run-OverlayCheck-FH6.cmd, scripts/selftest/README.txt $b -Force
           Copy-Item scripts/selftest/*-OwnRuntime.cmd $b -Force
           # Gameplay test mods, their check list and the ID table they test.
           Copy-Item scripts/selftest/Run-GameplayTests*.cmd $b -Force
