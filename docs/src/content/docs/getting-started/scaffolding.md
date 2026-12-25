@@ -1,13 +1,13 @@
 ---
-title: Scaffolding with fablex new
+title: Make a new mod with fablex new
 description: Create, check, inspect and package a FableExt mod with the fablex command-line tool.
 ---
 
 The `fablex` command-line tool creates, checks and packages mods on Windows and Linux. Before you publish, test your mod in the game too, for example with [`fablex dev`](/reference/cli/#fablex-dev).
 
-## 1. Scaffold a New Mod
+## 1. Make the folder
 
-Pick a language (or `--tier asset` for a patch-only mod):
+Pick a language, or `--tier asset` for a mod without code:
 
 ```bash
 # Lua script mod with editor autocomplete
@@ -17,15 +17,15 @@ fablex new npc_inspector --lang lua
 fablex new hero_morph_unlocker --lang rust
 fablex new milestone_herald --lang cpp
 
-# Patches and asset overrides only
+# No code: patches and replaced files only
 fablex new economy_rebalance --tier asset
 ```
 
-Every scaffolded mod directory contains:
+Every new mod folder contains:
 
-- `manifest.json` — Validated against [`manifest.schema.json`](/schemas/manifest.schema.json) (`schema_version: 1`, `mod_id` matching `^[a-z0-9][a-z0-9_-]{1,63}$`, and SemVer `version`). Only the Rust and C++ templates add `abi_version`, because only mods with native plugins need it.
-- `config.defaults.toml` — Default settings shipped inside the mod archive.
-- The language's entry point and a `README.md` with the commands for it. Lua mods get the API types in `.fablex/types/` for autocomplete; C++ mods get `include/fablex_sdk.h` and the C++ wrapper `include/fablex.hpp`.
+- `manifest.json` — What the mod is: its ID, name, version and parts. The ID has 2 to 64 lowercase letters, digits, `_` or `-`, and the version looks like `1.0.0`. Rust and C++ mods also have an `abi_version`, which says which FableExt they were built for. Every field is in [the manifest reference](/reference/schemas/).
+- `config.defaults.toml` — The default settings, which players can change without touching this file.
+- The first script or source file, and a `README.md` with the commands for it. Lua mods get the API types in `.fablex/types/` for autocomplete; C++ mods get `include/fablex_sdk.h` and the C++ wrapper `include/fablex.hpp`.
 
 Each one runs as generated in the mock game:
 
@@ -35,34 +35,35 @@ fablex run npc_inspector --watch
 
 The [tutorials](/tutorials/) walk through a first mod in each language in about ten minutes.
 
-## 2. Validate Before Launching
+## 2. Check it
 
-Run `fablex check` over your `FableExtMods/` staging directory to catch schema violations, dependency cycles, Lua 5.4 syntax errors, invalid ForzaTech asset headers, and `.bxml` patch conflicts:
+`fablex check` finds mistakes before the game does: a wrong field in a file, a typo in a script, a damaged texture or model, a missing mod that yours needs, and two mods that change the same thing:
 
 ```bash
-fablex check ./FableExtMods --json
+fablex check ./npc_inspector      # one mod
+fablex check ./FableExtMods       # all your mods together
 ```
 
-`fablex check` exits `0` when zero `error`-severity diagnostics exist and `1` otherwise. The structured JSON envelope reports `schema_version`, `ok`, `load_order`, `diagnostics` (each with `code`, `severity`, `what`, `mods`, `why`, `how_to_fix`, optional `location`), and `summary` counts.
+Each problem has a code such as `FX-E201`, which `fablex explain FX-E201` explains. With `--json`, the result is easy for other programs to read; the [CLI reference](/reference/cli/) describes it.
 
-## 3. Inspect Assets & Patch Provenance
+## 3. Look inside files and patches
 
-Inspect ForzaTech binary containers or trace how multiple mods compose on a `.bxml` target:
+`fablex inspect` shows what is in a game file, and what your patches do to it:
 
 ```bash
-# Inspect a ForzaTech asset header / chunk tree
+# What is in this file?
 fablex inspect path/to/hero_sword.modelbin
 
-# Trace per-attribute patch provenance across a mod directory
+# Which mod changed which value?
 fablex inspect Media/Data/Items.bxml --trace --patches ./FableExtMods
 ```
 
-## 4. Package for Nexus Mods
+## 4. Package it for Nexus Mods
 
-Verify and bundle your mod into a clean Nexus-ready `.zip` (with optional FOMOD installer files):
+`fablex pack` checks the mod once more and makes the `.zip` that you upload. `--fomod` adds the files that Mod Organizer 2 and Vortex use to install it:
 
 ```bash
 fablex pack ./FableExtMods/economy_rebalance --out dist/economy_rebalance-1.0.0.zip --fomod
 ```
 
-See the [CLI Reference](/reference/cli/) for all flags and options.
+See the [CLI Reference](/reference/cli/) for every option.

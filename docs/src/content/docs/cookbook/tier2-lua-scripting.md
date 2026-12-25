@@ -1,13 +1,15 @@
 ---
-title: "Tier 2: Lua 5.4 Scripting"
-description: Build hot-reloadable Lua 5.4 mods inside sandboxed per-mod VMs with quotas, events, and LuaLS autocomplete.
+title: "Lua scripting (Tier 2)"
+description: How Lua mods for Fable work with FableExt. Events, saved data, errors, limits, timers and reloading a script while you play.
 ---
 
-Tier 2 mods run **Lua 5.4** scripts (`scripts/*.lua`) inside dedicated, sandboxed `mlua` virtual machines—one isolated VM per mod—giving creators full IDE autocomplete via [`fablex_api.lua`](/reference/abi-sdk-lua/#luals-stubs-fablex_apilua) and sub-100ms hot-reload.
+A Tier 2 mod is made of **Lua 5.4** scripts in `scripts/`. Each mod runs on its own, so one mod can't read or break another mod's variables. Your editor can complete every function ([how](/reference/abi-sdk-lua/#luals-stubs-fablex_apilua)), and a script reloads when you save it.
 
-## Minimal Tier 2 Example
+New to this? Start with [Your first Lua mod](/tutorials/first-lua-mod/). This page explains how things work after that.
 
-Declare your entry script and optional sandbox limits in `manifest.json`:
+## A small example
+
+List your script in `manifest.json`. `lua_limits` is optional:
 
 ```json
 {
@@ -35,12 +37,12 @@ function on_world_ready()
   local count = fablex.cosave.get("bounties_completed") or 0
   fablex.log.info("Loaded bounty counter: " .. tostring(count))
 
-  -- RPG domains are parked for launch, so this is nil on today's builds.
-  -- Check before use instead of listing the domain in required_domains.
-  -- (This is the parked world domain, not `fablex.world`, the in-game clock.)
+  -- Functions for quests are planned but don't work in any game version yet, so this
+  -- is nil today. Always check before you use it.
+  -- (This is not `fablex.world`, which is the in-game clock.)
   local world_domain = fablex.domains.world
   if not world_domain then
-    fablex.log.warn("World domain unavailable on this game build; skipping quest hooks.")
+    fablex.log.warn("Quest functions are not available in this game version.")
     return
   end
   world_domain.on_quest_stage(function(ev)
@@ -48,7 +50,7 @@ function on_world_ready()
   end)
 end
 
--- Inter-mod event bus (emits nested inside handlers are capped at 16 levels)
+-- Events are how mods talk to each other. Any mod can send one, and any mod can listen.
 fablex.events.on("bounty:claimed", function(payload)
   local total = (fablex.cosave.get("bounties_completed") or 0) + 1
   fablex.cosave.set("bounties_completed", total)
@@ -63,12 +65,12 @@ Read save data in `on_world_ready` or `on_load`, not at the top of the script: s
 
 Add `bounty_bonus = 50` to `config.defaults.toml` so players can change it in the settings menu.
 
-## Sandbox Guarantees & Hot-Reload
+## What scripts can and can't do
 
-- **Stripped Unsafe Globals:** `io`, `os`, `debug`, `package.loadlib`, `dofile`, and `loadfile` are stripped; `require` is confined strictly to the mod's own `scripts/` directory.
-- **Deterministic Quotas (`FX-E401` / `FX-E402`):** Runtime/syntax errors emit `FX-E401` with file/line tracebacks; exceeding `max_memory_bytes` or `max_instructions_per_call` aborts cleanly with `FX-E402`. Pattern matching in `string.find`/`match`/`gmatch`/`gsub` counts toward the instruction budget too, so a catastrophic backtracking pattern is stopped like any runaway loop. Healthy mods and Fable keep running either way; see [Strikes, suspension and quarantine](#strikes-suspension-and-quarantine) for what happens to the mod.
-- **Seeded `math.random`:** each mod gets its own random number generator, seeded per session, so a recorded session (`fablex run --record-repro`) replays with the same numbers. `math.randomseed(x)` reseeds only your mod's generator. Don't use it for anything that must be unpredictable.
-- **Atomic Hot-Reload:** with `[dev] hot_reload = true` in `_config/fablex.toml` (or `fablex run --watch` outside the game), saving a file under `scripts/`, the mod's `config.defaults.toml` or its `_config/<mod_id>.toml` reloads that mod. The new scripts are syntax-checked first: if one has an error, the file and line are reported and the **previous version keeps running**. Otherwise the old VM's callbacks are detached and a fresh VM boots with zero leaked closures, then receives `on_init`, `on_world_pre_init` and `on_world_ready` again (only those the game has reached) and finally `on_reload()` if you define it.
+- **No files or programs:** `io`, `os`, `debug`, `package.loadlib`, `dofile` and `loadfile` don't exist, so a script can't touch the player's computer. `require` only finds files in the mod's own `scripts/` folder.
+- **Errors and endless loops don't stop the game:** an error is logged as `FX-E401` with the file and line. A script that uses too much memory (`max_memory_bytes`) or never finishes (`max_instructions_per_call`) is stopped with `FX-E402`, and slow text searches with `string.find` and similar count too. Fable and the other mods keep running; see [Strikes, suspension and quarantine](#strikes-suspension-and-quarantine) for what happens to the mod.
+- **`math.random`:** each mod gets its own random number generator, seeded per session, so a recorded session (`fablex run --record-repro`) replays with the same numbers. `math.randomseed(x)` reseeds only your mod's generator. Don't use it for anything that must be unpredictable.
+- **Reload on save:** with `[dev] hot_reload = true` in `_config/fablex.toml` (or `fablex run --watch` outside the game), saving a file under `scripts/`, the mod's `config.defaults.toml` or its `_config/<mod_id>.toml` reloads that mod. The new scripts are syntax-checked first: if one has an error, the file and line are reported and the **previous version keeps running**. Otherwise the mod starts again from the top with empty variables, and gets `on_init`, `on_world_pre_init` and `on_world_ready` again (only those the game has reached) and finally `on_reload()` if you define it.
 
 ## Reading an error
 

@@ -1,27 +1,25 @@
 ---
 title: "Write a Fable cheat mod"
-description: Build a Tier 2 Lua cheat mod with the gameplay API (player, inventory, stats), a settings description for a toggle and a multiplier, console testing, and safe failure handling.
+description: Make a Lua cheat mod for Fable with god mode, a damage slider, a settings page and a menu window, and make it safe when something is missing.
 ---
 
-This recipe builds a small Tier 2 Lua mod, `friendly_hero`, that can give the player god mode and scale the damage they deal. It uses the launch gameplay API (`fablex.player`, `fablex.inventory`, `fablex.stats`) and ships a settings description, so the opt-in in-game settings menu (F10, needs the overlay on) can show a toggle and a slider.
+You will make `friendly_hero`, a Lua mod that can give the player god mode and change the damage they deal. It has a page in the settings menu (F10) with a checkbox and a slider. If you have not made a Lua mod before, do [Your first Lua mod](/tutorials/first-lua-mod/) first.
 
 :::caution[Item and stat IDs are placeholders]
 The ID tables behind `fablex.inventory` and `fablex.stats` are **placeholders** until the real game build has been mapped. Names such as `fable:gold`, `fable:health_potion` or `fable:strength` are generic stand-ins that exist so scripts and tests have something to refer to. A name only survives if the real game has a matching concept; others will be dropped and raise an unknown-ID error. Do not hard-code an ID and assume it exists. Ask the running build what it knows with `fablex.inventory.known_items()` and `fablex.stats.known_stats()`.
 
-Today the real game bridge reports **unavailable**: `is_available()` returns `false` on every real build and every other gameplay call raises an error. The API is documented here so you can write and test mods now (the console and the test bridge exercise it); it does nothing in the live game until the ID table has [recipes](/reference/address-library/#gameplay-recipes) for it.
+**These functions don't work in the real game yet.** `is_available()` returns `false` there, and every other call stops with an error. They start to work once the ID table says [where to find them](/reference/address-library/#gameplay-recipes) in the game. Until then you can write and test your mod in the mock game, where they all work on made-up values.
 :::
 
-## 1. Scaffold the mod
+## 1. Make the mod
 
 ```bash
 fablex new friendly_hero --lang lua
 ```
 
-This creates `manifest.json`, `config.defaults.toml`, `scripts/init.lua`, the editor files (`.luarc.json`, `.fablex/types/`, `.vscode/`) and `AGENTS.md` / `CLAUDE.md` for AI assistants. See [Scaffolding with fablex new](/getting-started/scaffolding/).
+This creates `manifest.json`, `config.defaults.toml`, `scripts/init.lua`, the editor files (`.luarc.json`, `.fablex/types/`, `.vscode/`) and `AGENTS.md` / `CLAUDE.md` for AI assistants. See [Make a new mod with fablex new](/getting-started/scaffolding/).
 
 ## 2. Manifest
-
-The gameplay API is not an RPG domain, so no `required_domains` entry is needed.
 
 ```json
 {
@@ -233,11 +231,11 @@ false
 > fablex.inventory.known_items()
 ```
 
-On a bridge with no gameplay support, the last line raises `fablex.inventory.known_items: unavailable: gameplay functions are not mapped for this game build yet (check fablex.inventory.is_available() first)`. That message is your cue to add the guard.
+Where the functions are not available, the last line gives the error `fablex.inventory.known_items: unavailable: gameplay functions are not mapped for this game build yet (check fablex.inventory.is_available() first)`. That message is your cue to add the guard.
 
 ## 6. What happens when something goes wrong
 
-Each mod runs in its own VM. If a callback raises a Lua error, the host logs a structured diagnostic (`FX-E401`) and drops that call. Repeated errors suspend the mod for a while (`FX-W430`) and, if they continue, **quarantine** it: all its callbacks are detached. Going over `max_memory_bytes` or `max_instructions_per_call` quarantines it at once (`FX-E402`). Other mods and the game keep running. `mods` in the console shows `active`, `suspended` or `quarantined`, and hot-reloading a fixed script boots a fresh VM with a clean record. See [Strikes, suspension and quarantine](/cookbook/tier2-lua-scripting/#strikes-suspension-and-quarantine).
+Each mod runs on its own. If one of your functions has an error, FableExt logs it (`FX-E401`) and stops that call. Repeated errors suspend the mod for a while (`FX-W430`) and, if they continue, **quarantine** it: none of its functions are called until it is reloaded. Going over `max_memory_bytes` or `max_instructions_per_call` quarantines it at once (`FX-E402`). Other mods and the game keep running. `mods` in the console shows `active`, `suspended` or `quarantined`, and hot-reloading a fixed script boots a fresh VM with a clean record. See [Strikes, suspension and quarantine](/cookbook/tier2-lua-scripting/#strikes-suspension-and-quarantine).
 
 A cheat mod should therefore never rely on a bare call succeeding: guard with `is_available()`, check `known_items()` before using a name, and wrap optional work in `pcall` if you want the rest of the callback to continue.
 
@@ -252,4 +250,4 @@ if not ok then fablex.log.warn("could not set renown: " .. tostring(err)) end
 fablex check ./FableExtMods --strict
 ```
 
-Then follow [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/). Cheat mods are a normal Nexus category; describe clearly what your mod changes.
+Then follow [Publish your mod on Nexus](/getting-started/mo2-and-nexus/). Cheat mods are a normal Nexus category; describe clearly what your mod changes.

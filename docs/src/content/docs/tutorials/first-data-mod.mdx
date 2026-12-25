@@ -8,7 +8,7 @@ import patchJson from '../../../../../examples/bxml-economy-rebalance/patches/bo
 
 You will make **Economy Rebalance**: a mod that raises a sword's price, adds a surcharge to a
 hammer, shortens a shop's restock time and puts a new item on its shelf. It is a **data
-mod** (Tier 1): it contains no code, only a patch that says what to change in a game data
+mod**, which the docs also call Tier 1: it contains no code, only a patch that says what to change in a game data
 file.
 
 **You need:** the [FableExt tools](/tutorials/#the-tools) and a text editor.
@@ -57,12 +57,12 @@ FableExt loads every `*.patch.json` file under `patches/`, whether or not `manif
 it. To switch a patch off, move it out of that folder.
 
 `comment` is optional and shows up in traces, so players and other authors can see why a
-value changed. The full list of operations is in [Tier 1: Patches & Assets](/cookbook/tier1-patches-and-assets/).
+value changed. The full list of operations is in [Patches and replaced files](/cookbook/tier1-patches-and-assets/).
 
 ## 3. Preview the result
 
 `fablex inspect` applies your patch to a data file and shows what changed and which mod
-changed it. To preview the scaffolded `patches/sample.patch.json` against the sample file
+changed it. To preview the sample patch, `patches/sample.patch.json`, on the sample file
 in `my-prices`, run:
 
 ```bash
@@ -107,10 +107,10 @@ fablex pack . --fomod --out my-prices.zip
 ```
 
 The zip installs in Mod Organizer 2 and Vortex like any other mod. See
-[MO2 & Nexus packaging](/getting-started/mo2-and-nexus/) before you upload.
+[Publish your mod on Nexus](/getting-started/mo2-and-nexus/) before you upload.
 
 ## Next
 
 - Replace a texture with your own picture: [Your first texture swap](/tutorials/first-texture-swap/).
-- Replace other whole files, such as meshes: [Tier 1: Patches & Assets](/cookbook/tier1-patches-and-assets/).
+- Replace other whole files, such as meshes: [Patches and replaced files](/cookbook/tier1-patches-and-assets/).
 - Need logic, not just values? [Your first Lua mod](/tutorials/first-lua-mod/).
