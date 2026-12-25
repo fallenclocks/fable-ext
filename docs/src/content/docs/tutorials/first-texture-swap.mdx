@@ -36,7 +36,9 @@ The new folder has two samples for [data mods](/tutorials/first-data-mod/). Dele
 
 ## 2. Save your picture as `.dds`
 
-The game can't load a `.png`. Open your picture and export it as `cloak.dds` with these settings:
+The game can't load a `.png`. Make a folder `src` in the mod for your own files, which
+`fablex pack` leaves out of the download. Then open your picture and export it as
+`src/cloak.dds` with these settings:
 
 | Setting | Use | Why |
 | :--- | :--- | :--- |
@@ -47,7 +49,7 @@ The game can't load a `.png`. Open your picture and export it as `cloak.dds` wit
 ## 3. Pack it for the game
 
 ```bash
-fablex texture pack cloak.dds --srgb -o assets/Media/Characters/Hero/cloak_diffuse.swatchbin
+fablex texture pack src/cloak.dds --srgb -o assets/Media/Characters/Hero/cloak_diffuse.swatchbin
 ```
 
 ```text
@@ -81,7 +83,6 @@ fablex pack . --fomod
 ```
 
 Everything in the mod folder ends up in the download, except folders such as `src/` and `tests/`.
-Keep your `.png` and `.dds` files in `src/`.
 
 ## Change a texture of the game
 
