@@ -528,7 +528,7 @@ local tier = fablex.content.ext("my_mod:flame_sword", "loot/tier") or 1
 '''
 
 ["fablex.inventory.add_item"]
-errors = "Raises an error when `is_available()` is false, for a malformed item ID, an unknown item, or a count outside 1 to 9999."
+errors = "Raises an error when `is_available()` is false, for a malformed item ID, an unknown item, or a count outside 1 to 9999. For gold, `fablex.act.adjust_gold` allows larger amounts and raises no errors."
 example = '''
 fablex.inventory.add_item("fable:health_potion", 3)
 '''
@@ -693,7 +693,7 @@ local win = fablex.ui.create_window{ id = "cheats", title = "Cheats", hotkey = "
 '''
 
 ["FablexWindow:set_widgets"]
-errors = "Raises an error naming the widget for an unknown `type`, a missing `label`, slider `min` not below `max`, an empty combo, a combo `value` out of range, a repeated `id`, a callback that is not a function, or more than 256 widgets. On error the previous list stays."
+errors = "Raises an error naming the widget for an unknown `type`, a missing `label`, slider `min` not below `max`, an empty combo, a combo `value` out of range, a repeated `id`, a callback that is not a function, or more than 256 widgets. On error the previous list stays. A field the widget does not have is ignored, and the log names it."
 example = '''
 local win = fablex.ui.create_window{ id = "cheats", title = "Cheats" }
 win:set_widgets{

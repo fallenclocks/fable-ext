@@ -5,12 +5,14 @@
 //! test DSL (`test`, `assert_eq`, `assert_ne`, `assert_true`, `assert_false`, `assert_near`,
 //! `assert_contains`, `assert_throws`) and host-control helpers (`fablex_test.tick`,
 //! `fablex_test.emit`, `fablex_test.trigger_keybind`, `fablex_test.set_config`,
-//! `fablex_test.save`, `fablex_test.load`, `fablex_test.logs`).
+//! `fablex_test.save`, `fablex_test.load`, `fablex_test.logs`, `fablex_test.click`,
+//! `fablex_test.edit`, `fablex_test.value`).
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use fablex_bridge_api::seams::BUILTIN_SEAMS;
 use fablex_bridge_api::{HookContext, HookPoint, HookValue};
 use fablex_sdk::{CoSaveStore, PairingState};
 use mlua::{Function, Value};
@@ -19,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::crash_locals;
 use crate::describe::{describe_quoted, first_difference};
 use crate::host::ScriptHost;
+use crate::lua_windows::play_widget;
 use crate::mod_config::ConfigChangeSource;
 use crate::sandbox::{json_to_lua, lua_to_exact_json, lua_to_json, readable_error, QuotaState};
 
@@ -321,6 +324,77 @@ impl ScriptHost {
                 .map_err(|e| format!("set fablex_test.logs: {e}"))?;
         }
 
+        {
+            let weak = Arc::downgrade(&vm);
+            let click_fn = vm
+                .lua
+                .create_function(move |_, (window, widget): (String, String)| {
+                    let vm = weak
+                        .upgrade()
+                        .ok_or_else(|| mlua::Error::RuntimeError("mod VM unloaded".to_owned()))?;
+                    play_widget("fablex_test.click", &vm, &window, &widget, None)
+                })
+                .map_err(|e| format!("create fablex_test.click: {e}"))?;
+            helper_tbl
+                .raw_set("click", click_fn)
+                .map_err(|e| format!("set fablex_test.click: {e}"))?;
+
+            let weak = Arc::downgrade(&vm);
+            let edit_fn = vm
+                .lua
+                .create_function(move |_, (window, widget, value): (String, String, Value)| {
+                    let vm = weak
+                        .upgrade()
+                        .ok_or_else(|| mlua::Error::RuntimeError("mod VM unloaded".to_owned()))?;
+                    play_widget("fablex_test.edit", &vm, &window, &widget, Some(value))
+                })
+                .map_err(|e| format!("create fablex_test.edit: {e}"))?;
+            helper_tbl
+                .raw_set("edit", edit_fn)
+                .map_err(|e| format!("set fablex_test.edit: {e}"))?;
+        }
+
+        {
+            let host_c = Arc::clone(self);
+            let value_fn = vm
+                .lua
+                .create_function(
+                    move |_, (seam, base, fields): (String, f64, Option<mlua::Table>)| {
+                        if host_c.pipelines().count_for(&seam) == 0 {
+                            let game: Vec<&str> = BUILTIN_SEAMS.iter().map(|s| s.id).collect();
+                            return Err(mlua::Error::RuntimeError(format!(
+                                "fablex_test.value: no mod here changes '{seam}' (values the game has: {})",
+                                game.join(", ")
+                            )));
+                        }
+                        let mut ctx = HookContext::new(HookPoint::Custom(seam.clone()));
+                        if let Some(fields) = fields {
+                            for pair in fields.pairs::<String, Value>() {
+                                let (key, value) = pair?;
+                                let value = match value {
+                                    Value::Boolean(b) => HookValue::Bool(b),
+                                    Value::Integer(i) => HookValue::Int(i),
+                                    Value::Number(n) => HookValue::Float(n),
+                                    Value::String(s) => HookValue::String(s.to_str()?.to_owned()),
+                                    other => {
+                                        return Err(mlua::Error::RuntimeError(format!(
+                                            "fablex_test.value: the field '{key}' must be true, false, a number or a string (got {})",
+                                            other.type_name()
+                                        )))
+                                    }
+                                };
+                                ctx.data.insert(key, value);
+                            }
+                        }
+                        Ok(host_c.evaluate_pipeline(&seam, base, &ctx).value)
+                    },
+                )
+                .map_err(|e| format!("create fablex_test.value: {e}"))?;
+            helper_tbl
+                .raw_set("value", value_fn)
+                .map_err(|e| format!("set fablex_test.value: {e}"))?;
+        }
+
         // The last save of this test file, in the bytes a real co-save has.
         let saved: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
         {
@@ -578,5 +652,67 @@ end)
             "{:?}",
             res[4]
         );
+    }
+
+    #[test]
+    fn tests_can_use_windows_and_ask_for_values() {
+        let host = Arc::new(ScriptHost::with_mock_bridge());
+        host.load_inline_mod(
+            "demo_mod",
+            "scripts/init.lua",
+            r#"
+clicks, seen = 0, nil
+win = fablex.ui.create_window{ id = "menu" }
+win:set_widgets{
+  { type = "collapsing_header", label = "More", widgets = {
+    { type = "button", label = "Go", on_click = function() clicks = clicks + 1 end } } },
+  { type = "button", label = "Off", disabled = true },
+  { type = "button", label = "Broken", on_click = function() error("boom") end },
+  { type = "label", id = "text", text = "hi" },
+  { type = "slider", id = "s", label = "S", min = 1, max = 5, on_change = function(v) seen = v end },
+  { type = "combo", id = "c", label = "C", items = { "a", "b" },
+    on_change = function(i, item) seen = i .. item end },
+}
+fablex.pipeline("combat.damage"):multiply(function(hit) if hit.defender_is_player then return 0.5 end end)
+"#,
+            None,
+            None,
+        )
+        .unwrap();
+        let res = host
+            .run_mod_lua_tests(
+                "demo_mod",
+                "tests/window.test.lua",
+                r#"
+test("click", function()
+  fablex_test.click("menu", "Go")
+  assert_eq(clicks, 1)
+  assert_throws(function() fablex_test.click("menu", "Broken") end, "boom")
+  assert_throws(function() fablex_test.click("menu", "Off") end, "disabled")
+  assert_throws(function() fablex_test.click("menu", "Nope") end, "no widget")
+  assert_throws(function() fablex_test.click("other", "Go") end, "no window 'other'")
+  assert_throws(function() fablex_test.click("menu", "text") end, "can't be clicked")
+end)
+test("edit", function()
+  fablex_test.edit("menu", "s", 99)
+  assert_eq(seen, 5.0)
+  assert_eq(win:get("s"), 5.0)
+  fablex_test.edit("menu", "C", 2)
+  assert_eq(seen, "2b")
+  assert_throws(function() fablex_test.edit("menu", "text", "x") end, "can't edit a label")
+end)
+test("value", function()
+  assert_near(fablex_test.value("combat.damage", 20, { defender_is_player = true }), 10)
+  assert_near(fablex_test.value("combat.damage", 20), 20)
+  assert_throws(function() fablex_test.value("combat.damge", 20) end, "economy.price")
+end)
+"#,
+                None,
+            )
+            .unwrap();
+        assert_eq!(res.len(), 3);
+        for case in &res {
+            assert!(case.passed, "{case:?}");
+        }
     }
 }

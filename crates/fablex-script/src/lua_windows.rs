@@ -19,6 +19,7 @@ use fablex_bridge_api::{
 use mlua::{Error as LuaError, Lua, Result as LuaResult, Table, Value};
 
 use crate::crash_locals;
+use crate::history::clip_text;
 use crate::runtime::{HostShared, ModVmHandle};
 
 /// Most windows one mod may create.
@@ -35,6 +36,8 @@ pub const MAX_WIDGET_DEPTH: usize = 8;
 pub const MAX_TABS_PER_BAR: usize = 32;
 /// Events kept per window while the mod has not ticked; older ones are dropped.
 const MAX_PENDING_EVENTS: usize = 256;
+/// Most ignored fields one window reports.
+const MAX_FIELD_WARNINGS: usize = 32;
 
 fn fail(func: &str, detail: impl std::fmt::Display) -> LuaError {
     LuaError::RuntimeError(format!("{func}: {detail}"))
@@ -197,6 +200,34 @@ fn find_widget_mut<'a>(widgets: &'a mut [Widget], id: &str) -> Option<&'a mut Wi
     None
 }
 
+/// Finds a widget by its id, or else by its label.
+fn find_widget_by_name<'a>(widgets: &'a mut [Widget], name: &str) -> Option<&'a mut Widget> {
+    fn by_label<'a>(widgets: &'a mut [Widget], label: &str) -> Option<&'a mut Widget> {
+        for w in widgets {
+            if w.label == label {
+                return Some(w);
+            }
+            let found = match &mut w.kind {
+                WidgetKind::CollapsingHeader { children, .. }
+                | WidgetKind::Child { children, .. } => by_label(children, label),
+                WidgetKind::TabBar { tabs } => tabs
+                    .iter_mut()
+                    .find_map(|tab| by_label(&mut tab.children, label)),
+                _ => None,
+            };
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+    if find_widget(widgets, name).is_some() {
+        find_widget_mut(widgets, name)
+    } else {
+        by_label(widgets, name)
+    }
+}
+
 /// What a callback receives.
 #[derive(Debug, Clone, PartialEq)]
 enum EventValue {
@@ -220,6 +251,8 @@ struct WindowState {
     dropped_events: u64,
     /// Callbacks of replaced widget lists, kept until the clicks waiting for them are delivered.
     retired: Vec<u64>,
+    /// Warnings this window has already logged, so a list rebuilt every second warns once.
+    warned: std::collections::BTreeSet<String>,
 }
 
 impl WindowState {
@@ -475,17 +508,7 @@ pub(crate) fn deliver_window_events(v: &ModVmHandle) -> LuaResult<()> {
             let Some(f) = v.lookup_lua_callback(ev.token) else {
                 continue;
             };
-            match ev.value {
-                EventValue::Click => crash_locals::call::<()>(&v.lua, &f, ())?,
-                EventValue::Bool(b) => crash_locals::call::<()>(&v.lua, &f, b)?,
-                EventValue::Number(n) => crash_locals::call::<()>(&v.lua, &f, n)?,
-                EventValue::Combo(i, item) => {
-                    crash_locals::call::<()>(&v.lua, &f, (i as i64 + 1, item))?
-                }
-                EventValue::Text(text, submitted) => {
-                    crash_locals::call::<()>(&v.lua, &f, (text, submitted))?
-                }
-            }
+            call_callback(v, &f, ev.value)?;
         }
         let unused = lock(&win.state).take_unused_callbacks();
         for token in unused {
@@ -493,6 +516,82 @@ pub(crate) fn deliver_window_events(v: &ModVmHandle) -> LuaResult<()> {
         }
     }
     Ok(())
+}
+
+fn call_callback(v: &ModVmHandle, f: &mlua::Function, value: EventValue) -> LuaResult<()> {
+    match value {
+        EventValue::Click => crash_locals::call(&v.lua, f, ()),
+        EventValue::Bool(b) => crash_locals::call(&v.lua, f, b),
+        EventValue::Number(n) => crash_locals::call(&v.lua, f, n),
+        EventValue::Combo(i, item) => crash_locals::call(&v.lua, f, (i as i64 + 1, item)),
+        EventValue::Text(text, submitted) => crash_locals::call(&v.lua, f, (text, submitted)),
+    }
+}
+
+/// Does what a player's click (`value` is `None`) or edit does, for `fablex test`: updates the
+/// widget and calls its callback right away, so an error in the callback fails the test.
+/// `widget` is the widget's id or, for one without an id, its label.
+pub(crate) fn play_widget(
+    func: &str,
+    v: &ModVmHandle,
+    window: &str,
+    widget: &str,
+    value: Option<Value>,
+) -> LuaResult<()> {
+    let win = lock(&v.ui_windows)
+        .iter()
+        .find(|w| w.local_id == window)
+        .cloned()
+        .ok_or_else(|| fail(func, format!("this mod has no window '{window}'")))?;
+    let (token, event) = {
+        let mut st = lock(&win.state);
+        let w = find_widget_by_name(&mut st.widgets, widget).ok_or_else(|| {
+            fail(
+                func,
+                format!("window '{window}' has no widget with the id or label '{widget}'"),
+            )
+        })?;
+        let ty = w.kind.type_name();
+        if w.disabled {
+            return Err(fail(func, format!("the {ty} '{widget}' is disabled")));
+        }
+        let event = match value {
+            None => match &mut w.kind {
+                WidgetKind::Button | WidgetKind::Selectable { .. } => EventValue::Click,
+                WidgetKind::Checkbox { value } => {
+                    *value = !*value;
+                    EventValue::Bool(*value)
+                }
+                _ => return Err(fail(func, format!("a {ty} can't be clicked"))),
+            },
+            Some(value) => {
+                match &w.kind {
+                    WidgetKind::Label { .. } | WidgetKind::Selectable { .. } => {
+                        return Err(fail(func, format!("a player can't edit a {ty}")))
+                    }
+                    WidgetKind::InputText {
+                        read_only: true, ..
+                    } => return Err(fail(func, format!("the {ty} '{widget}' is read-only"))),
+                    _ => {}
+                }
+                set_widget_value(func, w, value)?;
+                match &w.kind {
+                    WidgetKind::Checkbox { value } => EventValue::Bool(*value),
+                    WidgetKind::Slider { value, .. } => EventValue::Number(*value),
+                    WidgetKind::Combo { items, index } => {
+                        EventValue::Combo(*index, items[*index].clone())
+                    }
+                    WidgetKind::InputText { value, .. } => EventValue::Text(value.clone(), true),
+                    _ => return Err(fail(func, format!("a player can't edit a {ty}"))),
+                }
+            }
+        };
+        (w.callback, event)
+    };
+    match token.and_then(|token| v.lookup_lua_callback(token)) {
+        Some(f) => call_callback(v, &f, event),
+        None => Ok(()),
+    }
 }
 
 /// `true` when any of the mod's windows has events waiting.
@@ -671,6 +770,74 @@ struct ParseState<'a> {
     previous: &'a [Widget],
     seen_ids: std::collections::BTreeSet<String>,
     total_widgets: usize,
+    /// Fields nobody reads, for the mod's log.
+    warnings: Vec<String>,
+}
+
+const WINDOW_FIELDS: &[&str] = &[
+    "id",
+    "title",
+    "hotkey",
+    "open",
+    "capture_input",
+    "size",
+    "pos",
+];
+const TAB_FIELDS: &[&str] = &["label", "widgets"];
+
+/// The fields a widget of type `ty` reads besides `type`, `id`, `label`, `tooltip` and
+/// `disabled`, which every widget may have.
+fn widget_fields(ty: &str) -> &'static [&'static str] {
+    match ty {
+        "label" => &["text", "color"],
+        "button" => &["on_click"],
+        "selectable" => &["selected", "value", "on_click"],
+        "checkbox" => &["value", "on_change"],
+        "slider" => &["value", "min", "max", "integer", "on_change"],
+        "combo" => &["value", "items", "on_change"],
+        "input_text" => &[
+            "value",
+            "hint",
+            "enter_returns_true",
+            "read_only",
+            "width",
+            "on_change",
+        ],
+        "collapsing_header" => &["default_open", "widgets"],
+        "tab_bar" => &["tabs"],
+        "child" => &["width", "height", "border", "widgets"],
+        _ => &[],
+    }
+}
+
+/// Describes every field of `t` that is in neither list. Such a field is ignored, which
+/// otherwise looks like a window with parts missing.
+fn unknown_fields(
+    at: &str,
+    t: &Table,
+    known: &[&str],
+    more: &[&str],
+    out: &mut Vec<String>,
+) -> LuaResult<()> {
+    let first = out.len();
+    for pair in t.pairs::<Value, Value>() {
+        let Value::String(key) = pair?.0 else {
+            continue;
+        };
+        let key = clip_text(&key.to_string_lossy(), 40).to_string();
+        if known.contains(&key.as_str()) || more.contains(&key.as_str()) {
+            continue;
+        }
+        let mut names = known.to_vec();
+        names.extend_from_slice(more);
+        out.push(format!(
+            "{at}: the field '{key}' does nothing here (fields: {})",
+            names.join(", ")
+        ));
+    }
+    // Lua gives the fields of a table in no fixed order.
+    out[first..].sort();
+    Ok(())
 }
 
 fn parse_widget_list(
@@ -754,6 +921,16 @@ fn parse_widget(
 
     let mut child_parsed = Vec::new();
     let mut tab_parsed = Vec::new();
+    let known = widget_fields(&ty);
+    if ty == "separator" || ty == "same_line" || !known.is_empty() {
+        unknown_fields(
+            &format!("{at} ({ty})"),
+            t,
+            &["type", "id", "label", "tooltip", "disabled"],
+            known,
+            &mut state.warnings,
+        )?;
+    }
 
     let (kind, label, callback) = match ty.as_str() {
         "label" => {
@@ -934,6 +1111,7 @@ fn parse_widget(
                     )));
                 };
                 let tab_at = format!("{at}: tab {}", ti + 1);
+                unknown_fields(&tab_at, &tab_t, TAB_FIELDS, &[], &mut state.warnings)?;
                 let tab_label = opt_string(&tab_at, &tab_t, "label")?
                     .filter(|l| !l.is_empty())
                     .ok_or_else(|| {
@@ -1102,7 +1280,12 @@ fn upgrade(weak: &Weak<ModVmHandle>) -> LuaResult<Arc<ModVmHandle>> {
 }
 
 /// Builds the window object handed back to Lua (`win:open()`, `win:set_widgets{...}`, ...).
-fn window_object(lua: &Lua, vm: &Arc<ModVmHandle>, win: &Arc<LuaWindow>) -> LuaResult<Table> {
+fn window_object(
+    lua: &Lua,
+    vm: &Arc<ModVmHandle>,
+    host: &Arc<HostShared>,
+    win: &Arc<LuaWindow>,
+) -> LuaResult<Table> {
     let obj = lua.create_table()?;
     obj.raw_set("id", win.local_id.as_str())?;
     obj.raw_set("title", win.title.as_str())?;
@@ -1112,6 +1295,7 @@ fn window_object(lua: &Lua, vm: &Arc<ModVmHandle>, win: &Arc<LuaWindow>) -> LuaR
 
     let w = Arc::clone(win);
     let weak = Arc::downgrade(vm);
+    let h = Arc::clone(host);
     obj.raw_set(
         "set_widgets",
         lua.create_function(move |_, (_this, list): (Value, Value)| {
@@ -1125,8 +1309,18 @@ fn window_object(lua: &Lua, vm: &Arc<ModVmHandle>, win: &Arc<LuaWindow>) -> LuaR
                 previous: &previous,
                 seen_ids: std::collections::BTreeSet::new(),
                 total_widgets: 0,
+                warnings: Vec::new(),
             };
             let parsed = parse_widget_list(F, &list, 0, &mut state)?;
+            for warning in state.warnings {
+                let new = {
+                    let warned = &mut lock(&w.state).warned;
+                    warned.len() < MAX_FIELD_WARNINGS && warned.insert(warning.clone())
+                };
+                if new {
+                    h.record_log(&vm.mod_id, "warn", warning);
+                }
+            }
             // Everything parsed: register callbacks and swap the list in one step.
             let mut widgets = Vec::with_capacity(parsed.len());
             for pw in parsed {
@@ -1281,6 +1475,11 @@ pub(crate) fn build_ui_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> L
                     "expected a table like { id = \"cheats\", title = \"Cheats\" }",
                 ));
             };
+            let mut warnings = Vec::new();
+            unknown_fields(F, &t, WINDOW_FIELDS, &[], &mut warnings)?;
+            for warning in warnings.into_iter().take(MAX_FIELD_WARNINGS) {
+                h.record_log(&vm.mod_id, "warn", warning);
+            }
             let local_id = opt_string(F, &t, "id")?
                 .ok_or_else(|| fail(F, "'id' is required (a-z, 0-9, '_' or '-')"))?;
             check_local_id(F, "id", &local_id)?;
@@ -1370,7 +1569,7 @@ pub(crate) fn build_ui_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> L
                 state,
             });
             lock(&vm.ui_windows).push(Arc::clone(&win));
-            window_object(lua, &vm, &win)
+            window_object(lua, &vm, &h, &win)
         })?,
     )?;
     Ok(tbl)

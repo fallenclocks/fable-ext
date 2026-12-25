@@ -1,20 +1,22 @@
 ---
-title: MO2 & Nexus Packaging
-description: Mod Organizer 2 integration, standardized staging layout, FOMOD unwrapping, co-save isolation, and Vortex/standalone fallback.
+title: Publish your mod on Nexus
+description: What the zip of a Fable mod must look like, how players get update alerts, and how FableExt works with Mod Organizer 2 and Vortex.
 ---
 
-FableExt treats **Mod Organizer 2 (MO2)** and **Nexus Mods** archives as first-class targets while preserving a deterministic standalone fallback for Vortex and manual installs.
+Three steps take your mod from your folder to Nexus Mods:
 
-## Standardized Staging Layout
+1. Test it in the game, and put your name in `author` in `manifest.json`.
+2. Run `fablex pack . --fomod` in the mod's folder. It checks the mod and makes the `.zip`.
+3. Upload that `.zip`, and list FableExt as a requirement on your Nexus page.
 
-`mo2-plugin/game_fable.py` sets MO2's `dataDirectory` strictly to `<SteamGameRoot>\FableExtMods\`. Because mods live inside `FableExtMods/<mod_id>/`, no mod archive can overwrite root game DLLs, and multiple mods patching the same `.bxml` remain simultaneously visible to `fablex-scene` instead of being silently hidden by USVFS.
+After the first upload, [set `nexus_mod_id`](#update-alerts-set-nexus_mod_id) so players hear about your updates.
 
-### Nexus Archive Rules
+## What the zip looks like
 
-Package your Nexus `.zip` using either of these two layouts (`FableModDataChecker` normalizes both automatically, including FOMOD installers):
+Every mod has its own folder inside the game's `FableExtMods/`, so a mod can't overwrite the game's files or another mod's. `fablex pack` makes the first layout below. If you make the zip yourself, either one works:
 
 ```text
-# Option A (Recommended): mod_id at archive root
+# Option A (recommended, and what fablex pack makes)
 my_mod-1.0.0.zip
 └── my_mod/
     ├── manifest.json
@@ -24,7 +26,7 @@ my_mod-1.0.0.zip
     ├── scripts/
     └── plugins/
 
-# Option B: nested under FableExtMods/
+# Option B: inside FableExtMods/
 my_mod-1.0.0.zip
 └── FableExtMods/
     └── my_mod/
@@ -52,7 +54,11 @@ This is how players hear about your updates. FableExt does not keep a compatibil
 
 Neither ever replaces a Nexus ID the manager already has. Keep `version` in `manifest.json` equal to the version on your Nexus file, so "update available" means what it says.
 
-## MO2 Companion Plugin Suite (`mo2-plugin/`)
+## How the Mod Organizer 2 plugin works
+
+You don't need the rest of this page to publish a mod. It is for people who work on FableExt or look into a problem with Mod Organizer 2 (MO2). USVFS is the part of MO2 that shows mods to the game without copying them into its folder.
+
+The plugin has three parts, in `mo2-plugin/`:
 
 1. **`game_fable.py` (`BasicGame`):**
    - Discovers Steam installations via registry and `libraryfolders.vdf`.
@@ -68,10 +74,10 @@ Neither ever replaces a Nexus ID the manager already has. Keep `version` in `man
    - Lists the mods that will be off when the game starts, with the reason and, for two mods that cannot be used together, the one that stays on. Without the `fablex` CLI, it lists the mods that were off at the last game start.
    - Invokes `fablex doctor --json --mod-manager mo2` to surface install problems (proxy DLL placement, missing runtime files, game version vs the ID table, kill switch, the last start's log) as "FableExt install: ..." entries with plain-language fixes. Turn it off with the `run_install_doctor` plugin setting. See [Troubleshooting](/getting-started/troubleshooting/).
 
-## Config Layering & MO2 Overwrite
+## Where players' settings go
 
-Never edit `<mod_id>/config.defaults.toml` at runtime—under USVFS, mutating an existing file inside a mod folder dirties that mod's staging folder and gets wiped on mod updates. Instead, `fablex-sdk` writes user overrides to a newly created `FableExtMods/_config/<mod_id>.toml`, which USVFS routes cleanly into MO2's `Overwrite/_config/` folder.
+A mod must never change its own `config.defaults.toml` while the game runs: an update of the mod would undo it. FableExt saves what the player changed in `FableExtMods/_config/<mod_id>.toml` instead. With MO2, that file is in the `Overwrite/_config/` folder.
 
-## Standalone & Vortex Fallback
+## Load order without Mod Organizer 2
 
-When `FableExtMods/fablex_load_order.json` is absent (for Vortex or manual installations), `fablex-scene` deterministically solves load order from each mod's `manifest.json` constraints (`dependencies`, `optional_dependencies`, `load_after`) with lexicographical `mod_id` tie-breaking.
+With Vortex or a manual install there is no `fablex_load_order.json`. FableExt then works out the order from `dependencies`, `optional_dependencies` and `load_after` in each manifest. Mods without such a rule load in alphabetical order of their ID.

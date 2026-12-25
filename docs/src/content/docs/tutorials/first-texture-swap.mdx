@@ -1,0 +1,100 @@
+---
+title: Your first Fable texture swap
+description: Turn your own picture into a game texture and replace one of the game's textures with it. No code, about ten minutes.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+You will make **Red Guild Cloak**: a mod that replaces the hero's cloak texture with a red one.
+There is no code. The whole mod is a manifest and one texture, stored under the same path as the
+game's own file.
+
+**You need:** the [FableExt tools](/tutorials/#the-tools) and a picture editor that can write
+`.dds` files, such as GIMP or paint.net.
+
+<Aside type="caution" title="The path is a placeholder until release">
+  Nobody knows the names of Fable's texture files yet, so
+  `Media/Characters/Hero/cloak_diffuse.swatchbin` is a stand-in. Making and checking the texture
+  works today. Seeing it on the hero has to wait for the game, and it is not yet known whether
+  Fable accepts replaced textures or which `--container` it uses.
+</Aside>
+
+## 1. Create the mod
+
+```bash
+fablex new red-cloak --tier asset
+cd red-cloak
+```
+
+The new folder has two samples for [data mods](/tutorials/first-data-mod/). Delete
+`patches/sample.patch.json` and `assets/Media/Data/Sample.bxml`, and change `tiers` in
+`manifest.json` to:
+
+```json nocheck
+"tiers": { "assets": true }
+```
+
+## 2. Save your picture as `.dds`
+
+The game can't load a `.png`. Make a folder `src` in the mod for your own files, which
+`fablex pack` leaves out of the download. Then open your picture and export it as
+`src/cloak.dds` with these settings:
+
+| Setting | Use | Why |
+| :--- | :--- | :--- |
+| Width and height | Multiples of 4, best the same as the original | DirectX 12 refuses compressed textures of other sizes. |
+| Compression | BC7, or BC1 for a simple picture without transparency | Uncompressed textures use four to eight times the memory. |
+| Mipmaps | Generate them | Without these smaller copies, the texture flickers in the distance. |
+
+## 3. Pack it for the game
+
+```bash
+fablex texture pack src/cloak.dds --srgb -o assets/Media/Characters/Hero/cloak_diffuse.swatchbin
+```
+
+```text
+Packed 512x512 Bc1UnormSrgb (10 mips, container=grub-pc) -> assets/Media/Characters/Hero/cloak_diffuse.swatchbin (175024 bytes)
+```
+
+Use `--srgb` for pictures with colors. Use `--linear` for normal maps and masks, which hold
+measurements and not colors. With the wrong one, the texture looks too bright or too dark.
+
+The path after `assets/` decides which file you replace. It has to match the game's path exactly.
+
+## 4. Check it
+
+```bash
+fablex texture check .
+fablex check .
+```
+
+The first command looks at the texture itself, and the second at the whole mod. `fablex run` has
+nothing to show for a texture: the mock game draws no pictures.
+
+Once the game is out, `fablex dev --game "<Fable folder>"` copies the mod into the game so you can
+look at it there.
+
+## 5. Package it
+
+Put your name in `author` in `manifest.json`, then:
+
+```bash
+fablex pack . --fomod
+```
+
+Everything in the mod folder ends up in the download, except folders such as `src/` and `tests/`.
+
+## Change a texture of the game
+
+To paint over the original, take it out of the game's files first:
+
+```bash
+fablex texture unpack <archive.zip> --entry <path in the archive> -o original.dds
+```
+
+Don't publish the original, or put it in a public repository: it belongs to the game's makers.
+
+## Next
+
+- Change prices and other values: [Your first data mod](/tutorials/first-data-mod/).
+- Every option of the texture commands: [`fablex texture`](/reference/cli/#fablex-texture).

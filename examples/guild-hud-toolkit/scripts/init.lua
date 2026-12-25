@@ -21,16 +21,14 @@ local function build_widgets()
       id = "main_tabs",
       tabs = {
         {
-          id = "tab_overview",
           label = "Overview",
-          children = {
+          widgets = {
             { type = "label", text = string.format("Bounty multiplier: %.2fx", mult) },
             {
               type = "input_text",
               id = "quick_note",
               label = "Quick Note",
               value = "",
-              max_length = 64,
             },
             {
               type = "button",
@@ -54,15 +52,14 @@ local function build_widgets()
           },
         },
         {
-          id = "tab_details",
           label = "Details",
-          children = {
+          widgets = {
             {
               type = "collapsing_header",
               id = "diag_section",
               label = "Session Info",
               default_open = true,
-              children = {
+              widgets = {
                 { type = "label", id = "toggle_stat", text = "Toggles: " .. tostring(toggle_count) },
               },
             },

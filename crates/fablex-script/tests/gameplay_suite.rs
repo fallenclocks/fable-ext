@@ -1031,3 +1031,26 @@ fn is_available_answers_for_one_function() {
         assert_eq!(kind, json!("function"), "{}", op.as_str());
     }
 }
+
+#[test]
+fn the_name_lists_can_be_asked_about_like_any_function() {
+    for (bridge, want) in [
+        (MockEngineBridge::new().with_mock_gameplay(), true),
+        (MockEngineBridge::new(), false),
+    ] {
+        let host = ScriptHost::new(ScriptHostOptions {
+            engine_bridge: Arc::new(bridge) as Arc<dyn EngineBridge>,
+            ..Default::default()
+        });
+        host.load_inline_mod("cheats", "main.lua", "", None, None)
+            .unwrap();
+        let got = host
+            .exec_in_mod(
+                "cheats",
+                "t.lua",
+                "return { fablex.inventory.is_available('known_items'), fablex.stats.is_available('known_stats') }",
+            )
+            .unwrap();
+        assert_eq!(got, serde_json::json!([want, want]));
+    }
+}

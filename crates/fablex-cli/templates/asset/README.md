@@ -4,8 +4,8 @@ A FableExt Tier 1 data and asset mod (`__MOD_ID__`).
 
 | Do this | Command |
 | --- | --- |
-| Validate manifest, patches and assets | `fablex check ..` |
-| Inspect a `.bxml` patch trace | `fablex inspect assets/Media/Data/Sample.bxml --trace --patches patches/` |
+| Validate manifest, patches and assets | `fablex check .` |
+| Inspect a `.bxml` patch trace | `fablex inspect assets/Media/Data/Sample.bxml --trace --patches .` |
 | Check for conflicts with other mods | `fablex conflicts ..` |
 | Refresh embedded JSON schemas | `fablex sync-sdk .` |
 | Package it for Nexus / FOMOD | `fablex pack . --fomod` |

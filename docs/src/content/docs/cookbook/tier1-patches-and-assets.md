@@ -1,13 +1,18 @@
 ---
-title: "Tier 1: Patches & Assets"
-description: Author zero-code virtual asset overrides and composable attribute-keyed .patch.json diffs for ForzaTech .bxml tables.
+title: "Patches and replaced files (Tier 1)"
+description: Make a Fable mod without code. Replace whole game files, or change single values with patches that work together with other mods.
 ---
 
-Tier 1 mods require **zero programming or compiler setup**. You can ship loose virtual asset overrides under `assets/`, composable data patches under `patches/*.patch.json`, or both.
+A Tier 1 mod has **no code**. It can do two things, alone or together:
 
-## Virtual Asset Overrides (`assets/`)
+- **Replace a whole file**, such as a texture or a model, by putting yours in `assets/`.
+- **Change single values** in a game data file, such as a price, with a patch in `patches/`.
 
-Mirror the game's relative `Media/...` path beneath `<mod_id>/assets/`:
+Use a patch for data whenever you can: two mods can patch the same file, but only one can replace it. If you have not made one yet, start with [Your first data mod](/tutorials/first-data-mod/).
+
+## Replace a file (`assets/`)
+
+Put your file in `assets/`, under the same path that the game uses:
 
 ```text
 hero_cloak_retexture/
@@ -19,15 +24,17 @@ hero_cloak_retexture/
                 └── cloak_diffuse.swatchbin
 ```
 
-Set `"tiers": { "assets": true }` in `manifest.json`. If your mod requires exclusive ownership of specific virtual paths, list them in `"exclusive_paths"` (collisions emit `FX-E209`).
+The game can't load a `.png`, so turn your picture into a `.swatchbin` first: [Your first texture swap](/tutorials/first-texture-swap/) shows how.
 
-> **Whole-File vs. Patch Layering (`FX-E210`):** If an earlier mod ships a whole-file override in `assets/` and a later mod applies a `.patch.json` diff to that target, the patch layers cleanly on top. However, if a *later* mod replaces an already-patched target with a whole-file `assets/` override, earlier patches are discarded and `fablex-scene` emits warning `FX-E210`.
+Set `"tiers": { "assets": true }` in `manifest.json`. If your mod breaks when another mod replaces the same file, list the file in `"exclusive_paths"`. Players then get an error (`FX-E209`) instead of a broken mod.
 
-## Composable `.bxml` Patches (`patches/*.patch.json`)
+> **A replaced file and a patch for the same file:** the order in which the mods load decides. A patch from a later mod is applied to the replaced file, so both work. A file from a later mod replaces everything before it, so earlier patches are lost, and the log warns with `FX-E210`.
+
+## Change values with a patch (`patches/*.patch.json`)
 
 A patch can change a file that another mod ships, or one of the game's own `.bxml`, binary `.xml` and `.str` files. For how FableExt finds the game's file, see [Where a patch gets its original](/architecture/runtime-asset-serving/#where-a-patch-gets-its-original). If a patch does nothing, the log says why: `FX-W217` when there is no usable original, `FX-W218` when the patch does not fit the game's current file. Values in a `.slt` database can be patched too when the player switches on [`[database] live_patches`](/architecture/runtime-asset-serving/#patching-a-database-the-game-has-open).
 
-FableExt strictly **forbids brittle positional selectors** like `Items/Weapon[3]` (which break whenever a game update inserts or reorders entries). Every selector in [`patch.schema.json`](/schemas/patch.schema.json) uses **attribute-keyed paths**:
+The `path` names the entry by its ID, as in `Items/Weapon[@id='sword_iron']`. You can't say "the third weapon" (`Items/Weapon[3]`), because a game update that adds a weapon would make it a different one:
 
 ```json
 {
@@ -68,24 +75,24 @@ FableExt strictly **forbids brittle positional selectors** like `Items/Weapon[3]
 }
 ```
 
-### Supported Operations
+### What a patch can do
 
-| Operation | Payload (`value` / bounds) | Conflict Behavior |
+| Operation | What it needs | When several mods change the same value |
 | :--- | :--- | :--- |
-| `set` | `scalarOrVec3` | Strong base override; load order breaks ties (`FX-E205` info diagnostic unless `exclusive: true` -> `FX-E209`) |
-| `set_if_default` | `scalarOrVec3` | Weak base override: applies only when no strong `set` touches the cell, yielding silently without `FX-E205` (requires `"patch.set_if_default"` in `manifest.json` `required_capabilities`) |
-| `add`, `multiply` | `numericOrVec3` | **Auto-composes** independently of load order in fixed phases: `(override or base + sum of adds) * product of multipliers` |
-| `clamp` | `min` and/or `max` (no `value`) | Intersects all clamp ranges after multiply (independently of load order); if crossed, minimum wins |
-| `append`, `prepend`, `insert_before`, `insert_after`, `upsert` | `dataNode` (`{ tag, attrs, children }`) | Structural edits run in Pass 1; `upsert` on an existing node resolves its attributes as overrides in Pass 2 |
-| `merge_attrs` | Non-empty `attrMap` | Resolves each attribute as a strong override in Pass 2 |
-| `remove` | *(no payload)* | Element `remove` runs in Pass 1 (attribute patches targeting that subtree emit `FX-E216` in either load order); attribute `remove` competes as a strong override to absent |
+| `set` | `scalarOrVec3` | Replaces the value. The mod that loads last wins, with a note (`FX-E205`), or an error (`FX-E209`) if one says `exclusive: true` |
+| `set_if_default` | `scalarOrVec3` | Replaces the value only if no other mod uses `set` on it (requires `"patch.set_if_default"` in `manifest.json` `required_capabilities`) |
+| `add`, `multiply` | `numericOrVec3` | **They combine**, in any load order: `(value + all adds) * all multipliers` |
+| `clamp` | `min` and/or `max` (no `value`) | Keeps the result inside every mod's limits, after adding and multiplying. If the limits contradict each other, the minimum wins |
+| `append`, `prepend`, `insert_before`, `insert_after`, `upsert` | `dataNode` (`{ tag, attrs, children }`) | New entries are added before values are changed. `upsert` on an entry that exists sets its values instead |
+| `merge_attrs` | Non-empty `attrMap` | Works like a `set` for each value |
+| `remove` | *(no payload)* | Removing an entry comes first, and other mods' changes to it are reported (`FX-E216`). Removing one value works like a `set` |
 
-### Selector & Guard Controls
+### When an entry is missing, or there are several
 
-- `expect_matches` (default `1`) and `on_missing` (`"error" | "warn" | "skip"`, default `"error"`): Zero matches trigger `FX-E214` unless `expect_matches: 0` or `on_missing` is `"warn"`/`"skip"`.
-- `allow_multi_match` (default `false`): Matching more than one node emits `FX-E215` unless `"allow_multi_match": true` is explicitly set for bulk edits.
-- `value_type` (`i32 | f32 | bool | vec3 | string | hash`): Enforces strict binary type coercion (`FX-E202` on mismatch).
-- `when`: Conditional guards supporting `mod_loaded`, `mod_not_loaded`, `build_gte`, `config`, `attr_equals`, `all`, `any`, and `not`.
+- `expect_matches` (default `1`) and `on_missing` (`"error" | "warn" | "skip"`, default `"error"`): how many entries the path should find, and what to do when it finds none. By default, finding none is an error (`FX-E214`).
+- `allow_multi_match` (default `false`): finding more than one entry is an error (`FX-E215`). Set it to `true` to change them all.
+- `value_type` (`i32 | f32 | bool | vec3 | string | hash`): the kind of value, such as a whole number (`i32`) or a decimal number (`f32`). A value of another kind is an error (`FX-E202`).
+- `when`: apply the change only under a condition: `mod_loaded`, `mod_not_loaded`, `build_gte`, `config`, `attr_equals`, `all`, `any`, and `not`.
 
 ### Let players tune a patch
 
