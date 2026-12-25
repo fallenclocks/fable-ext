@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -158,3 +159,28 @@ def test_t1_12_06_docs_workflow_builds_astro_on_node22_and_deploys_cf_pages(
         f"{s.run or ''}\n{s.with_map}" for _j, s in deploy_steps
     )
     assert "dist" in deploy_blob, "Cloudflare deploy step must publish 'dist'"
+
+
+@pytest.mark.tier1
+def test_rust_checks_are_reported_when_no_rust_path_changed(repo_root: Path) -> None:
+    """A skipped matrix job reports no expanded names, so a second job must report them."""
+    text = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    jobs = {
+        job_id: re.search(rf"^  {job_id}:\n((?:(?:    .*)?\n)+)", text, re.MULTILINE)
+        for job_id in ("rust-core", "rust-core-not-needed")
+    }
+    assert all(jobs.values()), "ci.yml must have both Rust jobs"
+    real, stand_in = (m.group(1) for m in jobs.values())
+
+    def part(body: str, pattern: str) -> str:
+        found = re.search(pattern, body, re.MULTILINE)
+        assert found, f"missing {pattern!r}"
+        return found.group(1)
+
+    name = r"^    name: (.+)$"
+    systems = r"^        os:\n((?:          - .+\n)+)"
+    condition = r"^    if: (.+)$"
+    assert part(real, name) == part(stand_in, name)
+    assert part(real, systems) == part(stand_in, systems)
+    assert part(real, condition) == "needs.changes.outputs.rust == 'true'"
+    assert part(stand_in, condition) == "needs.changes.outputs.rust == 'false'"

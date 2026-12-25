@@ -236,6 +236,25 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo publish --dry-run -p fablex-abi -p fablex-sdk
 
+  # The branch rules on `main` require "Rust Workspace (ubuntu-latest)" and "(windows-latest)".
+  # When `rust-core` is skipped, GitHub reports one check with the unexpanded matrix name, so
+  # both required checks stay missing and the PR cannot merge. This job reports them instead.
+  # It needs an explicit 'false': if the path classifier fails, the checks stay missing.
+  rust-core-not-needed:
+    name: Rust Workspace (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+    steps:
+      - name: Report that no Rust path changed
+        run: echo "No file that the Rust workspace job tests changed, so it was not run."
+
   author-onboarding:
     name: Mod Author Onboarding (${{ matrix.os }})
     needs: changes
