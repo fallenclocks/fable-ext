@@ -1,0 +1,57 @@
+---
+title: Fable Mod Manager
+description: A free Windows app that installs FableExt and your Fable (2027) mods, switches them on and off, saves sets of mods and finds the mod that crashes the game.
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+import { Image } from 'astro:assets';
+import modsPage from '../../../assets/mod-manager/mods-page.png';
+
+Fable Mod Manager is a free, open-source Windows app for playing *Fable* (2027) with mods. It installs [FableExt](/getting-started/what-is-fableext/) for you, adds mods from the files you download, and lets you switch them on or off. You don't need an account.
+
+:::note[Not released yet]
+There is no download yet. The app has only been tested without the game, because *Fable* isn't out. The download will be on this page when it is ready. Until then, you can look at the [source code on GitHub](https://github.com/fallenclocks/fable-mod-manager).
+:::
+
+<Image src={modsPage} alt="The Mods page: a list of four mods with on and off switches, and the settings of the selected mod beside it." />
+
+## What it does
+
+<CardGrid>
+  <Card title="Sets everything up" icon="rocket">
+    It looks for your game, installs FableExt and shows what to do next. See
+    [Set up and add mods](/mod-manager/setup/).
+  </Card>
+  <Card title="Shows a mod before installing it" icon="magnifier">
+    You see the version, any problems and any program files in the mod before anything is copied.
+  </Card>
+  <Card title="Keeps sets of mods" icon="list-format">
+    A loadout saves which mods are on, their order and their settings. You can switch between
+    loadouts or [share one](/mod-manager/loadouts/).
+  </Card>
+  <Card title="Helps when something breaks" icon="warning">
+    It checks your setup and can [find the mod that crashes the game](/mod-manager/fix-a-problem/).
+  </Card>
+</CardGrid>
+
+## What you need
+
+- Windows (64-bit) and the **Steam** version of *Fable*. FableExt doesn't support the Microsoft Store and Game Pass versions.
+- Mods made for FableExt. You download them yourself, for example from Nexus Mods, and add the file to the app.
+
+## Do I need it?
+
+No. FableExt also works with Mod Organizer 2, with Vortex once Vortex supports *Fable*, or by hand. The [install guide](/getting-started/install-for-players/) covers all three. Use one manager for each game installation: if Mod Organizer 2 or Vortex already manages your mods, keep using it.
+
+## What it sends over the internet
+
+The app contacts GitHub to look for and download new versions of itself and FableExt. It asks before it checks for app updates at startup, and you can change your answer in **Settings**. It opens a mod's web page only when you choose to.
+
+## Next steps
+
+<CardGrid>
+  <LinkCard title="Set up and add mods" description="From the first start to playing with mods." href="/mod-manager/setup/" />
+  <LinkCard title="Save and share loadouts" description="Keep several sets of mods, or send one to a friend." href="/mod-manager/loadouts/" />
+  <LinkCard title="Fix a problem" description="Check your setup, find a crashing mod and protect saves." href="/mod-manager/fix-a-problem/" />
+  <LinkCard title="Make a mod" description="Mods for FableExt work in the app without extra steps." href="/tutorials/" />
+</CardGrid>

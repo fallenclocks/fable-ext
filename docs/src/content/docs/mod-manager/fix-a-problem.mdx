@@ -1,0 +1,42 @@
+---
+title: Fix a problem with Fable Mod Manager
+description: Check your setup, find the mod that crashes Fable (2027), and back up mod save data with Fable Mod Manager.
+---
+
+import { Image } from 'astro:assets';
+import crashFinder from '../../../assets/mod-manager/crash-finder.png';
+
+:::note[Not released yet]
+[Fable Mod Manager](/mod-manager/) can't be downloaded yet. This page describes the version being prepared, so details may change.
+:::
+
+Open **Fix a problem** in the app. Start with **Check my setup**, which looks at your game, FableExt and every mod, and says what is wrong.
+
+## The game crashes
+
+Use **Find a crashing mod**:
+
+1. Switch on the mods you had when the game crashed, then choose **Start**.
+2. Choose **Play to test**, and play until you would expect the crash.
+3. Back in the app, choose **It worked** or **It crashed**.
+4. Repeat until the app names the mod. With 200 mods, that takes about 8 tests.
+
+<Image src={crashFinder} alt="The crash finder during its first test, with buttons for It worked and It crashed, and a list of mods to look at first." />
+
+Some of your mods are off during the tests, and a bar at the bottom of the window reminds you. The app puts your setup back at the end, or when you choose **Stop and restore my mods**. If no single mod is the cause, the app says so. The crash may then need two mods together, or have nothing to do with mods.
+
+## A mod doesn't do anything
+
+- Restart the game. Switches and settings apply at the next start.
+- Run **Check my setup** to see whether the mod needs another mod or a newer FableExt.
+- Look at **File conflicts** to see whether another mod changes the same file.
+
+Codes such as `FX-E304` are explained in the [error catalog](/reference/error-codes/).
+
+## Back up your saves
+
+The app can back up the data that mods keep about your saves. **The game's own saves are not included** until you choose the folder where *Fable* keeps them. Restoring a backup first makes a copy of the files it replaces.
+
+## Get help
+
+The app can make a support report for you to share. Read it before you post it, then see [Getting help](/getting-started/help/).

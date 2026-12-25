@@ -1,0 +1,49 @@
+---
+title: Save and share loadouts
+description: Save sets of Fable (2027) mods, switch between them, send one to a friend as a code, and back up your whole setup.
+---
+
+import { Image } from 'astro:assets';
+import loadouts from '../../../assets/mod-manager/loadouts.png';
+
+:::note[Not released yet]
+[Fable Mod Manager](/mod-manager/) can't be downloaded yet. This page describes the version being prepared, so details may change.
+:::
+
+A loadout remembers which mods are on, their load order and their settings. You can keep several, such as one for exploring and one for combat.
+
+<Image src={loadouts} alt="The Loadouts page: a box to name and save a loadout, and a saved loadout called Exploration with buttons to preview, share and delete it." />
+
+## Save a loadout and switch to it
+
+1. On the **Loadouts** page, type a name and choose **Save loadout**.
+2. To use a loadout later, open its preview. It shows what will change.
+3. Choose **Apply loadout**. It takes effect the next time you start the game.
+
+**Undo last loadout** takes you back to the setup you had before.
+
+## Share a loadout with a friend
+
+Choose **Share** beside a loadout to copy its code, then paste the code into a message. You don't need an account, and nothing is stored online, because the code itself holds the loadout.
+
+The code contains the names and versions of the mods, their order and settings, and which ones are on. It doesn't contain the mods. If you saved links to where you got them, you can include those too.
+
+A loadout with many mods makes a long code, which may not fit in one chat message. In that case, paste it into a text file and send that.
+
+## Use a friend's code
+
+1. On the **Loadouts** page, paste the code and choose **Add loadout**. Your own setup doesn't change yet.
+2. Open the preview to see which mods you are missing.
+3. Download those mods yourself and [add them to the app](/mod-manager/setup/#add-a-mod).
+4. Apply the loadout.
+
+Links in a code come from the person who made it, and nobody has checked them. The app shows the full address before it opens one. Open it only if you trust the site.
+
+## Back up your whole setup
+
+The app can save your mods, their order, settings and links, and your loadouts as one file. Use it to keep a copy or to move to a new PC. It doesn't include your saves; see [Back up your saves](/mod-manager/fix-a-problem/#back-up-your-saves).
+
+- **To make a backup,** open **Settings**, find **Storage** and choose **Back up my whole setup**. The app shows where it saved the file.
+- **To restore it,** choose **Restore whole setup…** in the same place and pick the file. You first see what will be installed. New mods are switched off until you apply the restored loadout.
+
+Keep this backup to yourself. It contains other people's mods, and many authors don't allow others to pass their files on.
