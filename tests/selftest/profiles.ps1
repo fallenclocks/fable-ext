@@ -336,6 +336,12 @@ Check 'picture: both lines are found' ([FablexScreenCheck]::Judge((New-Picture 0
 Check 'picture: dimmed lines are found' ([FablexScreenCheck]::Judge((New-Picture 0xB040B0 0x30A030), 100, 100) -eq 'visible')
 Check 'picture: the wrong order is not the panel' ([FablexScreenCheck]::Judge((New-Picture 0x00FF00 0xFF00FF), 100, 100) -eq 'missing')
 Check 'picture: one line is not the panel' ([FablexScreenCheck]::Judge((New-Picture 0xFF00FF 0xFFFFFF), 100, 100) -eq 'missing')
+$sign = New-Picture 0xFF00FF 0x00FF00
+for ($y = 25; $y -lt 49; $y++) { for ($x = 25; $x -lt 49; $x++) { $sign[$y * 100 + $x] = 0xFF00FF } }
+Check 'picture: a magenta sign in the game does not hide the panel' ([FablexScreenCheck]::Judge($sign, 100, 100) -eq 'visible')
+$apart = New-Picture 0xFF00FF 0x808080
+for ($x = 25; $x -lt 45; $x++) { foreach ($y in 15, 16, 17) { $apart[$y * 100 + $x] = 0x00FF00 } }
+Check 'picture: colours that are not below each other are not the panel' ([FablexScreenCheck]::Judge($apart, 100, 100) -eq 'missing')
 Check 'picture: the other half of the screen does not count' ([FablexScreenCheck]::Judge((New-Picture 0xFF00FF 0x00FF00 70), 100, 100) -eq 'missing')
 Check 'picture: one colour everywhere is no picture' ([FablexScreenCheck]::Judge((New-Object 'int[]' 10000), 100, 100) -eq 'unreadable')
 if ($env:OS -eq 'Windows_NT') {

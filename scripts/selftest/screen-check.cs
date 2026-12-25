@@ -3,8 +3,9 @@ using System.Runtime.InteropServices;
 
 /// Looks for FableExt's test panel in a picture of the game window (overlay scenario).
 /// The panel has two lines in colours games hardly use next to each other: magenta above
-/// green (SELFTEST_MARKS in crates/forzatech-bridge/src/overlay_layout.rs). Pictures stay
-/// in memory and only their pixels are counted.
+/// green (SELFTEST_MARKS in crates/forzatech-bridge/src/overlay_layout.rs). Both lines hold
+/// the same letters, so the second is the first again, a line lower. Pictures stay in memory
+/// and only their pixels are counted.
 /// C# 5 only: Windows PowerShell 5.1 compiles this.
 public static class FablexScreenCheck
 {
@@ -51,23 +52,36 @@ public static class FablexScreenCheck
     {
         bool oneColour = true;
         // The panel starts in the top left corner.
-        long magenta = 0, green = 0, magentaRows = 0, greenRows = 0;
+        int right = width / 2, bottom = height / 2;
+        var magenta = new System.Collections.Generic.List<int>();
+        var green = new bool[pixels.Length];
         for (int y = 0; y < height; y++)
         {
             for (int x = 0; x < width; x++)
             {
                 int pixel = pixels[y * width + x] & 0xFFFFFF;
                 if (pixel != (pixels[0] & 0xFFFFFF)) { oneColour = false; }
-                if (y >= height / 2 || x >= width / 2) { continue; }
+                if (y >= bottom || x >= right) { continue; }
                 int r = pixel >> 16, g = (pixel >> 8) & 0xFF, b = pixel & 0xFF;
                 // Relative, because HDR and colour filters change how bright they come out.
-                if (r > 120 && b > 120 && g * 2 < Math.Min(r, b)) { magenta++; magentaRows += y; }
-                if (g > 120 && Math.Max(r, b) * 2 < g) { green++; greenRows += y; }
+                if (r > 120 && b > 120 && g * 2 < Math.Min(r, b)) { magenta.Add(y * width + x); }
+                if (g > 120 && Math.Max(r, b) * 2 < g) { green[y * width + x] = true; }
             }
         }
         if (oneColour) { return "unreadable"; }
         const int Enough = 40;
-        return magenta >= Enough && green >= Enough && magentaRows / magenta < greenRows / green ? "visible" : "missing";
+        // The game's own signs and lights can have either colour anywhere, so count only
+        // magenta with green at one and the same distance below it.
+        for (int lower = 1; lower <= height / 8; lower++)
+        {
+            int pairs = 0;
+            foreach (int at in magenta)
+            {
+                int below = at + lower * width;
+                if (below < green.Length && green[below] && ++pairs >= Enough) { return "visible"; }
+            }
+        }
+        return "missing";
     }
 
     public static void Minimise(IntPtr window) { ShowWindowAsync(window, 6); }
