@@ -1,9 +1,0 @@
-# Default settings for Difficulty Slider.
-# Players change them in the settings menu (F10) or in FableExtMods/_config/difficulty-slider.toml.
-
-[difficulty]
-# "easy", "normal", "hard", "brutal" or "custom"
-preset = "normal"
-# Used by "custom" only. 1.0 is the game's own damage, 2.0 is double.
-damage_dealt = 1.0
-damage_taken = 1.0

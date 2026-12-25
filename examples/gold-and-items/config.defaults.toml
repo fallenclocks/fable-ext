@@ -1,5 +1,0 @@
-# Default settings for Gold and Items Menu.
-# Players override these in FableExtMods/_config/gold-and-items.toml.
-
-# Key that opens the window. A change applies after a restart.
-hotkey = "F7"

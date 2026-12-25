@@ -159,7 +159,7 @@ Items and stats are named by `<namespace>:<name>` strings (lowercase letters, di
 
 ### Damage: dealt or taken
 
-`fablex.player.set_damage_multiplier` only changes the damage the player deals. To change the damage the player takes, or to decide hit by hit, use [`fablex.pipeline("combat.damage")`](/reference/lua/pipeline/). The [Difficulty Slider](/examples/gallery/#difficulty-slider) does both that way. Use one of the two for the damage the player deals, not both.
+`fablex.player.set_damage_multiplier` only changes the damage the player deals. To change the damage the player takes, or to decide hit by hit, use [`fablex.pipeline("combat.damage")`](/reference/lua/pipeline/). Use one of the two for the damage the player deals, not both.
 
 ### When two cheat mods change the same thing
 
@@ -212,7 +212,7 @@ fablex.world.on_time_skipped(function()
 end)
 ```
 
-Widgets that keep their `id` keep their value when you call `set_widgets` again, so `refresh()` can run whenever the list changes. `win:get(id)` reads a value and `win:set(id, value)` changes one without calling `on_change`. A field with a wrong name does nothing, and the log says so. With the overlay off, `fablex.ui.is_available()` is false and the window is never drawn, but the calls still work. See [Overlay windows](/reference/overlay-windows/#lua-mod-windows) for every widget field, and the [Gold and Items Menu](/examples/gallery/#gold-and-items-menu) for a finished mod with a window and tests that press its buttons.
+Widgets that keep their `id` keep their value when you call `set_widgets` again, so `refresh()` can run whenever the list changes. `win:get(id)` reads a value and `win:set(id, value)` changes one without calling `on_change`. A field with a wrong name does nothing, and the log says so. With the overlay off, `fablex.ui.is_available()` is false and the window is never drawn, but the calls still work. See [Overlay windows](/reference/overlay-windows/#lua-mod-windows) for every widget field. To press its buttons from a test, see [`fablex test`](/reference/cli/#fablex-test).
 
 ### Gold
 

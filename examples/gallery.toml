@@ -45,33 +45,6 @@ build = "cmake"
 expect = ["Milestone Herald ready", "Second 1 of play", "Goodbye"]
 
 [[example]]
-dir = "gold-and-items"
-title = "Gold and Items Menu"
-language = "Lua"
-level = "Beginner"
-summary = "Press F7 for a window that gives gold and items. The item list comes from the game, and the tests press its buttons."
-teaches = ["fablex.ui", "fablex.act", "fablex.inventory", "fablex_test.click"]
-expect = ["Gold and Items Menu ready: 6 items, press F7"]
-
-[[example]]
-dir = "difficulty-slider"
-title = "Difficulty Slider"
-language = "Lua"
-level = "Beginner"
-summary = "Easy, Hard, Brutal or custom numbers for the damage the player deals and takes, in the settings menu. Works together with other damage mods."
-teaches = ["config.ui.toml", "visible_when", "fablex.config.on_change", "fablex.pipeline", "fablex_test.value"]
-expect = ["Difficulty normal: you deal x1.00 and take x1.00"]
-
-[[example]]
-dir = "texture-swap"
-title = "Red Guild Cloak"
-language = "Data"
-level = "Start here"
-summary = "Replaces one texture. No code: a picture packed with `fablex texture pack` at the game's own path, which is a placeholder until the game is out."
-teaches = ["assets/", "fablex texture pack", "fablex texture check"]
-tutorial = "/tutorials/first-texture-swap/"
-
-[[example]]
 dir = "lua-timers-and-saves"
 title = "Timers and Saves"
 language = "Lua"

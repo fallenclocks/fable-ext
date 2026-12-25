@@ -24,11 +24,6 @@ ALLOWED: dict[str, str] = {
     "examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml": (
         "7560e3f76a65f8d3a1eb9440b5c4540cc1d4f10bde154d4c65dc18936cae7187"
     ),
-    # Original artwork: examples/texture-swap/src/cloak.png, drawn by a script, exported as
-    # BC1 with mipmaps and packed with `fablex texture pack --srgb`.
-    "examples/texture-swap/assets/Media/Characters/Hero/cloak_diffuse.swatchbin": (
-        "7e571ee18fe77de762b477a890ff04ede093464e76babfd8fbf1faa13d3678fd"
-    ),
 }
 
 FORBIDDEN_SUFFIXES = (
