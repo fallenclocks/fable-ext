@@ -67,8 +67,14 @@ KINDS = {
 
 # Game formats and dumps that must never ship (CLEAN_ROOM.md), plus debug symbols.
 # Handwritten synthetic example data, pinned by the repository guard in ci.yml.
-SDK_ECONOMY_FIXTURE = "examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml"
-SDK_ECONOMY_SHA256 = "7560e3f76a65f8d3a1eb9440b5c4540cc1d4f10bde154d4c65dc18936cae7187"
+SDK_BINARY_EXAMPLES = {
+    "examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml": (
+        "7560e3f76a65f8d3a1eb9440b5c4540cc1d4f10bde154d4c65dc18936cae7187"
+    ),
+    "examples/texture-swap/assets/Media/Characters/Hero/cloak_diffuse.swatchbin": (
+        "7e571ee18fe77de762b477a890ff04ede093464e76babfd8fbf1faa13d3678fd"
+    ),
+}
 
 FORBIDDEN_SUFFIXES = (
     ".pak",
@@ -325,7 +331,7 @@ def check_binaries(
             if kind == "symbols"
             else FORBIDDEN_SUFFIXES
         )
-        if kind in {"sdk", "linux"} and path == SDK_ECONOMY_FIXTURE and sha256(data) == SDK_ECONOMY_SHA256:
+        if kind in {"sdk", "linux"} and SDK_BINARY_EXAMPLES.get(path) == sha256(data):
             continue
         if path.lower().endswith(forbidden):
             report.fail(f"{name}: {path} has a forbidden file type (CLEAN_ROOM.md)")

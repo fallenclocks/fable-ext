@@ -379,11 +379,22 @@ def test_backslash_alias_of_example_is_rejected(tmp_path: Path) -> None:
         vr.read_archive(path)
 
 
-def test_synthetic_example_is_forbidden_in_the_runtime(tmp_path: Path) -> None:
+@pytest.mark.parametrize("path", vr.SDK_BINARY_EXAMPLES)
+def test_synthetic_example_is_forbidden_in_the_runtime(tmp_path: Path, path: str) -> None:
     runtime = runtime_files()
-    runtime[ECONOMY_FIXTURE] = (ROOT / ECONOMY_FIXTURE).read_bytes()
+    runtime[path] = (ROOT / path).read_bytes()
     out = failures(make_release(tmp_path / "rel", runtime=runtime))
-    assert any(f"{ECONOMY_FIXTURE} has a forbidden file type" in f for f in out), out
+    assert any(f"{path} has a forbidden file type" in f for f in out), out
+
+
+@pytest.mark.parametrize("path", vr.SDK_BINARY_EXAMPLES)
+def test_sdk_accepts_only_the_pinned_bytes_of_a_synthetic_example(tmp_path: Path, path: str) -> None:
+    sdk = sdk_files()
+    sdk[path] = (ROOT / path).read_bytes()
+    assert failures(make_release(tmp_path / "good", sdk=sdk)) == []
+    sdk[path] += b"changed"
+    out = failures(make_release(tmp_path / "bad", sdk=sdk))
+    assert any(f"{path} has a forbidden file type" in f for f in out), out
 
 
 @pytest.mark.parametrize(
