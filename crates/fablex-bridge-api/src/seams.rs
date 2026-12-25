@@ -80,7 +80,9 @@ pub const SEAM_COMBAT_DAMAGE: SeamSpec = SeamSpec {
     stability: SeamStability::Experimental,
     context: &[
         "attacker",
+        "attacker_is_player",
         "defender",
+        "defender_is_player",
         "damage_kind",
         "base_damage",
         "is_critical",

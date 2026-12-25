@@ -205,6 +205,7 @@ pub fn install(folders: &Folders, parts: &BTreeSet<Part>) -> Result<(), String> 
         let ids = ["real.hero_vtable", "real.show_vtable"];
         add_script(folders, "vtable", &ids, VTABLE)?;
     }
+    add_script(folders, "own_values", &[], OWN_VALUES)?;
     add_script(folders, "double_damage", &["real.damage"], DOUBLE_DAMAGE)
 }
 
@@ -231,6 +232,15 @@ const DOUBLE_DAMAGE: &str = r#"
 fablex.addr.hook("real.damage", function(args, original)
   return original(args[1] * 2)
 end)
+"#;
+
+/// Changes values that the ID table's `pipelines` block feeds. It names no function.
+const OWN_VALUES: &str = r#"
+assert(fablex.has("pipeline.economy.price") and fablex.has("pipeline.combat.damage"))
+fablex.pipeline("economy.price"):multiply(function(ev)
+  if ev.item_id == "7" then return 0.5 end
+end)
+fablex.pipeline("combat.damage"):add(function(ev) return ev.base_damage * 2 end)
 "#;
 
 fn add_mod(folders: &Folders, id: &str, more: Value) -> Result<PathBuf, String> {
@@ -284,6 +294,15 @@ fn id_table(folders: &Folders) -> Value {
             "game.save_game": function(0x25, &["int"], "int"),
             "game.load_game": function(0x26, &["int"], "int"),
             "game.world_loaded": function(0x27, &[], "void"),
+            "real.price": function(0x28, &["ptr", "int"], "int"),
+            "real.hurt": function(0x29, &["ptr", "f32"], "f32"),
+        },
+        "pipelines": {
+            "economy.price": [{
+                "function": "real.price", "value": "return",
+                "context": { "item_id": { "arg": 1, "as": "item" } },
+            }],
+            "combat.damage": [{ "function": "real.hurt", "value": { "arg": 1 } }],
         },
         "save_folder": { "path": folders.save_root(), "files": SAVE_NAMES },
         "builds": {},
@@ -403,6 +422,8 @@ pub mod play {
         i64::from(loaded.is_ok())
     });
     marked!(world_loaded, "0x27", (), {});
+    marked!(price, "0x28", (_shop: u64, item: i32) -> i32, { item * 10 });
+    marked!(hurt, "0x29", (_who: u64, amount: f32) -> f32, { amount });
 
     /// A table of code addresses, so its bytes depend on where the EXE is loaded.
     static HERO_VTABLE: [extern "C" fn(f32) -> f32; 2] = [damage, damage];
@@ -421,6 +442,13 @@ pub mod play {
     fn hit(amount: f32) -> f32 {
         let damage: extern "C" fn(f32) -> f32 = std::hint::black_box(damage);
         damage(amount)
+    }
+
+    /// What two items cost and how much a blow of 10 hurts, called as in [`hit`].
+    fn values() -> (i32, i32, f32) {
+        let price: extern "C" fn(u64, i32) -> i32 = std::hint::black_box(price);
+        let hurt: extern "C" fn(u64, f32) -> f32 = std::hint::black_box(hurt);
+        (price(0, 7), price(0, 8), hurt(0, 10.0))
     }
 
     /// The game being played, and everything that went wrong so far.
@@ -581,9 +609,21 @@ pub mod play {
             self.expect(dealt == 20.0, || {
                 format!("the mod doubles damage, but 10 became {dealt} on the frame thread")
             });
+            let changed = (35, 80, 30.0);
+            let found = values();
+            self.expect(found == changed, || {
+                format!("a mod changes values to {changed:?}, but they are {found:?}")
+            });
             if !self.has(Part::SecondThread) {
                 return Ok(());
             }
+            // No frame runs meanwhile, so Lua is never busy.
+            let found = self.game_call(values)?;
+            self.expect(found == changed, || {
+                format!(
+                    "second-thread: a mod changes values to {changed:?}, but they are {found:?}"
+                )
+            });
             const HITS: usize = 60;
             let fight = std::thread::spawn(|| {
                 let one = |_| {

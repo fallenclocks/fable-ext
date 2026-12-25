@@ -859,15 +859,17 @@ typedef struct FablexInputEvent {
  * # Threading contract
  *
  * All plugin lifecycle callbacks (`fablex_plugin_entry`, `on_register`, `on_world_pre_init`,
- * `on_world_ready`, `on_tick`, `on_unload`), event subscribers, pipeline callbacks, lease
- * callbacks, frame tasks, timers, and save/load events run on FableExt's **frame thread**
+ * `on_world_ready`, `on_tick`, `on_unload`), event subscribers, lease callbacks, frame tasks,
+ * timers, and save/load events run on FableExt's **frame thread**
  * (one callback at a time). Do not rely on which OS thread the frame thread is: it is the
  * game's update thread when the ID table has `game.update`, else the one that calls DX12
  * `Present`.
  *
  * Native function hook detours installed via `hook_install` run on **whichever game thread calls
  * the hooked function**, which may be a worker or simulation thread concurrently with the frame
- * thread.
+ * thread. Pipeline callbacks do too, when the game works the value out: one pipeline callback
+ * at a time, but possibly while another callback of the plugin runs on the frame thread. The game
+ * waits for the answer.
  *
  * **Calling host functions off the frame thread:** `log`, `resolve_id`, `resolve_field`,
  * `get_build_info`, `get_config_toml`, `has_capability`, `query_interface`, `query_domain`,

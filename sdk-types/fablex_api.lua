@@ -990,6 +990,13 @@ function fablex.has(name) end
 
 ---Returns a phase-ordered value pipeline handle for `seam` (for example `"economy.price"` or `"combat.damage"`).
 ---Additive, Multiplicative, and Clamp handlers compose in canonical phase order independently of load order.
+---Handlers run when the game works the value out, if `fablex.has("pipeline." .. seam)` is true on this build.
+---The game can do that on any of its threads and waits for the answer, so only work with `ev` and with values you
+---already have, and leave the rest to `fablex.after(0, fn)`. A field of `ev` that this build does not know is nil.
+---`economy.price`: `base_price`, `shop_id`, `item_id`, `is_buying`, `reputation_modifier`.
+---`economy.property_income`: `base_amount`, `property_id`, `settlement_id`, `is_wage`.
+---`economy.job_reward`: `base_gold`, `job_id`, `quality_tier`.
+---`combat.damage`: `base_damage`, `attacker`, `attacker_is_player`, `defender`, `defender_is_player`, `damage_kind`, `is_critical`.
 ---@param seam string
 ---@return FablexPipeline
 function fablex.pipeline(seam) end
@@ -1227,8 +1234,10 @@ function FablexWorld.time_of_day() end
 ---@field to_hours number Clock after the jump
 ---@field reason "sleep"|"wait"|"fast_travel"|"other"
 
----Calls `fn` on the next tick after each clock jump (sleeping, waiting, fast travel).
----Normal passing of time is not reported. Same as fablex.events.on("world.time_skipped", fn);
+---Calls `fn` after each clock jump (sleeping, waiting, fast travel). In the game, that is
+---about half a second after the clock is back at its normal speed, so a night that passes as a
+---quick time lapse is one call. There the reason is "other": the clock does not say why it
+---jumped. Normal passing of time and loading a save are not reported. Same as fablex.events.on("world.time_skipped", fn);
 ---returns the subscription ID for fablex.events.off.
 --- Stability: Preview until verified in game (see stability policy).
 ---@param fn fun(ev: FablexTimeSkip)

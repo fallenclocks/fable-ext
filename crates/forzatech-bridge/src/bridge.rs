@@ -64,6 +64,8 @@ pub struct ForzaTechBridge {
     /// Set once per bridge, when the ID table has gameplay recipes that work on this build.
     gameplay: std::sync::OnceLock<InstalledGameplay>,
     records: std::sync::OnceLock<InstalledRecords>,
+    /// Seams the ID table feeds on this build, such as `economy.price`.
+    fed_seams: std::sync::OnceLock<Vec<&'static str>>,
     #[cfg(all(windows, target_arch = "x86_64"))]
     win32: Option<WindowsRuntime>,
 }
@@ -117,6 +119,7 @@ impl ForzaTechBridge {
             next_callback_id: AtomicU64::new(1),
             gameplay: std::sync::OnceLock::new(),
             records: std::sync::OnceLock::new(),
+            fed_seams: std::sync::OnceLock::new(),
             #[cfg(all(windows, target_arch = "x86_64"))]
             win32,
         }
@@ -132,6 +135,12 @@ impl ForzaTechBridge {
     /// Installs the reader of residents and settlements, like [`Self::install_gameplay`].
     pub fn install_records(&self, records: Box<dyn WorldRecords>) -> bool {
         self.records.set(InstalledRecords(records)).is_ok()
+    }
+
+    /// Says which value pipeline seams get values from the game on this build, so that each
+    /// is reported as the capability `pipeline.<seam>`. Works like [`Self::install_gameplay`].
+    pub fn install_fed_seams(&self, seams: Vec<&'static str>) -> bool {
+        self.fed_seams.set(seams).is_ok()
     }
 
     /// Returns the active [`BridgeConfig`].
@@ -354,12 +363,18 @@ impl EngineBridge for ForzaTechBridge {
         Some(self)
     }
 
-    /// One `actuator.<name>` flag for each actuator the installed gameplay functions carry out.
+    /// One `actuator.<name>` flag for each actuator the installed gameplay functions carry
+    /// out, and one `pipeline.<seam>` flag for each seam that gets values from the game.
     fn capabilities(&self) -> CapabilitySet {
-        self.supported_actuators()
+        let mut caps: CapabilitySet = self
+            .supported_actuators()
             .into_iter()
             .map(ActuatorKind::capability_name)
-            .collect()
+            .collect();
+        for seam in self.fed_seams.get().into_iter().flatten() {
+            caps.insert(format!("pipeline.{seam}"));
+        }
+        caps
     }
 
     fn query_actuators(&self) -> Option<&dyn ActuatorBridge> {

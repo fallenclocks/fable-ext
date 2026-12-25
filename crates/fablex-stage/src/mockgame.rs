@@ -55,9 +55,84 @@ pub const MOCK_GAME_HOURS_PER_SECOND: f64 = 1.0 / 60.0;
 /// `fablex.world.on_time_skipped` handlers run in every session.
 pub const MOCK_SLEEP_AFTER_FRAMES: u64 = 30;
 
+/// The mock game has two hits and one price worked out this many frames after
+/// `on_world_ready`, so that `fablex.pipeline` handlers run in every session.
+pub const MOCK_VALUES_AFTER_FRAMES: u64 = 35;
+
 /// With [`MockOptions::save_reload`], the mock player saves this many frames after
 /// `on_world_ready` and loads that save right away. A shorter session does it on its last frame.
 pub const MOCK_SAVE_AFTER_FRAMES: u64 = 60;
+
+/// Has the mods change two hits and one price, as the game would. Values that no mod wants
+/// are not worked out.
+fn play_values(host: &ScriptHost, frame: u64) {
+    use fablex_bridge_api::HookValue;
+    const PLAYER: i64 = fablex_addrlib::mockworld::PLAYER_ADDRESS as i64;
+    const BANDIT: i64 = fablex_addrlib::mockworld::NPC_ADDRESS as i64;
+    let hit = |attacker: i64, defender: i64, damage: f64| {
+        vec![
+            ("attacker", HookValue::Int(attacker)),
+            ("attacker_is_player", HookValue::Bool(attacker == PLAYER)),
+            ("defender", HookValue::Int(defender)),
+            ("defender_is_player", HookValue::Bool(defender == PLAYER)),
+            ("damage_kind", HookValue::String("melee".to_owned())),
+            ("is_critical", HookValue::Bool(false)),
+            ("base_damage", HookValue::Float(damage)),
+        ]
+    };
+    let price = vec![
+        ("shop_id", HookValue::String("1".to_owned())),
+        (
+            "item_id",
+            HookValue::String("fable:health_potion".to_owned()),
+        ),
+        ("is_buying", HookValue::Bool(true)),
+        ("base_price", HookValue::Int(100)),
+    ];
+    let values = [
+        (
+            "the player hits a bandit",
+            "combat.damage",
+            10.0,
+            hit(PLAYER, BANDIT, 10.0),
+        ),
+        (
+            "a bandit hits the player",
+            "combat.damage",
+            8.0,
+            hit(BANDIT, PLAYER, 8.0),
+        ),
+        (
+            "the player buys a health potion",
+            "economy.price",
+            100.0,
+            price,
+        ),
+    ];
+    for (what, seam, base, context) in values {
+        // `--no-gameplay` is a build that does not feed the values.
+        let fed = host.engine_bridge().capabilities();
+        if !fed.has(&format!("pipeline.{seam}")) || !host.pipelines().is_wanted(seam) {
+            continue;
+        }
+        let data = context
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
+        let Some(outcome) = crate::value_feeds::evaluate(host, seam, base, data) else {
+            continue;
+        };
+        match outcome.vetoed {
+            Some((mod_id, reason)) => {
+                say!("  mock   [{frame:>4}] {what}: {seam} refused by {mod_id} ({reason})");
+            }
+            None => say!(
+                "  mock   [{frame:>4}] {what}: {seam} {base} -> {}",
+                outcome.value
+            ),
+        }
+    }
+}
 
 /// Lists Lua mod windows once the world is ready.
 fn print_windows(overlay: &fablex_bridge_api::OverlayUiRegistry) {
@@ -956,6 +1031,8 @@ fn mock_fixture() -> Arc<MockEngineBridge> {
             .with_capabilities([
                 fablex_bridge_api::CAPABILITY_LEASE_AI_PAUSE,
                 fablex_bridge_api::CAPABILITY_LEASE_EQUIPMENT_HIDE,
+                "pipeline.combat.damage",
+                "pipeline.economy.price",
             ])
             .with_mock_actuators()
             .with_mock_content()
@@ -1715,6 +1792,9 @@ fn run_with_mods(
             if let Some(ref rec) = recording_bridge {
                 rec.record_frame(frame, options.dt_seconds);
             }
+            if frame == u64::from(options.world_ready_frame) + MOCK_VALUES_AFTER_FRAMES {
+                play_values(&host, frame);
+            }
             let fr = host.run_frame(options.dt_seconds);
             for ev in fr.events.iter().filter(|_| !options.watch) {
                 if let fablex_script::FrameEvent::ModSuspended { mod_id, cause, .. } = ev {
@@ -2197,6 +2277,38 @@ mod tests {
             vec![dir],
             &["window shown=true", "slept 8 h (sleep), day 1"],
         );
+        o.frames = 40;
+        let report = run(&o);
+        assert!(report.passed(), "{report:?}");
+    }
+
+    #[test]
+    fn mock_hits_and_prices_go_through_the_mods() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = lua_mod(
+            tmp.path(),
+            "easy_mode",
+            r#"
+            assert(fablex.has("pipeline.combat.damage") and fablex.has("pipeline.economy.price"))
+            local damage = fablex.pipeline("combat.damage")
+            damage:multiply(function(ev)
+              if ev.defender_is_player then return 0.5 end
+              if ev.attacker_is_player then return 2 end
+            end)
+            damage:after(function(ev, result)
+              fablex.log.info(string.format("hit %.0f became %.0f", ev.base_damage, result.value))
+            end)
+            fablex.pipeline("economy.price"):override(function(ev)
+              fablex.log.info("price of " .. ev.item_id .. " was " .. ev.base_price)
+            end, { weak = true })
+            "#,
+        );
+        let expect = [
+            "hit 10 became 20",
+            "hit 8 became 4",
+            "price of fable:health_potion was 100",
+        ];
+        let mut o = opts(vec![dir], &expect);
         o.frames = 40;
         let report = run(&o);
         assert!(report.passed(), "{report:?}");

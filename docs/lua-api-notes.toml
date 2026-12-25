@@ -671,7 +671,7 @@ end
 errors = "Raises an error if `fn` is not a function. Works when the clock is not mapped too; it then never fires."
 example = '''
 fablex.world.on_time_skipped(function(ev)
-  if ev.reason == "sleep" then
+  if ev.hours >= 6 then
     fablex.player.set_health(fablex.player.get_max_health())
   end
 end)

@@ -246,3 +246,97 @@ fn console_trace_command_enables_and_prints_pipeline_traces() {
         view.lines.iter().map(|l| &l.text).collect::<Vec<_>>()
     );
 }
+
+/// The game works a value out on its own threads, and waits for the answer.
+#[test]
+fn a_game_value_is_changed_on_any_thread_and_never_waits_for_long() {
+    let host = Arc::new(ScriptHost::with_mock_bridge());
+    host.load_inline_mod(
+        "sale",
+        "scripts/main.lua",
+        r#"
+        fablex.pipeline("economy.price"):multiply(function(ev)
+            lease_ok = pcall(fablex.leases.acquire, { kind = "tag", tag = "x" })
+            return 2
+        end)
+        "#,
+        None,
+        None,
+    )
+    .unwrap();
+    host.run_frame(0.016);
+    let ask = {
+        let host = Arc::clone(&host);
+        move || {
+            host.evaluate_game_value("economy.price", 25.0, &price_context())
+                .map(|o| o.value)
+        }
+    };
+    assert_eq!(ask(), Some(50.0));
+    let on_other = ask.clone();
+    assert_eq!(std::thread::spawn(on_other).join().unwrap(), Some(50.0));
+    assert_eq!(
+        host.eval_json_in_mod("sale", "t", "return lease_ok")
+            .unwrap(),
+        serde_json::json!(false)
+    );
+
+    // While the frame thread is inside Lua, the game goes on with its own value.
+    let asked = Arc::new(std::sync::Mutex::new(None));
+    let result = Arc::clone(&asked);
+    let _ = host.pipelines().register(
+        "blocker",
+        "combat.damage",
+        fablex_scene::PipelineCallback::Add(Arc::new(move |_, _| {
+            let ask = ask.clone();
+            *result.lock().unwrap() = Some(std::thread::spawn(ask).join().unwrap());
+            None
+        })),
+    );
+    let _ = host.evaluate_game_value("combat.damage", 1.0, &price_context());
+    assert_eq!(*asked.lock().unwrap(), Some(None));
+    let (logs, _) = host.logs_since(0);
+    let skipped = logs.iter().filter(|l| l.message.contains("FX-W414"));
+    assert_eq!(skipped.count(), 1);
+}
+
+#[test]
+fn a_seam_without_values_is_named_in_the_log_once() {
+    let bridge = MockEngineBridge::new().with_capabilities(["pipeline.combat.damage"]);
+    let host = ScriptHost::new(ScriptHostOptions {
+        engine_bridge: Arc::new(bridge) as Arc<dyn EngineBridge>,
+        ..Default::default()
+    });
+    let lua = r#"
+        for _ = 1, 3 do
+            for _, seam in ipairs({ "combat.damage", "combat.damge", "economy.price" }) do
+                fablex.pipeline(seam):add(function() return 1 end)
+            end
+        end
+    "#;
+    host.load_inline_mod("typo", "scripts/main.lua", lua, None, None)
+        .unwrap();
+    let (logs, _) = host.logs_since(0);
+    let logs: Vec<_> = logs.iter().map(|l| (l.level, &*l.message)).collect();
+    assert_eq!(logs.len(), 2, "{logs:?}");
+    assert!(logs[0].0 == "warn" && logs[0].1.contains("combat.damge"));
+    assert!(logs[0].1.contains("combat.damage, economy.job_reward"));
+    assert!(logs[1].0 == "info" && logs[1].1.contains("economy.price"));
+}
+
+/// Authors read the names of the `ev` fields there.
+#[test]
+fn the_reference_page_names_every_field_of_every_seam() {
+    let page = include_str!("../../../docs/src/content/docs/reference/lua/pipeline.md");
+    for spec in fablex_bridge_api::seams::BUILTIN_SEAMS {
+        let line = page
+            .lines()
+            .find(|l| l.contains(&format!("`{}`:", spec.id)));
+        let line = line.unwrap_or_else(|| panic!("{} is not on the page", spec.id));
+        let start = line.find(&format!("`{}`:", spec.id)).unwrap();
+        let rest = &line[start..];
+        for key in spec.context {
+            assert!(rest.contains(&format!("`{key}`")), "{} {key}", spec.id);
+        }
+    }
+}

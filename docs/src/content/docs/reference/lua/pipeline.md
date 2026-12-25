@@ -15,7 +15,7 @@ Phase-ordered value pipelines for composable numbers (`Validate -> BaseOverride 
 fablex.pipeline(seam) -> FablexPipeline
 ```
 
-Returns a phase-ordered value pipeline handle for `seam` (for example `"economy.price"` or `"combat.damage"`). Additive, Multiplicative, and Clamp handlers compose in canonical phase order independently of load order.
+Returns a phase-ordered value pipeline handle for `seam` (for example `"economy.price"` or `"combat.damage"`). Additive, Multiplicative, and Clamp handlers compose in canonical phase order independently of load order. Handlers run when the game works the value out, if `fablex.has("pipeline." .. seam)` is true on this build. The game can do that on any of its threads and waits for the answer, so only work with `ev` and with values you already have, and leave the rest to `fablex.after(0, fn)`. A field of `ev` that this build does not know is nil. `economy.price`: `base_price`, `shop_id`, `item_id`, `is_buying`, `reputation_modifier`. `economy.property_income`: `base_amount`, `property_id`, `settlement_id`, `is_wage`. `economy.job_reward`: `base_gold`, `job_id`, `quality_tier`. `combat.damage`: `base_damage`, `attacker`, `attacker_is_player`, `defender`, `defender_is_player`, `damage_kind`, `is_critical`.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |

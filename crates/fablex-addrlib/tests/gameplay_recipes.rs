@@ -812,3 +812,37 @@ fn fields_that_recipes_write_need_two_signatures() {
         .written_fields_without_cross_check()
         .contains(&"player.gold".to_owned()));
 }
+
+/// The table gives only a clock. The jump comes from watching it.
+#[test]
+fn a_mapped_clock_reports_its_jumps() {
+    let clock = json!({ "world.game_time_hours": {
+        "kind": "field", "object": [PLAYER], "field": "player.gold", "divide": 3600
+    } });
+    let game = FakeGame::new(json!({ "functions": clock }));
+    let table = game.gameplay().0.unwrap();
+    let hour = |h: i64| game.set("player.gold", FieldValue::Int(h * 3600));
+    let settle = || std::thread::sleep(std::time::Duration::from_millis(600));
+
+    hour(30);
+    assert!(table.take_time_skips().is_empty());
+    hour(38);
+    assert!(table.take_time_skips().is_empty(), "it may still be moving");
+    settle();
+    let skips = table.take_time_skips();
+    assert_eq!(skips.len(), 1, "{skips:?}");
+    assert_eq!((skips[0].from_hours, skips[0].to_hours), (30.0, 38.0));
+    assert!(table.take_time_skips().is_empty());
+
+    // Another save, with and without a menu in between.
+    game.set_singleton(0);
+    assert!(table.take_time_skips().is_empty());
+    game.set_singleton(PLAYER_ADDRESS);
+    hour(60);
+    table.take_time_skips();
+    table.forget_time_skips();
+    hour(90);
+    table.take_time_skips();
+    settle();
+    assert!(table.take_time_skips().is_empty());
+}

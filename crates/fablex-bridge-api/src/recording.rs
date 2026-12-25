@@ -688,6 +688,12 @@ impl<B: EngineBridge + ?Sized> GameplayBridge for RecordingBridge<B> {
         });
         skips
     }
+
+    fn forget_time_skips(&self) {
+        if let Some(gp) = self.inner.query_gameplay() {
+            gp.forget_time_skips();
+        }
+    }
 }
 
 impl<B: EngineBridge + ?Sized> RecordingBridge<B> {

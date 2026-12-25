@@ -926,6 +926,13 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          function fablex.has(name) end\n\n\
          ---Returns a phase-ordered value pipeline handle for `seam` (for example `\"economy.price\"` or `\"combat.damage\"`).\n\
          ---Additive, Multiplicative, and Clamp handlers compose in canonical phase order independently of load order.\n\
+         ---Handlers run when the game works the value out, if `fablex.has(\"pipeline.\" .. seam)` is true on this build.\n\
+         ---The game can do that on any of its threads and waits for the answer, so only work with `ev` and with values you\n\
+         ---already have, and leave the rest to `fablex.after(0, fn)`. A field of `ev` that this build does not know is nil.\n\
+         ---`economy.price`: `base_price`, `shop_id`, `item_id`, `is_buying`, `reputation_modifier`.\n\
+         ---`economy.property_income`: `base_amount`, `property_id`, `settlement_id`, `is_wage`.\n\
+         ---`economy.job_reward`: `base_gold`, `job_id`, `quality_tier`.\n\
+         ---`combat.damage`: `base_damage`, `attacker`, `attacker_is_player`, `defender`, `defender_is_player`, `damage_kind`, `is_critical`.\n\
          ---@param seam string\n\
          ---@return FablexPipeline\n\
          function fablex.pipeline(seam) end\n\n\

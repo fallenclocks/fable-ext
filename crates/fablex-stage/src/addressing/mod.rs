@@ -1363,7 +1363,9 @@ impl Addressing for AddressingHost {
         self.validate_target(target)?;
         let mut guard = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
         let state = &mut *guard;
-        if let Some(seam) = state.reserved_seams.get(&target) {
+        // No mod can have this name: a mod ID has no dot.
+        let feeds_seams = mod_id == fablex_addrlib::VALUE_FEED_OWNER;
+        if let Some(seam) = state.reserved_seams.get(&target).filter(|_| !feeds_seams) {
             return Err(HookError::Conflict {
                 target,
                 owner: format!(

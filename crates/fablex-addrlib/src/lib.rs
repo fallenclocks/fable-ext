@@ -32,6 +32,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod clock;
 pub mod error;
 pub mod explore;
 pub mod gameplay;
@@ -47,6 +48,7 @@ pub mod resolver;
 pub mod signature;
 pub mod table;
 pub mod testing;
+pub mod values;
 
 /// Finding candidate functions and proposing signatures (from Sledgehammer).
 #[cfg(feature = "patch-tools")]
@@ -106,4 +108,8 @@ pub use table::{
     BuildEntry, FieldSpec, FunctionPrototype, IdEntry, IdKind, IdTable, IdTier, ParamType, PathArg,
     PathEncoding, ReturnType, SaveFolder, SuccessReturn, TableReadReport, ID_TABLE_FORMAT,
     ID_TABLE_READER_LEVEL, MAX_PATH_ARG_INDEX, MAX_SCRIPT_HOOK_ARGS,
+};
+pub use values::{
+    ContextSource, ValueBindings, ValueDecision, ValueFeed, ValueLaw, ValuePlace, ValueRecipe,
+    VALUE_FEED_OWNER,
 };

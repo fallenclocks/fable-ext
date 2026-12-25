@@ -262,6 +262,29 @@ fn expect_fn(func_name: &str, vals: &[Value], index: usize) -> LuaResult<Functio
     }
 }
 
+/// What to log when nothing in the game gives `seam` a value: a mistyped name, or a build
+/// whose ID table does not have it. Handlers are taken all the same.
+fn unfed_seam(host: &HostShared, seam: &str) -> Option<(&'static str, String)> {
+    if host.pipelines.seam_spec(seam).is_none() {
+        let known = host.pipelines.known_seams().join(", ");
+        return Some((
+            "warn",
+            format!(
+                "fablex.pipeline(\"{seam}\"): the game has no value of that name, so its handlers never run (it has {known})"
+            ),
+        ));
+    }
+    let fed = host.engine_bridge.capabilities();
+    (!fed.has(&format!("pipeline.{seam}"))).then(|| {
+        (
+            "info",
+            format!(
+                "fablex.pipeline(\"{seam}\"): this game build does not give FableExt this value yet, so its handlers do not run"
+            ),
+        )
+    })
+}
+
 /// Builds the `fablex.pipeline(seam)` function.
 pub(crate) fn build_pipeline_function(
     vm: &Arc<ModVmHandle>,
@@ -269,6 +292,8 @@ pub(crate) fn build_pipeline_function(
 ) -> LuaResult<Function> {
     let weak_vm = Arc::downgrade(vm);
     let host_outer = Arc::clone(host);
+    // Seams this mod was already told about.
+    let told = std::sync::Mutex::new(std::collections::BTreeSet::new());
     vm.lua.create_function(move |lua, seam: String| {
         if !is_valid_seam_id(&seam) {
             return Err(pipe_err(
@@ -279,6 +304,15 @@ pub(crate) fn build_pipeline_function(
             ));
         }
         let vm_ref = weak_vm.upgrade().ok_or_else(vm_gone)?;
+        if let Some((level, message)) = unfed_seam(&host_outer, &seam) {
+            let new = told
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(seam.clone());
+            if new {
+                host_outer.record_log(&vm_ref.mod_id, level, message);
+            }
+        }
         let seam_tbl = lua.create_table()?;
         seam_tbl.raw_set("seam", seam.as_str())?;
 

@@ -299,7 +299,7 @@ A field ID looks like this. Its stored per-build value is the offset, not an RVA
 
 **A field that mods can write needs two different signatures.** With one, nothing notices when an update makes it match an instruction that reads another field, and a mod then writes to the wrong place. With two, the ID counts as broken when they disagree. Find another instruction that reads the field, best in another function, and add `--also <its RVA>` to the command above (repeat it for more). Don't use two copies of the same small function: an update changes them together.
 
-`readiness`, `record-evidence` and `verify-release` refuse a table where a [gameplay recipe](#gameplay-recipes) can change the game through a field with one signature. That covers the fields of setters, `items` and `stats`, and every pointer field on the way to the object. Fields that recipes only read, and fields that only `fablex.addr.write_field` uses, are not checked. Give those two signatures as well when you can.
+`readiness`, `record-evidence` and `verify-release` refuse a table where a [gameplay recipe](#gameplay-recipes) can change the game through a field with one signature. That covers the fields of setters, `items` and `stats`, the `field` of a [value recipe](#prices-damage-and-other-values), and every pointer field on the way to the object. Fields that recipes only read, and fields that only `fablex.addr.write_field` uses, are not checked. Give those two signatures as well when you can.
 
 ### Globals (`data` IDs)
 
@@ -355,11 +355,79 @@ Each recipe is on or off by itself. The tools refuse a table with a recipe that 
 
 The same recipes turn on three [game actions](/reference/contracts/#actuators-fablexact), for scripts, native plugins and quest graphs. `fablex.act.spawn_item` needs `inventory.add_item`, `fablex.act.modify_stat` needs `stats.set`, and `fablex.act.adjust_gold` needs `fable:gold` in `items` and a way to add and remove it. A single `field` entry for gold is enough for that.
 
-What recipes cannot do yet: change something from inside a game function (scaling damage as it is dealt, for example), or need more than one call. A setting such as god mode is written once, so a game that builds a new player object after a load may forget it.
+**Time skips come from the clock.** With `world.game_time_hours`, `fablex.world.on_time_skipped` works too. FableExt watches the clock while a mod listens. When it moves on by a quarter of an hour or more, faster than 600 times real time, that is a skip. The event comes once, about half a second after the clock is back at its normal speed, so a night that passes as a quick time lapse is one skip. The clock does not say why it jumped, so the `reason` is `other`. A clock that goes back means another save.
+
+What these recipes cannot do yet: need more than one call. To change a value while the game works it out, such as damage or a price, use a [value recipe](#prices-damage-and-other-values). A setting such as god mode is written once, so a game that builds a new player object after a load may forget it.
 
 :::caution[Nobody checks a recipe's meaning]
 A recipe with the right types and the wrong function passes every check here. Try each one in the game before it ships, as you would a [prototype](#lua-fablexaddr).
 :::
+
+## Prices, damage and other values
+
+Mods change prices, damage, rent and job pay with [`fablex.pipeline`](/reference/lua/pipeline/). The optional `pipelines` block says which game functions work those values out. FableExt then hooks them itself, and mods need no ID of their own.
+
+```json nocheck
+"pipelines": {
+  "economy.price": [
+    {
+      "function": "shop.price_of",
+      "value": "return",
+      "context": {
+        "shop_id": { "arg": 0, "read": { "field": "shop.id", "as": "id" } },
+        "item_id": { "arg": 1, "as": "item" },
+        "is_buying": { "arg": 2 }
+      }
+    }
+  ],
+  "combat.damage": [
+    {
+      "function": "character.apply_damage",
+      "value": { "arg": 1 },
+      "context": {
+        "defender": { "arg": 0 },
+        "defender_is_player": { "arg": 0, "is": ["world.player_singleton"] }
+      }
+    }
+  ]
+}
+```
+
+The IDs above are made up. The block is keyed by value. Each has a list of recipes, because the game may have one function for buying and another for selling:
+
+| Value | Context keys | Can be refused |
+| :-- | :-- | :-- |
+| `economy.price` | `shop_id`, `item_id`, `is_buying`, `reputation_modifier` | Yes |
+| `economy.property_income` | `property_id`, `settlement_id`, `is_wage` | No |
+| `economy.job_reward` | `job_id`, `quality_tier` | No |
+| `combat.damage` | `attacker`, `attacker_is_player`, `defender`, `defender_is_player`, `damage_kind`, `is_critical` | Yes |
+
+The value before any change (`base_price`, `base_damage` and so on) is always there and needs no entry.
+
+- **`function`** is a `function` ID with a `prototype`. It can have one recipe.
+- **`value`** says where the number is: `"return"`, or `{ "arg": 1 }` for an argument, counted from 0. When the argument points to an object that holds the number, add its `field`, and `path` with the `ptr` fields to follow first. The changed number is in the object only during the call. Add `"after": true` when the function fills the object in, so that the number is there only afterwards.
+- **`type`** is the integer type of an `int` argument or return value, `i32` if left out. `divide` works as in a gameplay recipe, for a game that counts in hundredths.
+- **`veto`** is the number that makes the game call the action off, for when a mod refuses it with `validate`. Damage is then `0` if you leave it out. A price stays as it was, and the log says so at the start.
+- **`context`** is what mods can know about the call. Leave out what you have not found: mods then see `nil`.
+
+| A context entry | Gives |
+| :-- | :-- |
+| `{ "arg": 2 }` | The argument itself. An `int` can have a `type`, and `names` to give words to numbers. A `ptr` gives the address, for `fablex.addr.read_field` |
+| `{ "arg": 1, "as": "item" }` | The item's ID from `gameplay.items`, or the game's number as text. Also `flag` for a boolean and `id` for the ID of a record |
+| `{ "arg": 0, "read": { ... } }` | A field of the object the argument points to, written as in [`records`](#residents-and-settlements). For an item, use `"as": "id"` inside `read` and `"as": "item"` beside it |
+| `{ "arg": 0, "is": ["world.player_singleton"] }` | Whether the argument points to that object. The path starts at a `data` ID |
+| `{ "value": true }` | The same value every time, for a function that only sells |
+
+What happens in the game:
+
+- **A function is hooked when the first mod wants its value**, and not before. Without such a mod, the game's code stays as it is. `[safety] block_game_hooks` keeps all of this off.
+- **A value is changed once.** When a price function calls another one from the same list to work out its answer, only the outer result is changed. A hit that sets off another hit counts as two.
+- **Impossible numbers are left alone**, such as a price of `-1` for "not for sale".
+- **The game does not wait long.** It can work a value out on any thread. When other Lua code is running for more than about two milliseconds, that one value stays as the game made it, and the log counts it (`FX-W414`).
+
+`fablex.has("pipeline.economy.price")` tells a mod whether the value comes from the game on this build. The console command `trace economy.price` shows each value and every mod's step, also when no mod changes it. Use it to try a new recipe.
+
+Choose a function that works out the final number for one action. If the game also uses it to draw a price list, mods change what the list shows as well, which is right for prices. If it runs for every object in every frame, look for one closer to the action.
 
 ## Residents and settlements
 

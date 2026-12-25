@@ -185,11 +185,11 @@ After the lifecycle IDs (#141), the week-one gameplay recon (#147) also looks fo
 
 | Seam | What to find | Who needs it |
 | :--- | :--- | :--- |
-| Damage calculation | The function that turns an attack into a final damage number, with attacker, target and damage kind | Damage multipliers, difficulty mods, god mode, combat overhauls |
+| Damage calculation | The function that turns an attack into a final damage number, with attacker, target and damage kind | Damage multipliers, difficulty mods, god mode, combat overhauls. A [value recipe](/reference/address-library/#prices-damage-and-other-values) turns it into `fablex.pipeline("combat.damage")` |
 | Lethal transition | Where an actor goes from "damaged" to "dying", before death is final | Essential NPCs, bleed-out and revive mods, kill cams |
 | Equip change and its reason | The equip/unequip path, and what caused it (player, script, cutscene, death, swap) | Outfit managers, transmog, body frameworks reapplying after a change |
 | Finisher start | The entry point of finishing moves and paired kills | Animation replacers, finisher toggles, photo modes |
 | Per-instance item IDs | Whether each item in an inventory has its own ID, and where it lives | Item enchant and rename mods, per-item co-save data |
 | Indoors flag | How the game knows the player is inside a building or dungeon | Weather and lighting mods, survival needs, camera mods |
 | Actor list for radius queries | The loaded-actor list or spatial grid near the player | Area effects, NPC overhauls, "who is nearby" queries |
-| Game clock and time skips | The in-game clock, day counter, and the sleep, wait and fast-travel paths that jump it | `fablex.world.game_time_hours()` and `fablex.world.on_time_skipped` (#166) |
+| Game clock and time skips | The in-game clock. FableExt works the skips out from it, so the sleep, wait and fast-travel paths are only needed to know the reason | `fablex.world.game_time_hours()` and `fablex.world.on_time_skipped` (#166) |

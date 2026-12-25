@@ -179,10 +179,10 @@ pub(crate) fn in_hook_on_other_thread() -> bool {
 }
 
 /// Marks this thread for [`in_hook_on_other_thread`] until it is dropped.
-struct OtherThreadMark(bool);
+pub(crate) struct OtherThreadMark(bool);
 
 impl OtherThreadMark {
-    fn set(on_other_thread: bool) -> Self {
+    pub(crate) fn set(on_other_thread: bool) -> Self {
         Self(ON_OTHER_THREAD.replace(on_other_thread))
     }
 }
