@@ -23,6 +23,15 @@ export const sidebar = [
     ],
   },
   {
+    label: 'Fable Mod Manager',
+    items: [
+      { label: 'Overview', slug: 'mod-manager' },
+      { label: 'Set up and add mods', slug: 'mod-manager/setup' },
+      { label: 'Save and share loadouts', slug: 'mod-manager/loadouts' },
+      { label: 'Fix a problem', slug: 'mod-manager/fix-a-problem' },
+    ],
+  },
+  {
     label: 'Make Mods',
     items: [
       { label: 'Start here', slug: 'tutorials' },

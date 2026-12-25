@@ -9,6 +9,10 @@ You need one download from the Nexus page (or [GitHub releases](https://github.c
 
 After a game update, a new **ID table** (`fablex-ids-<game build>.zip`) may be published before the next FableExt release. It's an optional, separate file: install it the same way as FableExt and it overrides the table that came with FableExt. You don't need to remove anything; FableExt always uses the newer table. See [When Fable updates](/getting-started/game-updates/).
 
+:::note[An app for this is on the way]
+[Fable Mod Manager](/mod-manager/) will install FableExt and your mods for you. It isn't released yet, so use one of the options below for now.
+:::
+
 ## Before you start
 
 - You need the **Steam** version of Fable on Windows. The Microsoft Store and Game Pass versions are not supported; FableExt detects them and stays off (`FX-E502`).
