@@ -370,8 +370,9 @@ if ($env:OS -eq 'Windows_NT') {
         Check 'window: minimised gives no picture' ((Look-AtForm $true 'unreadable') -and [FablexScreenCheck]::IsMinimised($form.Handle))
         [FablexScreenCheck]::Restore($form.Handle)
         Check 'window: found again after it is restored' (Look-AtForm $true 'visible')
-        $form.Controls.Clear()
-        Check 'window: gone when the lines are gone' (Look-AtForm $true 'missing')
+        # One line stays: an empty window has one colour everywhere, which is no picture.
+        $form.Controls.RemoveAt(1)
+        Check 'window: missing when only one line is there' (Look-AtForm $true 'missing')
     } finally { $form.Dispose() }
 }
 
