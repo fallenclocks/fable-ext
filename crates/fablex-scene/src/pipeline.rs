@@ -19,8 +19,9 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use fablex_bridge_api::seams::{
@@ -350,6 +351,24 @@ pub struct PipelineRegistry {
     load_indices: RwLock<BTreeMap<String, u32>>,
     declared_overrides: RwLock<BTreeMap<String, BTreeSet<String>>>,
     traces: Mutex<BTreeMap<String, VecDeque<PipelineTraceEntry>>>,
+    /// Evaluations running now, on any thread.
+    running: AtomicUsize,
+}
+
+/// Counts one running evaluation until it is dropped.
+struct RunningGuard<'a>(&'a AtomicUsize);
+
+impl<'a> RunningGuard<'a> {
+    fn enter(running: &'a AtomicUsize) -> Self {
+        running.fetch_add(1, Ordering::SeqCst);
+        Self(running)
+    }
+}
+
+impl Drop for RunningGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Default for PipelineRegistry {
@@ -389,6 +408,7 @@ impl PipelineRegistry {
             load_indices: RwLock::new(BTreeMap::new()),
             declared_overrides: RwLock::new(BTreeMap::new()),
             traces: Mutex::new(BTreeMap::new()),
+            running: AtomicUsize::new(0),
         }
     }
 
@@ -680,6 +700,8 @@ impl PipelineRegistry {
             };
         };
 
+        // Before the table is read, so that `wait_idle` after a detach sees this call.
+        let _running = RunningGuard::enter(&self.running);
         let specs = self.specs.load();
         let domain = specs.get(seam).map_or(ValueDomain::FLOAT, |s| s.domain);
         let vetoable = specs.get(seam).is_some_and(|s| s.vetoable);
@@ -1053,6 +1075,35 @@ impl PipelineRegistry {
             next
         });
         removed
+    }
+
+    /// Waits up to `limit` until no evaluation is running that could still use an entry
+    /// detached before. The game can evaluate a seam on any thread, so code that goes away
+    /// (a plugin's DLL) must wait for this first. Returns `false` when time ran out.
+    ///
+    /// Inside a handler this returns `false` at once: it would wait for itself.
+    #[must_use]
+    pub fn wait_idle(&self, limit: Duration) -> bool {
+        if ACTIVE_SEAMS.with(|cell| cell.borrow().depth > 0) {
+            return false;
+        }
+        // Pairs with the counter in `evaluate`: it counts first and then reads the table.
+        std::sync::atomic::fence(Ordering::SeqCst);
+        let start = Instant::now();
+        while self.running.load(Ordering::SeqCst) > 0 {
+            if start.elapsed() >= limit {
+                return false;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        true
+    }
+
+    /// `true` when a value of `seam` matters to somebody: it has an entry, or its trace is
+    /// switched on ([`Self::set_seam_traced`]).
+    #[must_use]
+    pub fn is_wanted(&self, seam: &str) -> bool {
+        self.count_for(seam) > 0 || self.traced_seams.load().contains(seam)
     }
 
     /// Returns the number of entries registered on `seam`.
@@ -1452,5 +1503,46 @@ mod tests {
             out.resolution.flags & (FLAG_CLAMP_CROSSED | FLAG_NON_FINITE),
             0
         );
+    }
+
+    #[test]
+    fn a_detached_handler_is_waited_for_on_other_threads() {
+        let reg = PipelineRegistry::new();
+        assert!(reg.wait_idle(Duration::ZERO));
+        assert!(!reg.is_wanted("combat.damage"));
+        reg.set_seam_traced("combat.damage", true);
+        assert!(reg.is_wanted("combat.damage"));
+
+        let (entered, wait_entered) = std::sync::mpsc::channel();
+        let (release, wait_release) = std::sync::mpsc::channel::<()>();
+        let wait_release = Mutex::new(wait_release);
+        let slow = PipelineCallback::Add(Arc::new(move |_, _| {
+            entered.send(()).unwrap();
+            wait_release.lock().unwrap().recv().unwrap();
+            None
+        }));
+        reg.register("slow", "combat.damage", slow).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| reg.evaluate("combat.damage", 1.0, &ctx()));
+            wait_entered.recv().unwrap();
+            assert_eq!(reg.detach_mod("slow"), 1);
+            assert!(!reg.wait_idle(Duration::from_millis(5)), "it still runs");
+            release.send(()).unwrap();
+            assert!(reg.wait_idle(Duration::from_secs(10)));
+        });
+    }
+
+    #[test]
+    fn a_handler_that_waits_for_itself_is_told_no() {
+        let reg = Arc::new(PipelineRegistry::new());
+        let (inner, answer) = (Arc::clone(&reg), Arc::new(AtomicBool::new(true)));
+        let told = Arc::clone(&answer);
+        let cb = PipelineCallback::Add(Arc::new(move |_, _| {
+            told.store(inner.wait_idle(Duration::from_secs(60)), Ordering::SeqCst);
+            None
+        }));
+        reg.register("self", "combat.damage", cb).unwrap();
+        let _ = reg.evaluate("combat.damage", 1.0, &ctx());
+        assert!(!answer.load(Ordering::SeqCst));
     }
 }

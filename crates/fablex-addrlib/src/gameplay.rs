@@ -14,7 +14,8 @@
 //! function is the *wrong* one, only that it is missing or that an address is unreadable.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,9 +25,11 @@ use fablex_bridge_api::gameplay::{
     validate_max_health, validate_stat_value, MAX_ITEM_STACK,
 };
 use fablex_bridge_api::{
-    BridgeError, BridgeResult, FieldValue, GameplayBridge, GameplayIdKind, GameplayOp, ValueType,
+    BridgeError, BridgeResult, FieldValue, GameplayBridge, GameplayIdKind, GameplayOp, TimeSkip,
+    ValueType,
 };
 
+use crate::clock::SkipWatch;
 use crate::host::{read_field, write_field, Addressing, HookArgValue};
 use crate::table::{IdEntry, IdKind, ParamType, ReturnType};
 
@@ -523,6 +526,8 @@ pub struct TableGameplay {
     addressing: Weak<dyn Addressing>,
     bindings: GameplayBindings,
     off: BTreeMap<String, String>,
+    /// The clock at the last look, and what it says about time skips.
+    skips: Mutex<(Option<Instant>, SkipWatch)>,
 }
 
 impl std::fmt::Debug for TableGameplay {
@@ -626,6 +631,7 @@ impl TableGameplay {
             addressing: Arc::downgrade(addressing),
             bindings,
             off: off.clone(),
+            skips: Mutex::default(),
         };
         let any = GameplayOp::ALL.into_iter().any(|op| this.supports(op));
         (any.then_some(this), off)
@@ -808,6 +814,24 @@ impl TableGameplay {
         self.count_of(op, binding)
     }
 
+    /// The smallest amount the mapped clock can move by, in hours. Zero for a float.
+    fn clock_step(&self) -> f64 {
+        let Ok(addr) = self.addressing(GameplayOp::GameTimeHours) else {
+            return 0.0;
+        };
+        match self.recipe(GameplayOp::GameTimeHours) {
+            Ok(GameplayRecipe::Field(f)) => match addr.field(&f.field).map(|r| r.value_type) {
+                Ok(ValueType::F32 | ValueType::F64) | Err(_) => 0.0,
+                Ok(_) => 1.0 / f64::from(f.divide),
+            },
+            Ok(GameplayRecipe::Call(c)) => match addr.prototype(&c.function).map(|p| p.ret) {
+                Some(ReturnType::Int) => 1.0,
+                _ => 0.0,
+            },
+            Err(_) => 0.0,
+        }
+    }
+
     fn known(&self, map: &BTreeMap<String, GameplayIdBinding>, read: GameplayOp) -> Vec<String> {
         let calls = self.bindings.functions.contains_key(read.as_str());
         map.iter()
@@ -972,5 +996,33 @@ impl GameplayBridge for TableGameplay {
 
     fn game_time_hours(&self) -> BridgeResult<f64> {
         self.get(GameplayOp::GameTimeHours, Inputs::default())
+    }
+
+    fn take_time_skips(&self) -> Vec<TimeSkip> {
+        if !self.supports(GameplayOp::GameTimeHours) {
+            return Vec::new();
+        }
+        // Before the lock: the clock may be a game function that a mod has hooked.
+        let clock = self.game_time_hours();
+        let mut skips = self.skips.lock().unwrap_or_else(|e| e.into_inner());
+        let (last, watch) = &mut *skips;
+        let now = Instant::now();
+        let dt = last.replace(now).map_or(0.0, |t| (now - t).as_secs_f64());
+        match clock {
+            Ok(clock) => watch
+                .look(clock, dt, self.clock_step())
+                .into_iter()
+                .collect(),
+            // No clock, no world: what comes next is a loaded save.
+            Err(_) => {
+                watch.forget();
+                Vec::new()
+            }
+        }
+    }
+
+    fn forget_time_skips(&self) {
+        let mut skips = self.skips.lock().unwrap_or_else(|e| e.into_inner());
+        skips.1.forget();
     }
 }

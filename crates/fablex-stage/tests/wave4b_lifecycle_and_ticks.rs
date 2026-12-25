@@ -134,6 +134,7 @@ fn host_with_function(
         module_builds: Default::default(),
         gameplay: Default::default(),
         records: Default::default(),
+        pipelines: Default::default(),
         save_folder: None,
     };
     let found = Resolved {

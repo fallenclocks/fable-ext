@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use fablex_bridge_api::{
-    EngineBridge, KeyChord, MockEngineBridge, OverlayUiRegistry, RecordingUi, TimeSkipReason,
+    EngineBridge, GameplayBridge, KeyChord, MockEngineBridge, OverlayUiRegistry, RecordingUi,
+    TimeSkipReason,
 };
 use fablex_script::{ScriptHost, ScriptHostOptions};
 use serde_json::{json, Value as JsonValue};
@@ -93,6 +94,15 @@ fn game_clock_reads_and_time_skips_arrive_on_the_next_tick() {
     );
     host.run_frame(1.0 / 60.0);
     assert_eq!(eval(&host, "needs", "return #skips"), json!(1));
+
+    // Another save's clock is no skip, and neither is one nobody listened to.
+    for change_world in [ScriptHost::begin_world_load, ScriptHost::begin_world_ready] {
+        g.skip_game_time(5.0, TimeSkipReason::Other).unwrap();
+        change_world(&host);
+        host.run_frame(1.0 / 60.0);
+        assert_eq!(eval(&host, "needs", "return #skips"), json!(1));
+    }
+    assert!(g.take_time_skips().is_empty());
 }
 
 #[test]

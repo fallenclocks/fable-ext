@@ -42,6 +42,7 @@ pub mod selftest;
 pub mod settings_menu;
 pub mod sledgehammer_boot;
 pub mod timing;
+mod value_feeds;
 
 pub use boot::{exe_allowed, BootConfig};
 pub use core_runtime::{

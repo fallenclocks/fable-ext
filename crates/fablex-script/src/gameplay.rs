@@ -760,8 +760,10 @@ function FablexWorld.time_of_day() end
 ---@field to_hours number Clock after the jump
 ---@field reason "sleep"|"wait"|"fast_travel"|"other"
 
----Calls `fn` on the next tick after each clock jump (sleeping, waiting, fast travel).
----Normal passing of time is not reported. Same as fablex.events.on("world.time_skipped", fn);
+---Calls `fn` after each clock jump (sleeping, waiting, fast travel). In the game, that is
+---about half a second after the clock is back at its normal speed, so a night that passes as a
+---quick time lapse is one call. There the reason is "other": the clock does not say why it
+---jumped. Normal passing of time and loading a save are not reported. Same as fablex.events.on("world.time_skipped", fn);
 ---returns the subscription ID for fablex.events.off.
 ---@param fn fun(ev: FablexTimeSkip)
 ---@return integer subscription_id

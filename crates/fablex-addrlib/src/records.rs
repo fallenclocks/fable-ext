@@ -155,7 +155,7 @@ const fn is_whole(ty: ValueType) -> bool {
     )
 }
 
-fn check_ptr(id: &str, ids: &Ids) -> Result<(), String> {
+pub(crate) fn check_ptr(id: &str, ids: &Ids) -> Result<(), String> {
     match field_type(id, ids)? {
         ValueType::Ptr => Ok(()),
         ty => Err(format!("'{id}' must be a ptr field, not {}", ty.as_str())),
@@ -228,11 +228,11 @@ impl RecordList {
 }
 
 impl RecordField {
-    fn ids(&self) -> impl Iterator<Item = &String> {
+    pub(crate) fn ids(&self) -> impl Iterator<Item = &String> {
         self.path.iter().chain(std::iter::once(&self.field))
     }
 
-    fn check(&self, name: &str, ids: &Ids) -> Result<(), String> {
+    pub(crate) fn check(&self, name: &str, ids: &Ids) -> Result<(), String> {
         if !is_valid_field_name(name) {
             return Err(
                 "a name is lowercase letters, digits and '_', with at most one '.', and not 'id'"
@@ -572,7 +572,7 @@ fn walk(addr: &dyn Addressing, list: &RecordList) -> Result<Vec<u64>, String> {
 }
 
 /// Reads one value of the record at `record`.
-fn value_of(
+pub(crate) fn value_of(
     addr: &dyn Addressing,
     record: u64,
     recipe: &RecordField,

@@ -50,6 +50,7 @@ use crate::isolation::{check_with_isolation, dependents_closure};
 use crate::native_loader::{NativeHostContext, NativePluginManager};
 use crate::safety_gate::{self, OnlineState, SafetyMode, SafetyVerdict};
 use crate::timing::{ms, startup_step_line};
+use crate::value_feeds::ValueFeeds;
 
 /// Boot progress reported by [`boot_stage`] / `fablex_boot_stage`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -226,6 +227,8 @@ pub struct StageRuntime {
     world_ready_count: u64,
     /// What fired the first world-ready (`hook:game.world_loaded`, `dev...`, `notify`).
     world_ready_source: Option<String>,
+    /// The game functions that work out values for `fablex.pipeline`.
+    value_feeds: ValueFeeds,
     /// Which lifecycle IDs are hooked on this build.
     lifecycle: crate::lifecycle::BindReport,
     /// Preflight options from Stage 0, reused to remount without mods disabled in Stage 1.
@@ -1589,11 +1592,13 @@ pub(crate) fn stage0_armed(
     let (content, content_ledger) =
         register_mod_content(&mods_dir, cw, content_reg, bridge.as_ref());
     crate::addressing::set_active(Some(Arc::clone(&addressing)));
-    // What the ID table has recipes for: gameplay functions (`fablex.player`) and records
-    // (`fablex.residents`).
+    // What the ID table has recipes for: gameplay functions (`fablex.player`), records
+    // (`fablex.residents`) and values that mods change (`fablex.pipeline`).
     let gameplay_lines = install_table_gameplay(&bridge, &addressing);
     let record_lines = install_table_records(&bridge, &addressing);
-    for line in gameplay_lines.into_iter().chain(record_lines) {
+    let (value_feeds, value_lines) = ValueFeeds::prepare(&bridge, &addressing);
+    let table_lines = gameplay_lines.into_iter().chain(record_lines);
+    for line in table_lines.chain(value_lines) {
         emit_log(
             &mods_dir,
             cw,
@@ -1652,6 +1657,7 @@ pub(crate) fn stage0_armed(
         leases_logged: 0,
         world_ready_count: 0,
         world_ready_source: None,
+        value_feeds,
         lifecycle,
         current_save: None,
         awaiting_save_path: false,
@@ -2933,6 +2939,16 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
 
     // Lua: `tick` hooks, `on_tick`, timers and tasks, inside the shared frame budget.
     rt.notices.set_frame(rt.frames_ticked);
+    // Before the mods run, but after a reload changed which values they want.
+    for (level, message) in rt.value_feeds.sync(&live.script_host) {
+        let line = serde_json::json!({
+            "code": "FX-I030",
+            "level": level,
+            "component": "fablex-addrlib",
+            "message": message,
+        });
+        emit_log(&rt.mods_dir, rt.crashwatch.as_ref(), &line.to_string());
+    }
     // The self-test pauses all mods for a moment to measure FableExt without them.
     let mods_paused = crate::frame_cost::mods_paused();
     let frame = if mods_paused {

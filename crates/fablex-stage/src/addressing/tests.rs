@@ -1193,3 +1193,116 @@ fn ids_in_a_dll_resolve_at_the_address_of_the_dll() {
     assert!(why.contains("has not loaded game-core.dll"), "{why}");
     assert!(host.validate_target(get_health).is_err());
 }
+
+extern "C" fn game_price(_shop: u64, item: u64, _buying: u64, _d: u64) -> u64 {
+    // The upper half of the register is whatever was there before.
+    0xABCD_0000_0000_0000 | (item * 10)
+}
+
+/// The whole way: a table alone, a Lua mod, and a call by the game on two threads.
+#[test]
+fn a_table_alone_lets_a_mod_change_a_price() {
+    use crate::value_feeds::ValueFeeds;
+    use fablex_bridge_api::EngineBridge;
+    let _lock = crate::RUNTIME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    let mut table = fablex_addrlib::MockWorld::table();
+    let function = serde_json::json!({
+        "kind": "function",
+        "prototype": { "args": ["int", "int", "bool", "int"], "return": "int" },
+        "signatures": [{ "kind": "string_ref", "string": "unused", "offset": 0 }]
+    });
+    table.ids.insert(
+        "shop.price".to_owned(),
+        serde_json::from_value(function).unwrap(),
+    );
+    table.pipelines = serde_json::from_value(serde_json::json!({
+        "economy.price": [{ "function": "shop.price", "value": "return", "context": {
+            "item_id": { "arg": 1, "as": "item" }, "is_buying": { "arg": 2 }
+        } }],
+        "combat.damage": [{ "function": "character.apply_damage", "value": { "arg": 1 } }]
+    }))
+    .unwrap();
+    let target = game_price as *const () as usize;
+    let mut found = resolution(true, &["character.apply_damage"]);
+    found.resolved.insert(
+        "shop.price".to_owned(),
+        fablex_addrlib::Resolved {
+            rva: fablex_addrlib::Rva(0),
+            source: fablex_addrlib::ResolvedSource::Table,
+        },
+    );
+    let backend = Arc::new(RecordingBackend::default());
+    let host = AddressingHost::from_parts(
+        Some(found),
+        target as u64,
+        GameBuildInfo::default(),
+        Box::new(Arc::clone(&backend)),
+    )
+    .with_table(table);
+    let host = Arc::new(host);
+
+    let bridge = Arc::new(forzatech_bridge::ForzaTechBridge::new(
+        forzatech_bridge::BridgeConfig::default(),
+    ));
+    let (mut feeds, lines) = ValueFeeds::prepare(&bridge, &host);
+    let caps = bridge.capabilities();
+    assert!(caps.has("pipeline.economy.price") && !caps.has("pipeline.combat.damage"));
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines[0].contains("no \"veto\""), "{lines:?}");
+    assert!(lines[1].contains("know: is_buying, item_id"), "{lines:?}");
+    assert!(lines[2].contains("combat.damage[0]' is off"), "{lines:?}");
+    // The function is the seam's: a mod's own hook would hide changes from other mods.
+    let taken = host.hook_scripted(
+        "greedy",
+        target as u64,
+        0,
+        four_ints(),
+        Arc::new(|a, o| o(a)),
+    );
+    assert!(matches!(taken, Err(HookError::Conflict { .. })));
+
+    let scripts = Arc::new(fablex_script::ScriptHost::new(
+        fablex_script::ScriptHostOptions {
+            engine_bridge: bridge as Arc<dyn EngineBridge>,
+            multiplexer: Arc::new(fablex_scene::CallbackMultiplexer::new()),
+            cosave: Arc::new(Mutex::new(fablex_sdk::CoSaveStore::new())),
+            config_override_dir: None,
+        },
+    ));
+    scripts
+        .load_inline_mod("sale", "scripts/main.lua", "", None, None)
+        .unwrap();
+    assert!(feeds.sync(&scripts).is_empty());
+    assert!(!backend.enabled(target), "no mod wants a price yet");
+
+    let run = |lua: &str| scripts.exec_in_mod("sale", "t.lua", lua).unwrap();
+    run(r#"
+        assert(fablex.has("pipeline.economy.price"))
+        sale = fablex.pipeline("economy.price"):multiply(function(ev)
+          if ev.is_buying and ev.item_id == "7" and ev.base_price == 70 then return 0.5 end
+        end)
+    "#);
+    let lines = feeds.sync(&scripts);
+    assert_eq!(lines[0].0, "info", "{lines:?}");
+    assert!(feeds.sync(&scripts).is_empty(), "hooked once");
+    assert!(backend.enabled(target));
+
+    let ask = |item: u64, buying: u64| backend.call_four_ints(target, 0, item, buying, 0);
+    let untouched = 0xABCD_0000_0000_0000u64;
+    scripts.run_frame(0.016);
+    assert_eq!(
+        (ask(7, 1), ask(7, 0), ask(8, 1)),
+        (35, untouched | 70, untouched | 80)
+    );
+    // The game may ask on a thread of its own.
+    let other = std::thread::scope(|s| s.spawn(|| ask(7, 1)).join().unwrap());
+    assert_eq!(other, 35);
+    // Without the mod's handler the hook stays and does nothing.
+    run("sale.remove()");
+    assert_eq!(ask(7, 1), untouched | 70);
+    drop(scripts);
+    assert_eq!(ask(7, 1), untouched | 70);
+}

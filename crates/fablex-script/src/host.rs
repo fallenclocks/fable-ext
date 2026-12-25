@@ -27,6 +27,7 @@ use crate::frame::{
     SupervisorPolicy, SupervisorState, BUDGET_REPORT_INTERVAL_FRAMES,
 };
 use crate::history::HistoryBatch;
+use crate::hook_calls::OtherThreadMark;
 use crate::interop::InteropRegistry;
 use crate::lua_gate::{LuaGateGuard, CALL_WAIT, FRAME_WAIT};
 use crate::runtime::{HostShared, ModOwnedHandles, ModVmHandle, ModVmStatus, ScriptLogEntry};
@@ -90,6 +91,8 @@ pub struct ScriptHost {
     cosave_schemas: RwLock<BTreeMap<String, (u32, Vec<fablex_sdk::CoSaveMigrationStep>)>>,
     // First ready completes boot. After a load it completes that same transition.
     awaiting_ready: AtomicBool,
+    /// Game values that no mod could change because Lua was busy.
+    skipped_values: AtomicU64,
     /// Boot lifecycle callbacks already dispatched to every mod, in order. A hot-reloaded
     /// mod gets these again, then `on_reload`, so it ends up in the same state as at boot.
     lifecycle_seen: Mutex<Vec<&'static str>>,
@@ -148,6 +151,7 @@ impl ScriptHost {
             specs: RwLock::new(BTreeMap::new()),
             cosave_schemas: RwLock::new(BTreeMap::new()),
             awaiting_ready: AtomicBool::new(true),
+            skipped_values: AtomicU64::new(0),
             lifecycle_seen: Mutex::new(Vec::new()),
         }
     }
@@ -187,6 +191,40 @@ impl ScriptHost {
         ctx: &HookContext,
     ) -> fablex_scene::PipelineOutcome {
         self.shared.pipelines.evaluate(seam, base, ctx)
+    }
+
+    /// Evaluates `seam` for a value that the game is working out right now, on whichever
+    /// thread the game does it.
+    ///
+    /// The game waits for the result. So when other Lua code keeps running for too long, this
+    /// returns `None` and the game goes on with its own value, as with a `fablex.addr` hook.
+    #[must_use]
+    pub fn evaluate_game_value(
+        &self,
+        seam: &str,
+        base: f64,
+        ctx: &HookContext,
+    ) -> Option<fablex_scene::PipelineOutcome> {
+        let Some(_gate) = self.shared.lua_gate.enter_for_hook() else {
+            self.report_skipped_value(seam);
+            return None;
+        };
+        let _mark = OtherThreadMark::set(!self.shared.is_on_frame_thread());
+        Some(self.shared.pipelines.evaluate(seam, base, ctx))
+    }
+
+    fn report_skipped_value(&self, seam: &str) {
+        let skipped = self.skipped_values.fetch_add(1, Ordering::Relaxed) + 1;
+        // The first one, then every tenfold, so a busy fight cannot flood the log.
+        if skipped == 10u64.pow(skipped.ilog10()) {
+            self.shared.record_log(
+                "fablex-pipelines",
+                "warn",
+                format!(
+                    "FX-W414: {skipped} game value(s), this time {seam}, stayed as the game made them, because other Lua code was running"
+                ),
+            );
+        }
     }
 
     /// Sets the deterministic session PRNG seed used to derive each mod VM's `math.random`
@@ -756,6 +794,7 @@ impl ScriptHost {
     /// load or the same slot. The next ready notification belongs to this world.
     pub fn begin_world_load(&self) {
         self.awaiting_ready.store(true, Ordering::Release);
+        self.forget_time_skips();
         // A reload between load and ready must not replay the previous world's ready.
         self.lifecycle_seen
             .lock()
@@ -779,8 +818,16 @@ impl ScriptHost {
     /// Boot and load callbacks can already have scheduled work for this world.
     /// Replaying a callback for a replacement VM is not a world transition.
     pub fn begin_world_ready(&self) {
+        self.forget_time_skips();
         if !self.awaiting_ready.swap(false, Ordering::AcqRel) {
             self.retire_world_work();
+        }
+    }
+
+    /// The clock of another world is no skip.
+    fn forget_time_skips(&self) {
+        if let Some(g) = self.shared.engine_bridge.query_gameplay() {
+            g.forget_time_skips();
         }
     }
 
@@ -1627,6 +1674,11 @@ impl ScriptHost {
         let Some(g) = self.shared.engine_bridge.query_gameplay() else {
             return;
         };
+        let topic = crate::gameplay::TIME_SKIPPED_TOPIC;
+        if self.shared.event_bus.subscriber_count(topic) == 0 {
+            g.forget_time_skips();
+            return;
+        }
         for skip in g.take_time_skips() {
             let payload = serde_json::json!({
                 "hours": skip.hours(),
@@ -1634,11 +1686,7 @@ impl ScriptHost {
                 "to_hours": skip.to_hours,
                 "reason": skip.reason.as_str(),
             });
-            if let Err(e) = self
-                .shared
-                .event_bus
-                .emit(crate::gameplay::TIME_SKIPPED_TOPIC, &payload)
-            {
+            if let Err(e) = self.shared.event_bus.emit(topic, &payload) {
                 tracing::warn!(error = %e, "world.time_skipped listeners not run");
             }
         }

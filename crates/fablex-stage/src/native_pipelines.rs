@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::ffi::{c_void, CString};
 use std::mem::MaybeUninit;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use fablex_abi::{
     FablexPipelineCallbackFn, FablexPipelineOutput, FablexStatus, FablexStr,
@@ -23,6 +24,9 @@ use fablex_scene::{PipelineCallback, PipelineError, PipelineHandle, ValidateDeci
 
 use crate::native_loader::{call_closure_seh_guarded, catch_host_status, NativeHostContext};
 use crate::timing::{timed_native_call, NativeTimings};
+
+/// How long unloading a plugin waits for a handler of its that runs on another thread.
+const DETACH_WAIT: Duration = Duration::from_secs(1);
 
 /// Ownership table for native pipeline handles (`handle -> mod_id`).
 #[derive(Debug, Default)]
@@ -60,8 +64,15 @@ impl NativePipelineState {
 
 /// Detaches every pipeline handler and constant that `mod_id`'s native plugins registered.
 pub(crate) fn detach_mod(ctx: &NativeHostContext, mod_id: &str) {
-    let _ = ctx.pipelines.detach_side(mod_id, ModSide::Native);
+    let detached = ctx.pipelines.detach_side(mod_id, ModSide::Native);
     ctx.pipeline_state.remove_mod(mod_id);
+    // The game can work a value out on any thread, and the plugin's DLL may go next.
+    if detached > 0 && !ctx.pipelines.wait_idle(DETACH_WAIT) {
+        tracing::warn!(
+            mod_id,
+            "a pipeline handler still ran after its plugin was detached"
+        );
+    }
 }
 
 unsafe fn ctx_ref<'a>(raw: *mut c_void) -> Option<&'a NativeHostContext> {

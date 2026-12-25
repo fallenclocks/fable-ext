@@ -419,11 +419,15 @@ pub trait GameplayBridge: Send + Sync {
     /// Returns the clock jumps (sleep, waiting, fast travel) seen since the last call, oldest
     /// first, and forgets them. Normal passing of time is never reported here.
     ///
-    /// The script host calls this once per frame and announces each jump on the
-    /// `world.time_skipped` event. The default reports none.
+    /// The script host calls this once per frame while someone listens to the
+    /// `world.time_skipped` event, and announces each jump there. The default reports none.
     fn take_time_skips(&self) -> Vec<TimeSkip> {
         Vec::new()
     }
+
+    /// Forgets clock jumps not taken yet, and what the clock was. The script host calls this
+    /// when another save is loaded, whose clock is another one, and while nobody listens.
+    fn forget_time_skips(&self) {}
 }
 
 /// Why the in-game clock jumped (`0.x-experimental`; more reasons may be added).
@@ -733,6 +737,10 @@ impl GameplayBridge for InMemoryGameplayBridge {
 
     fn take_time_skips(&self) -> Vec<TimeSkip> {
         std::mem::take(&mut self.lock().time_skips)
+    }
+
+    fn forget_time_skips(&self) {
+        self.lock().time_skips.clear();
     }
 }
 

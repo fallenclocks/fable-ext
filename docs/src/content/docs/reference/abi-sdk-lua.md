@@ -100,7 +100,7 @@ Lua mods subscribe with `fablex.events.on`, native plugins with `subscribe_event
 | `fablex.game.closing` | none | The player closes the game. |
 | `fablex.quest.transition` | see [Quest graphs](/reference/quest-graphs/) | A quest graph changed state. |
 | `config.changed` | `mod_id`, `key`, `value`, `old_value`, `source` | A mod setting changed. |
-| `world.time_skipped` | `hours`, `from_hours`, `to_hours`, `reason` | The clock jumped (sleeping, waiting, fast travel). |
+| `world.time_skipped` | `hours`, `from_hours`, `to_hours`, `reason` | The clock jumped (sleeping, waiting, fast travel). In the game, it comes about half a second after the jump, and `reason` is `other`. |
 | `actor.*` | see [Character data](/reference/character-data/) | Something happened to an actor. |
 
 All other `fablex.*` topics are reserved too, except `fablex.quest.event`, which mods send to move a quest graph on.
@@ -157,7 +157,7 @@ Capabilities say what the engine bridge can do in the running game. Require one 
 | `actuator.set_world_flag` | The `SetWorldFlag` actuator stores mod-owned `<mod_id>:<flag>` flags in the co-save. Always on. |
 | `actuator.register_interact_prompt` | The `RegisterInteractPrompt` actuator is wired on this build. |
 
-Today `core.interop`, `core.leases`, `cosave.actor`, `cosave.pairing`, `patch.set_if_default`, `pipeline.v1`, `actuator.show_toast` and `actuator.set_world_flag` are always on; the remaining engine-backed capabilities turn on as the game is mapped. The mock game (`fablex run`) also turns on `content.items`, `cosave.isolation`, the two `leases.*` effects, and, with one player actor, `actors.*`, `bodies.assign`, and `morphs.apply`. `fablex check --capabilities actors.identity,actors.enumerate` checks mods as if those were present.
+Today `core.interop`, `core.leases`, `cosave.actor`, `cosave.pairing`, `patch.set_if_default`, `pipeline.v1`, `actuator.show_toast` and `actuator.set_world_flag` are always on; the remaining engine-backed capabilities turn on as the game is mapped. The mock game (`fablex run`) also turns on `pipeline.economy.price`, `pipeline.combat.damage`, `content.items`, `cosave.isolation`, the two `leases.*` effects, and, with one player actor, `actors.*`, `bodies.assign`, and `morphs.apply`. `fablex check --capabilities actors.identity,actors.enumerate` checks mods as if those were present.
 
 ## Per-actor co-saves
 

@@ -40,6 +40,7 @@ use crate::error::AddrlibError;
 use crate::gameplay::GameplayBindings;
 use crate::records::RecordBindings;
 use crate::sig::{Signature, MAX_FIELD_OFFSET};
+use crate::values::ValueBindings;
 use fablex_bridge_api::ValueType;
 use sledgehammer_scan::{Anchor, AnchorTable, Rva};
 
@@ -64,7 +65,7 @@ pub const ID_TABLE_READER_LEVEL: u32 = 3;
 // that ignored them would look for such an ID in the EXE.
 
 /// Keys of the table object this build knows.
-const TABLE_KEYS: [&str; 10] = [
+const TABLE_KEYS: [&str; 11] = [
     "format",
     "game",
     "table_version",
@@ -73,6 +74,7 @@ const TABLE_KEYS: [&str; 10] = [
     "module_builds",
     "gameplay",
     "records",
+    "pipelines",
     "save_folder",
     "min_reader",
 ];
@@ -375,6 +377,9 @@ pub struct IdTable {
     /// Where residents and settlements are (`fablex.residents`, `fablex.settlements`).
     #[serde(default, skip_serializing_if = "RecordBindings::is_empty")]
     pub records: RecordBindings,
+    /// Which game functions work out the values that mods change (`fablex.pipeline`).
+    #[serde(default, skip_serializing_if = "ValueBindings::is_empty")]
+    pub pipelines: ValueBindings,
     /// Where the game keeps its saves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub save_folder: Option<SaveFolder>,
@@ -401,6 +406,8 @@ struct RawTable {
     #[serde(default)]
     records: RecordBindings,
     #[serde(default)]
+    pipelines: ValueBindings,
+    #[serde(default)]
     save_folder: Option<SaveFolder>,
 }
 
@@ -424,6 +431,8 @@ pub struct TableReadReport {
     pub skipped_gameplay: BTreeMap<String, String>,
     /// Parts of the `records` block left out (`residents`, `residents.name`), with the reason.
     pub skipped_records: BTreeMap<String, String>,
+    /// Recipes of the `pipelines` block left out (`economy.price[0]`), with the reason.
+    pub skipped_pipelines: BTreeMap<String, String>,
     /// Keys this build does not know and ignored (`<key>`, `ids.*.<key>`, `builds.*.<key>`).
     pub ignored_keys: BTreeSet<String>,
 }
@@ -438,6 +447,7 @@ impl TableReadReport {
             && self.dropped_offsets.is_empty()
             && self.skipped_gameplay.is_empty()
             && self.skipped_records.is_empty()
+            && self.skipped_pipelines.is_empty()
             && self.ignored_keys.is_empty()
     }
 
@@ -493,6 +503,13 @@ impl TableReadReport {
                 named(self.skipped_records.keys())
             ));
         }
+        if !self.skipped_pipelines.is_empty() {
+            out.push(format!(
+                "{} value recipe(s) could not be used and are off: {}",
+                self.skipped_pipelines.len(),
+                named(self.skipped_pipelines.keys())
+            ));
+        }
         if !self.ignored_keys.is_empty() {
             out.push(format!(
                 "ignored keys from a newer table format: {}",
@@ -540,13 +557,14 @@ pub fn is_valid_module_name(name: &str) -> bool {
 pub use sledgehammer_scan::is_valid_sha256;
 
 impl IdTable {
-    /// Fields that a `gameplay` recipe writes through and that have fewer than two different
+    /// Fields that a `gameplay` or `pipelines` recipe writes through and that have fewer than two different
     /// signatures. Nothing would notice if the only one found another field after an update,
     /// and a mod would then write there.
     #[must_use]
     pub fn written_fields_without_cross_check(&self) -> Vec<String> {
-        self.gameplay
-            .written_fields(&self.ids)
+        let mut fields = self.gameplay.written_fields(&self.ids);
+        fields.extend(self.pipelines.written_fields());
+        fields
             .into_iter()
             .filter(|id| {
                 let signatures = &self.ids[*id].signatures;
@@ -568,6 +586,7 @@ impl IdTable {
             module_builds: BTreeMap::new(),
             gameplay: GameplayBindings::default(),
             records: RecordBindings::default(),
+            pipelines: ValueBindings::default(),
             save_folder: None,
         }
     }
@@ -597,6 +616,7 @@ impl IdTable {
             module_builds,
             gameplay,
             records,
+            pipelines,
             save_folder,
         } = raw;
         let table = Self {
@@ -608,6 +628,7 @@ impl IdTable {
             module_builds,
             gameplay,
             records,
+            pipelines,
             save_folder,
         };
         table.validate()?;
@@ -635,7 +656,7 @@ impl IdTable {
     ///   an offset for it, and is left out when no build does;
     /// - a stored offset is left out when its ID is unknown or its value cannot be read;
     /// - a `save_folder` this build cannot read is ignored;
-    /// - a gameplay recipe is left out when it cannot be read, breaks a rule, or uses an ID
+    /// - a gameplay or value recipe is left out when it cannot be read, breaks a rule, or uses an ID
     ///   or a recipe that was left out.
     ///
     /// Never write a table read this way back to disk: what it left out would be lost.
@@ -765,6 +786,15 @@ impl IdTable {
             }
         };
 
+        let pipelines = match root.get("pipelines") {
+            None | Some(Value::Null) => ValueBindings::default(),
+            Some(block) => {
+                let (pipelines, skipped) = ValueBindings::from_value_tolerant(block, &ids);
+                report.skipped_pipelines = skipped;
+                pipelines
+            }
+        };
+
         // Without it, a load that gives no path pauses co-save writes, as it did before.
         let save_folder = root
             .get("save_folder")
@@ -783,6 +813,7 @@ impl IdTable {
             module_builds,
             gameplay,
             records,
+            pipelines,
             save_folder,
         };
         table.validate_rules(true)?;
@@ -973,6 +1004,9 @@ impl IdTable {
         if let Err(why) = self.records.validate(&self.ids) {
             return bad(why);
         }
+        if let Err(why) = self.pipelines.validate(&self.ids) {
+            return bad(why);
+        }
         Ok(())
     }
 
@@ -1003,7 +1037,7 @@ impl IdTable {
     /// [`crate::regenerate`], [`crate::patch()`]) looks at the EXE's IDs, and at a DLL's when it
     /// is given the DLL's part. [`Self::with_part`] puts a changed part back.
     ///
-    /// What joins IDs of several files (`gameplay`, `records`) is not in a part.
+    /// What joins IDs of several files (`gameplay`, `records`, `pipelines`) is not in a part.
     #[must_use]
     pub fn part(&self, module: &str) -> Self {
         let mut part = Self::new(&self.game);
