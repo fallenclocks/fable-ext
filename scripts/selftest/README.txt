@@ -53,7 +53,8 @@ Run it
 2. Leave the PC alone until the window says Done. The game will open and close by
    itself up to four times (once more if a run crashes).
    During the crash run the game is crashed on purpose. If Cyberpunk's own crash
-   reporter window pops up, close it without sending.
+   reporter window pops up, close it without sending. Unreal Engine games always show
+   one, and the test waits until it is closed.
 3. The report opens in your browser. The window then offers to post the result as a
    comment on the pull request you tested. It shows the pull request and the GitHub
    account it will post as, and posts only if you type y. This needs the GitHub CLI,
@@ -79,6 +80,11 @@ ask you to turn AMD FSR frame generation on and off in the game's graphics setti
 while the game runs. It then asks you to try the in-game console: press the key left
 of 1 (` or ~), type help and press Enter, use the Up arrow, move the mouse over it, and
 close it with Escape. The answers go into the same kind of report.
+
+Before the questions, the script looks for the overlay on the screen by itself: leave the
+game in front while it does. The game is minimised and comes back once. Pictures of the
+screen are not saved. To run only this part, with nobody watching:
+    .\Run-OverlayCheck.cmd -NoQuestions
 
 
 Gameplay tests
@@ -107,7 +113,9 @@ fails where Windows disables scripts.
 - Load straight into a save (better coverage once a world is loaded):
     .\Run-SelfTest.cmd -Save "ManualSave-0"
   (use the name of one of your saves; Cyberpunk keeps them in
-   Saved Games\CD Projekt Red\Cyberpunk 2077)
+   Saved Games\CD Projekt Red\Cyberpunk 2077), or -Save newest for the newest one. Your
+  saves are first copied to local\selftest\<run>\save-backup, and the report says if the
+  game changed any. Turn Steam Cloud off for the game first.
 
 - Game Pass copy, only if you also have Cyberpunk through PC Game Pass. FableExt must
   refuse to run there:

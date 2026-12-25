@@ -367,7 +367,7 @@ fablex addrlib readiness --table <table> [--exe <game.exe> [--report <canary.jso
 fablex addrlib scan  --table <table> --exe <game.exe> [--json]
 fablex addrlib regen --table <table> --exe <game.exe> --steam-build-id <id> [--exe-version <v>] [--write] [--report-md <file>] [--report-json <file>]
 fablex addrlib find  --exe <game.exe> (--grep <text> | --string <text> | --rva <hex> [--field <offset> [--also <hex>]...] | --rtti <class> | --self-check [N]) [--json]
-fablex addrlib standin-table --exe <game.exe> --out <table>
+fablex addrlib standin-table --exe <game.exe> --out <table> [--dll <game.dll>]...
 fablex addrlib sample --out <dir> [--variant 0|1|2]
 fablex addrlib patch --table <table> --exe <new.exe> [--old-exe <old.exe>] [--apply high|none] [--accept ID=#N|ID=0xRVA] [--write] [--report-json <file>] [--report-md <file>]
 fablex addrlib drill --old-exe <old.exe> --new-exe <new.exe> [--samples N] [--json] [--table-out <file>]

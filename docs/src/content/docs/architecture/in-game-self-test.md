@@ -11,9 +11,10 @@ The self-test verifies what FableExt claims inside a real game process: boot, th
 | :--- | :--- | :--- |
 | Runner | `fablex-stage/src/selftest.rs` | Runs inside the shipped `fablex_core.dll`, driven by the runtime tick. Turned on only by `[selftest] enabled = true` in `_config/fablex.toml`. |
 | Test mods | `tests/selftest/mods/` | A Lua mod, a native Tier 3 plugin, a mod that requires a missing address-library ID, and a deliberately broken mod. They report on the `fablex.selftest.result` event topic. |
-| Stand-in ID table | `fablex addrlib standin-table` | Made on the tester's PC from the game EXE: the entry point as one stored-offset ID and one signature-only ID, plus a function that only returns 1 for the Lua call check. Never committed. |
+| Stand-in ID table | `fablex addrlib standin-table` | Made on the tester's PC from the game EXE: the entry point as one stored-offset ID and one signature-only ID, plus a function that only returns 1 for the Lua call check. When the EXE loads a DLL of the game at start-up, the same two IDs for that DLL's entry point. Never committed. |
 | Orchestrator | `scripts/selftest/selftest.ps1` | Checks the PC, installs a scratch copy next to the game EXE, launches, watches, closes, retries once after a crash, removes everything and writes the report. |
 | Game profiles | `scripts/selftest/games/<game>.psd1` | Everything game-specific: EXE path, Steam app ID, launch arguments, other mod tools to refuse, the Game Pass package, crash reporter behavior and watchdog timeouts. `cyberpunk` is confirmed; `fable` holds `TODO` values for day one (see the [Fable Day-One Checklist](/architecture/fable-day-one/)); `rdr2` and `fh6` are the other Sledgehammer gate games, with `TODO` values for their first run. `tests/selftest/profiles.ps1` checks them in CI. |
+| Screen check | `scripts/selftest/screen-check.cs` | Looks for the overlay in a picture of the game window. The picture stays in memory and is never saved. |
 | Bundle | `Self-test bundle` workflow | Builds the binaries and test mods into a downloadable zip after running the same self-test in the WARP dummy DX12 host. Runs on every push to `main`, on manual runs, and on pull requests that change an in-game test path (`.github/ingame-test/required-paths.txt`) or the bundle's own scripts and test mods; other pull requests skip it. |
 
 ## Results format
@@ -36,6 +37,9 @@ The runner appends flushed JSON lines to `FableExtMods/_runtime/selftest/results
 * `frame.cost` runs last. It measures FableExt's own time per frame for 180 frames with the test mods and 180 frames with all mods paused, and fails when the median with mods is above 2 ms. The time between frames is in the detail for comparison only.
 * Each layer (runtime, Lua, native) has a **canary** that must `FAIL`. The report shows a failed canary as "OK (canary)"; a passing canary means the harness is broken.
 * A planned case with no result for the run's nonce counts as `FAIL`. The game's exit code is ignored.
+* `addr.dll_offset` and `addr.dll_signature` look up two IDs in a DLL of the game. The script picks a DLL that the EXE imports and that is in the game folder. They `SKIP` when there is none.
+* With `-Save`, the `full` scenario also checks that the game's own log says the save is loaded (`save.loaded`) and that the game then goes on for 20 seconds with all test mods (`save.keeps_running`). The profile names the log and the text (`SaveLoadedLog`, `SaveLoadedPattern`); without them both checks are left out with a `SKIP`. The cases inside the game do not wait for the save.
+* `save.files_unchanged` compares the save folder with the copy made before the run. `MANUAL` means that the game changed or removed files, for example with an autosave.
 * `domains.contract` reports `SKIP` while the gameplay domains are mock-backed, so an in-game run never passes against mock state.
 
 ## Scenarios
@@ -44,8 +48,8 @@ The runner appends flushed JSON lines to `FableExtMods/_runtime/selftest/results
 | :--- | :--- | :--- |
 | `full` | Everything automated. | Every case passes, canaries fail. |
 | `late-boot` | `FABLEX_PROXY_FORCE_FALLBACK=1` or the file `FableExtMods/_selftest/force_fallback` (used because the game is started through Steam): the proxy skips its import hooks and boots from its fallback thread, after the game may already have made its swapchain. | Same as `full`, and Stage 0 reports `proxy boot path=fallback-thread`. |
-| `crash` | The native test plugin raises an access violation on its 30th tick (`fault_on_tick = true` in its config). | The game dies, a `crash_report_*.zip` with all seven files and a non-empty `crash.dmp` is written, and it blames `fablex_selftest_native`. |
-| `overlay` | Overlay on; the runner shows a small panel with a frame counter. The automated launch also runs the console cases: `console.window` (window registered, game window hooked), `console.lua` (`return 6*7` typed into the console prints `42`) and `console.capture` (the runner opens the console, checks keyboard and mouse are captured while it draws, closes it and checks input is released), and `native.input` (the native test plugin keeps the keyboard from the game for a moment and gives it back). The script then asks the tester yes/no questions with frame generation off and on, including opening the console, typing, history, mouse and closing it. | The tester answers yes. In the other scenarios the overlay is off and the console cases and `native.input` `SKIP`. |
+| `crash` | The native test plugin raises an access violation on its 30th tick (`fault_on_tick = true` in its config). | The game dies (or, in an engine that catches the crash and exits with its own code, such as Unreal, closes itself after a crash report that blames the test plugin), a `crash_report_*.zip` with all seven files and a non-empty `crash.dmp` is written, and it blames `fablex_selftest_native`. |
+| `overlay` | Overlay on; the runner shows a small panel with a frame counter. The automated launch also runs the console cases: `console.window` (window registered, game window hooked), `console.lua` (`return 6*7` typed into the console prints `42`) and `console.capture` (the runner opens the console, checks keyboard and mouse are captured while it draws, closes it and checks input is released), and `native.input` (the native test plugin keeps the keyboard from the game for a moment and gives it back). While the game is still running, the script looks for the test panel in a picture of the game window (`overlay.on_screen`), takes 40 more in a row (`overlay.steady`), and minimises and restores the game (`overlay.after_minimise`). These `SKIP` when Windows gives no picture, which exclusive fullscreen can cause. The script then asks the tester yes/no questions about what is left (not with `-NoQuestions`) with frame generation off and on, including opening the console, typing, history, mouse and closing it. | The automatic checks pass and the tester answers yes. In the other scenarios the overlay is off and the console cases and `native.input` `SKIP`. |
 | `gamepass` | Runs alone. Finds the Microsoft Store / Game Pass install from the profile's package pattern or `<drive>:\XboxGames\<folder>\Content` (or `-GameDir`), and starts it through the Xbox app when the package is known. | `FX-E502` is logged and the runtime stays off. |
 | `gameplay` | Loads the [gameplay test mods](/architecture/gameplay-tests/) instead of the self-test mods. Run on its own with `Run-GameplayTests*.cmd`. | Nothing fails or is unstable, and nothing stopped working since the last good run in that game. |
 
@@ -69,7 +73,8 @@ The Sledgehammer gate runs the self-test and the overlay check in Cyberpunk 2077
 | `setup.recon_imports_version_dll` | PASS | PASS or SKIP (backlot's `version.dll` proxy loads in RDR2) | PASS or SKIP | PASS or SKIP |
 | `boot.stage0`, `boot.build_identity`, `boot.broken_mod_isolated` | PASS | Expected PASS | Expected PASS | Expected PASS |
 | `boot.safety_armed` | PASS | Expected PASS (Story Mode; the gate does not know Rockstar's online anti-cheat, so the run stays offline) | Arms, because the gate does not recognise Playground's anti-cheat. The firewall rule is the real gate | Expected PASS |
-| `addr.*`, `lua.addr`, `native.resolve_unknown`, `native.resolve_id` | PASS | Expected PASS (stand-in table made from the EXE) | Expected PASS (stand-in table) | Expected PASS (stand-in table) |
+| `addr.dll_*` | PASS, or SKIP if the EXE imports no DLL from the game folder | Same | Same | Same |
+| Other `addr.*`, `lua.addr`, `native.resolve_unknown`, `native.resolve_id` | PASS | Expected PASS (stand-in table made from the EXE) | Expected PASS (stand-in table) | Expected PASS (stand-in table) |
 | `lua.addr_call`, `lua.hook_threads` | PASS, or SKIP if the EXE has no function that only returns 1 | Same | Same | Same |
 | `native.hook_roundtrip`, `native.hook_outside_exe_refused` | PASS | Expected PASS. Risk: RDR2's code protection may notice a hook on its entry point | Expected PASS. Risk: FH6's anti-tamper may notice it | Expected PASS |
 | `frame.*` | PASS | Expected PASS on DirectX 12 only (the profile refuses Vulkan) | Expected PASS | Expected PASS |
@@ -83,7 +88,9 @@ The Sledgehammer gate runs the self-test and the overlay check in Cyberpunk 2077
 | `late_boot.fallback_thread` | PASS | Expected PASS (the switch is a file, so the Rockstar launcher does not drop it) | Expected PASS | Expected PASS |
 | `crash.*` | PASS (`CrashMayHang`) | Expected PASS (`CrashMayHang` until confirmed) | Expected PASS (`CrashMayHang` until confirmed) | Expected PASS |
 | `overlay.*` frame generation questions, `console.fg_on` | Asked | SKIP: RDR2 has no frame generation | Asked | Asked |
-| `overlay.visible_fg_off`, `overlay.no_flicker_fg_off`, other `console.*` questions | Asked | Asked | Asked | Asked |
+| `overlay.on_screen`, `overlay.steady`, `overlay.after_minimise` | Expected PASS | Expected PASS | Expected PASS | Expected PASS |
+| `overlay.no_flicker_fg_off`, other `console.*` questions | Asked | Asked | Asked | Asked |
+| `overlay.visible_fg_off`, `display.minimise` | Asked only when the automatic check did not pass | Same | Same | Same |
 | `gamepass.*` | Run on its own when owned on Game Pass | Refused (no Store copy) | Refused (account risk) | Run on its own |
 
 A gate run passes when every case is PASS, a canary FAILs, or the case is SKIP for a reason listed above.

@@ -272,6 +272,119 @@ Check 'gameplay: nothing chosen replaces nothing' ($r.Kind -eq '' -and $r.Placed
 $noReport = Get-BenchCompareRow 'fablex' (Join-Path $gp 'none.json') $gp
 Check 'gameplay: no report is a failure' ($noReport.Status -eq 'FAIL')
 
+# The planned crash: a game may die of it, hang in its own crash window, or catch it and exit.
+function New-CrashLaunch([string]$outcome, $mod) { return [pscustomobject]@{ Outcome = $outcome; CrashMod = $mod } }
+$own = 'fablex_selftest_native'
+Check 'crash: an unhandled crash passes' ((Get-CrashDiedRow (New-CrashLaunch 'crashed-as-planned' $null) $false).Status -eq 'PASS')
+Check 'crash: an exit after a crash report about the test plugin passes' ((Get-CrashDiedRow (New-CrashLaunch 'exited' $own) $false).Status -eq 'PASS')
+Check 'crash: an exit without a crash report fails' ((Get-CrashDiedRow (New-CrashLaunch 'exited' $null) $true).Status -eq 'FAIL')
+Check 'crash: an exit after a crash of something else fails' ((Get-CrashDiedRow (New-CrashLaunch 'exited' 'other_mod') $true).Status -eq 'FAIL')
+Check 'crash: a hang passes only where the profile allows it' (
+    (Get-CrashDiedRow (New-CrashLaunch 'hang' $own) $true).Status -eq 'PASS' -and (Get-CrashDiedRow (New-CrashLaunch 'hang' $own) $false).Status -eq 'FAIL')
+Check 'crash: a game that never crashed fails' ((Get-CrashDiedRow (New-CrashLaunch 'no-crash' $null) $true).Status -eq 'FAIL')
+
+# DLLs of the game for the check of addresses in a DLL.
+$g = New-Fake @('Bin\Game.exe', 'Bin\core.dll', 'Engine\core.dll', 'Engine\render.dll', 'Bin\version.dll', 'Bin\steam_api64.dll', 'Engine\unused.dll')
+Set-Content -LiteralPath (Join-Path $g (Join-Path 'Engine' 'render.dll')) -Value ('x' * 100)
+$dlls = @(Get-GameDlls $g (Join-Path $g (Join-Path 'Bin' 'Game.exe')) @('core.dll', 'render.dll', 'version.dll', 'steam_api64.dll', 'kernel32.dll'))
+Check 'dlls: the game''s own imports, largest first, the copy next to the EXE' (
+    $dlls.Count -eq 2 -and (Split-Path -Leaf $dlls[0]) -eq 'render.dll' -and $dlls[1] -eq (Join-Path $g (Join-Path 'Bin' 'core.dll')))
+Check 'dlls: no imports, no DLLs' (@(Get-GameDlls $g (Join-Path $g 'Game.exe') @()).Count -eq 0)
+
+# Loading a save.
+$sv = New-Fake @('one.sav', 'sub\two words.sav', 'settings.dat')
+(Get-Item -LiteralPath (Join-Path $sv 'one.sav')).LastWriteTime = (Get-Date).AddDays(-2)
+$log = Join-Path $sv 'game.log'
+$saveProf = @{ Name = 'Test'; File = 'test.psd1'; SaveDir = $sv; SavePattern = '*.sav'; SaveSkip = @(); SaveArg = @('-a', '-load={0}'); SaveLoadedLog = $log; SaveLoadedPattern = 'loaded {0}!'; SaveLoadSeconds = 0 }
+Check 'save: newest takes the newest file that looks like a save' ((Get-NewestSave $saveProf) -eq 'two words')
+$saveProf.SaveSkip = @('two*')
+Check 'save: newest leaves out what the profile skips' ((Get-NewestSave $saveProf) -eq 'one')
+$saveProf.SaveSkip = @()
+Check 'save: newest stops without a pattern' (Stops { Get-NewestSave (Import-GameProfile 'fable') })
+$a = @(Get-SaveArgs $saveProf 'two words')
+Check 'save: an argument with a space is quoted' ($a.Count -eq 2 -and $a[0] -eq '-a' -and $a[1] -eq '"-load=two words"')
+Check 'save: cyberpunk''s argument is as before' (@(Get-SaveArgs $cp 'ManualSave-0')[0] -eq '-save=ManualSave-0')
+$copy = Backup-SaveFolder $saveProf (New-Fake @())
+Check 'save: nothing changed' ((Get-SaveChanges $sv $copy).Changed -eq 0)
+Set-Content -LiteralPath (Join-Path $sv 'one.sav') -Value 'other'
+Remove-Item -LiteralPath (Join-Path $sv 'settings.dat')
+Check 'save: changed and missing files are counted' ((Get-SaveChanges $sv $copy).Changed -eq 2)
+
+$res = Join-Path $sv 'results.jsonl'
+Set-Content -LiteralPath $res -Value '{"type":"heartbeat","frame":5}'
+$alive = [pscustomobject]@{ HasExited = $false }
+Set-Content -LiteralPath $log -Value 'loaded two words!'
+$rows = @(Get-SaveLoadedRows $saveProf 'two words' $alive (Get-Date).AddMinutes(-1) $res 0)
+Check 'save: loaded, but a game without new frames is not running' ($rows.Count -eq 2 -and $rows[0].Status -eq 'PASS' -and $rows[1].Status -eq 'FAIL')
+Check 'save: the report does not name the save' (@($rows | Where-Object { $_.Detail -like '*two words*' }).Count -eq 0)
+$rows = @(Get-SaveLoadedRows $saveProf 'one' $alive (Get-Date).AddMinutes(-1) $res 0)
+Check 'save: another save in the log is not enough' ($rows.Count -eq 1 -and $rows[0].Status -eq 'FAIL')
+$rows = @(Get-SaveLoadedRows $saveProf 'two words' $alive (Get-Date).AddMinutes(1) $res 0)
+Check 'save: a log from before the launch is not enough' ($rows[0].Status -eq 'FAIL')
+Check 'save: no log in the profile is a skip' (@(Get-SaveLoadedRows $cp 'x' $alive (Get-Date) $res 0)[0].Status -eq 'SKIP')
+
+# The overlay in a picture: magenta line above a green line in the top left.
+$BundleDir = Join-Path $repo 'scripts/selftest'
+Initialize-ScreenCheck
+function New-Picture([int]$first, [int]$second, [int]$left = 2) {
+    $px = New-Object 'int[]' (100 * 100)
+    $px[9999] = 0x808080
+    for ($x = $left; $x -lt $left + 20; $x++) { foreach ($y in 5, 6, 7) { $px[$y * 100 + $x] = $first; $px[($y + 10) * 100 + $x] = $second } }
+    return , $px
+}
+Check 'picture: both lines are found' ([FablexScreenCheck]::Judge((New-Picture 0xFF00FF 0x00FF00), 100, 100) -eq 'visible')
+Check 'picture: dimmed lines are found' ([FablexScreenCheck]::Judge((New-Picture 0xB040B0 0x30A030), 100, 100) -eq 'visible')
+Check 'picture: the wrong order is not the panel' ([FablexScreenCheck]::Judge((New-Picture 0x00FF00 0xFF00FF), 100, 100) -eq 'missing')
+Check 'picture: one line is not the panel' ([FablexScreenCheck]::Judge((New-Picture 0xFF00FF 0xFFFFFF), 100, 100) -eq 'missing')
+$sign = New-Picture 0xFF00FF 0x00FF00
+for ($y = 25; $y -lt 49; $y++) { for ($x = 25; $x -lt 49; $x++) { $sign[$y * 100 + $x] = 0xFF00FF } }
+Check 'picture: a magenta sign in the game does not hide the panel' ([FablexScreenCheck]::Judge($sign, 100, 100) -eq 'visible')
+$apart = New-Picture 0xFF00FF 0x808080
+for ($x = 25; $x -lt 45; $x++) { foreach ($y in 15, 16, 17) { $apart[$y * 100 + $x] = 0x00FF00 } }
+Check 'picture: colours that are not below each other are not the panel' ([FablexScreenCheck]::Judge($apart, 100, 100) -eq 'missing')
+Check 'picture: the other half of the screen does not count' ([FablexScreenCheck]::Judge((New-Picture 0xFF00FF 0x00FF00 70), 100, 100) -eq 'missing')
+Check 'picture: one colour everywhere is no picture' ([FablexScreenCheck]::Judge((New-Object 'int[]' 10000), 100, 100) -eq 'unreadable')
+if ($env:OS -eq 'Windows_NT') {
+    # A real window with the two colours, read the way the game's window is.
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $form = New-Object System.Windows.Forms.Form
+    $form.ClientSize = New-Object System.Drawing.Size(400, 300)
+    # A fixed place: where Windows puts a new window by itself can be under another one.
+    $form.StartPosition = 'Manual'
+    $form.Location = New-Object System.Drawing.Point(200, 200)
+    $form.TopMost = $true
+    foreach ($c in @(@('Magenta', 10), @('Lime', 40))) {
+        $panel = New-Object System.Windows.Forms.Panel
+        $panel.BackColor = [System.Drawing.Color]::FromName($c[0])
+        $panel.SetBounds(10, $c[1], 100, 15)
+        $form.Controls.Add($panel)
+    }
+    function Look-AtForm([bool]$fromScreen, [string]$want) {
+        # Looks until it sees $want, like the self-test does; the screen can lag behind the window.
+        $view = ''
+        for ($i = 0; $i -lt 100 -and $view -ne $want; $i++) {
+            [System.Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 100
+            $view = [FablexScreenCheck]::Look($form.Handle, $fromScreen)
+        }
+        if ($view -ne $want) { [Console]::WriteLine("      saw '$view', window at $($form.Bounds)") }
+        return $view -eq $want
+    }
+    try {
+        $form.Show()
+        Check 'window: found in the window''s own picture' (Look-AtForm $false 'visible')
+        [FablexScreenCheck]::Restore($form.Handle)
+        Check 'window: found on the screen' (Look-AtForm $true 'visible')
+        [FablexScreenCheck]::Minimise($form.Handle)
+        Check 'window: minimised gives no picture' ((Look-AtForm $true 'unreadable') -and [FablexScreenCheck]::IsMinimised($form.Handle))
+        [FablexScreenCheck]::Restore($form.Handle)
+        Check 'window: found again after it is restored' (Look-AtForm $true 'visible')
+        # One line stays: an empty window has one colour everywhere, which is no picture.
+        $form.Controls.RemoveAt(1)
+        Check 'window: missing when only one line is there' (Look-AtForm $true 'missing')
+    } finally { $form.Dispose() }
+}
+
 # Store discovery needs Windows; elsewhere it must quietly find nothing.
 if ($env:OS -eq 'Windows_NT') {
     $fbNoStore = Import-GameProfile 'fable'

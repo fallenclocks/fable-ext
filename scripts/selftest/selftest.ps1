@@ -46,7 +46,7 @@
     full       every automated check (default)
     late-boot  same checks with the proxy's fallback boot thread forced
     crash      a test plugin crashes the game on purpose; checks the crash dump
-    overlay    turns the overlay on and asks you what you see (needs you watching)
+    overlay    turns the overlay on, looks for it on the screen, and asks you about the rest
     gamepass   expects FableExt to refuse a Microsoft Store / Game Pass copy
     gameplay   runs the gameplay test mods (health, gold, files) and compares the result
                with the last good run in this game (Run-GameplayTests*.cmd)
@@ -54,12 +54,17 @@
 
 .PARAMETER Save
   Optional save name, passed with the profile's SaveArg (Cyberpunk: -save=<name>) to load
-  straight into a save. Refused when the profile has no SaveArg.
+  straight into a save. 'newest' takes the newest one in the game's save folder. Refused
+  when the profile has no SaveArg. The save folder is copied into the run folder first, and
+  the report says whether the game changed any of the files.
 
 .PARAMETER ThrowawaySave
   gameplay only: also run the checks that change the save. The script copies the game's
   save folder into the run folder first and refuses when it does not know that folder
   (SaveDir in the profile). Load a save you don't mind losing.
+
+.PARAMETER NoQuestions
+  overlay only: run the automatic checks and leave out the questions, so nobody has to watch.
 
 .PARAMETER IdTable
   gameplay only: ID table to test instead of the one in the bundle. When the table does
@@ -74,7 +79,8 @@
   ssh-keygen -Y sign. Defaults to the FABLEXT_SIGNING_KEY environment variable.
 
 .PARAMETER NoPost
-  Do not offer to post the report comment to the pull request at the end. Without it, the
+  Do not offer to post the report comment to the pull request at the end, and leave the
+  clipboard alone (the comment is in pr-comment.md). Without it, the
   script asks first (naming the GitHub account) and posts only with the GitHub CLI (gh)
   you signed in with yourself.
 
@@ -102,6 +108,7 @@ param(
     [string[]]$Scenario = @('full', 'late-boot', 'crash'),
     [string]$Save = '',
     [switch]$ThrowawaySave,
+    [switch]$NoQuestions,
     [string]$IdTable = '',
     [switch]$SkipOfflineCheck,
     [switch]$AllowOtherMods,
@@ -197,7 +204,8 @@ function Import-GameProfile([string]$name) {
         if (-not $p.ContainsKey($k)) { Stop-WithMessage "Game profile $file is missing $k." }
     }
     $defaults = @{
-        ExeCandidates = @(); Args = @(); SaveArg = ''; SaveHint = ''; SaveDir = ''; BenchFile = ''; BenchArchive = ''; OtherModFiles = @(); OtherModFilesNextToExe = @()
+        ExeCandidates = @(); Args = @(); SaveArg = ''; SaveHint = ''; SaveDir = ''; SavePattern = ''; SaveSkip = @()
+        SaveLoadedLog = ''; SaveLoadedPattern = ''; SaveLoadSeconds = 300; BenchFile = ''; BenchArchive = ''; OtherModFiles = @(); OtherModFilesNextToExe = @()
         OtherModDirsNonEmpty = @(); IgnoreInModDirs = @(); ModPackageDirs = @(); ModPackageManifest = ''
         OtherModHint = 'other mod tools'; VersionDllOwnerHint = 'another mod loader'
         StorePackagePattern = ''; StoreFolderName = ''; StoreExeRel = ''; CrashMayHang = $false
@@ -581,12 +589,69 @@ function Get-GameplayTable([string]$path, [string]$exeHash) {
     return $path
 }
 
+function Get-NewestSave($prof) {
+    # The name of the newest save, for -Save newest. A profile says what a save looks like
+    # (SavePattern), because games keep other files in the same folder. SaveSkip names those
+    # that still match: Satisfactory's list of servers ends in .sav and is often the newest.
+    $dir = [string]$prof.SaveDir
+    $pattern = [string]$prof.SavePattern
+    if (-not $dir -or (Test-Todo $dir) -or -not $pattern -or (Test-Todo $pattern)) {
+        Stop-WithMessage "The $($prof.Name) profile does not say how to find a save (SaveDir and SavePattern in $($prof.File)). Name one: -Save `"<save name>`"."
+    }
+    $dir = Expand-ProfilePath $dir
+    $found = @(Get-ChildItem -LiteralPath $dir -Filter $pattern -Recurse -ErrorAction SilentlyContinue |
+        Where-Object { $name = $_.Name; @($prof.SaveSkip | Where-Object { $name -like $_ }).Count -eq 0 } |
+        Sort-Object LastWriteTime -Descending)
+    if ($found.Count -eq 0) { Stop-WithMessage "No save like '$pattern' was found in:`n  $dir" }
+    # Some games keep each save in a folder of its own.
+    if ($found[0].PSIsContainer) { return $found[0].Name }
+    return $found[0].BaseName
+}
+
+function Get-SaveArgs($prof, [string]$save) {
+    # The launch arguments that load $save. Start-Process joins arguments with spaces and
+    # does not quote them.
+    if ($save.Contains('"')) { Stop-WithMessage 'A save name with a quotation mark cannot be passed to the game.' }
+    foreach ($a in @($prof.SaveArg)) {
+        $arg = $a.Replace('{0}', $save)
+        if ($arg -match '\s' -and -not $arg.Contains('"')) { $arg = "`"$arg`"" }
+        $arg
+    }
+}
+
+function Get-SaveChanges([string]$dir, [string]$copy) {
+    # How many of the copied save files are no longer the same in the game's folder.
+    $root = (Resolve-Path -LiteralPath $copy).Path
+    $files = @(Get-ChildItem -LiteralPath $root -Recurse -File -Force)
+    $changed = 0
+    foreach ($f in $files) {
+        $now = Join-Path $dir $f.FullName.Substring($root.Length + 1)
+        if (-not (Test-Path -LiteralPath $now) -or (Get-FileHash -LiteralPath $now).Hash -ne (Get-FileHash -LiteralPath $f.FullName).Hash) { $changed++ }
+    }
+    return @{ Changed = $changed; Total = $files.Count }
+}
+
+function Get-GameDlls([string]$gameDir, [string]$exePath, [string[]]$imports) {
+    # DLLs of the game itself that Windows loads with the EXE, largest first, for the check
+    # of addresses in a DLL. Windows' own DLLs, version.dll (FableExt's) and the DLLs of
+    # stores and anti-cheats stay out.
+    $names = @($imports | Where-Object { $_ -and $_ -ne 'version.dll' -and $_ -notmatch 'anticheat|battleye|steam_api|eossdk' })
+    if ($names.Count -eq 0) { return }
+    $exeDir = Split-Path $exePath
+    $all = @(Get-ChildItem -LiteralPath $gameDir -Filter '*.dll' -Recurse -File -ErrorAction SilentlyContinue)
+    $found = foreach ($n in $names) {
+        # Windows takes the copy next to the EXE first.
+        $all | Where-Object { $_.Name -eq $n } | Sort-Object { $_.DirectoryName -ne $exeDir } | Select-Object -First 1
+    }
+    return @($found | Sort-Object Length -Descending | Select-Object -First 5 | ForEach-Object { $_.FullName })
+}
+
 function Backup-SaveFolder($prof, [string]$runDir) {
     # Copies the whole save folder before a check may change a save. Returns the copy.
     $dir = [string]$prof.SaveDir
     if (-not $dir -or (Test-Todo $dir)) {
         Stop-WithMessage ("The $($prof.Name) profile does not say where the game keeps its saves (SaveDir in $($prof.File)), " +
-            "so they cannot be backed up. Fill it in, or run without -ThrowawaySave.")
+            "so they cannot be backed up. Fill it in, or run without -Save and -ThrowawaySave.")
     }
     $dir = Expand-ProfilePath $dir
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
@@ -671,7 +736,7 @@ function Install-Scratch($paths, [string]$exePath, [string]$scenario, [string]$n
         $out = 'not used: the ID table lists this build'
         $tableOk = $true
     } else {
-        $out = & (Join-Path $bin 'fablex.exe') addrlib standin-table --exe $exePath --out $table 2>&1
+        $out = & (Join-Path $bin 'fablex.exe') addrlib standin-table --exe $exePath --out $table @script:dllArgs 2>&1
         $tableOk = ($LASTEXITCODE -eq 0)
     }
     Add-Content -LiteralPath (Join-Path $runDir 'orchestrator.log') -Value ("standin-table: " + ($out -join ' '))
@@ -860,7 +925,7 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
     $resultsPath = Join-Path $ctx.Paths.Mods $ResultsRel
 
     $gameArgs = @($prof.Args)
-    if ($Save) { $gameArgs += ($prof.SaveArg -f $Save) }
+    if ($Save) { $gameArgs += @(Get-SaveArgs $prof $Save) }
     if ($scenario -eq 'late-boot') { $env:FABLEX_PROXY_FORCE_FALLBACK = '1' }
     $started = Get-Date
     Write-Host "    launching $($prof.Name) ($scenario, attempt $attempt)..."
@@ -891,6 +956,7 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
     $deadline = $started.AddMinutes([int]$limits.TotalMinutes)
     if ($scenario -eq 'gameplay') { $deadline = $deadline.AddSeconds($LoadSaveSeconds) }
     $lines = New-Object System.Collections.ArrayList
+    $extra = @()
 
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Seconds 2
@@ -907,7 +973,13 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
         if (@($mine | Where-Object { $_.type -eq 'done' }).Count -gt 0) {
             # The crash scenario's few cases finish on the first frame; the test plugin
             # faults on its 30th tick, so keep watching until the game dies.
-            if ($scenario -ne 'crash') { $outcome = 'done'; break }
+            if ($scenario -ne 'crash') {
+                $outcome = 'done'
+                # The game is still running: look at what the checks inside it cannot see.
+                if ($scenario -eq 'overlay') { $extra += Get-OverlayScreenRows $proc }
+                if ($Save -and $scenario -eq 'full') { $extra += Get-SaveLoadedRows $prof $Save $proc $started $resultsPath }
+                break
+            }
             if ($null -eq $doneAt) { $doneAt = Get-Date }
             if (((Get-Date) - $doneAt).TotalSeconds -gt [int]$limits.CrashWaitSeconds) { $outcome = 'no-crash'; break }
         }
@@ -1004,6 +1076,7 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
         CrashMod    = $crashMod
         CrashCheck  = if ($crashZips.Count -gt 0) { Test-CrashBundle ($crashZips | Sort-Object LastWriteTime | Select-Object -Last 1).FullName } else { $null }
         Dir         = $launchDir
+        Extra       = $extra
         Excluded    = @($exclude)
         Dropped     = @($dropMods)
     }
@@ -1089,18 +1162,26 @@ function Get-BenchCompareRow([string]$fablex, [string]$report, [string]$history)
     return New-Row 'gameplay' 'bench.compare' ($(if (@($c.regressions).Count -gt 0) { 'FAIL' } else { 'PASS' })) $detail
 }
 
+function Get-CrashDiedRow($launch, [bool]$mayHang) {
+    # Some games' own crash reporter freezes the game instead of closing it (Cyberpunk does),
+    # which the watcher sees as a hang once the heartbeats stop. Others catch the crash, show
+    # a window and then exit with a code of their own (Unreal Engine: 3). That looks like a
+    # normal exit, so it counts only with a crash report that blames the test plugin.
+    $blamed = $launch.CrashMod -eq 'fablex_selftest_native'
+    $died = $launch.Outcome -eq 'crashed-as-planned' -or ($mayHang -and $launch.Outcome -eq 'hang') -or
+        ($launch.Outcome -eq 'exited' -and $blamed)
+    $detail = "outcome: $($launch.Outcome)"
+    if ($died -and $launch.Outcome -eq 'exited') { $detail += ' after a crash that the game caught itself' }
+    return New-Row 'crash' 'crash.game_died' ($(if ($died) { 'PASS' } else { 'FAIL' })) $detail
+}
+
 function Get-ScenarioRows($scenario, $launches, $ctx) {
     $rows = @()
     $last = $launches[-1]
     switch ($scenario) {
         'crash' {
             $first = $launches[0]
-            # Some games' own crash reporter freezes the game instead of closing it
-            # (Cyberpunk does), which the watcher sees as a hang once the heartbeats stop.
-            $diedOutcomes = @('crashed-as-planned')
-            if ($ctx.Profile.CrashMayHang) { $diedOutcomes += 'hang' }
-            $died = $diedOutcomes -contains $first.Outcome
-            $rows += New-Row $scenario 'crash.game_died' ($(if ($died) { 'PASS' } else { 'FAIL' })) "outcome: $($first.Outcome)"
+            $rows += Get-CrashDiedRow $first ([bool]$ctx.Profile.CrashMayHang)
             if ($first.CrashCheck) {
                 $ok = ($first.CrashCheck.Missing.Count -eq 0) -and ($first.CrashCheck.DumpBytes -gt 0)
                 $detail = "dump $([math]::Round($first.CrashCheck.DumpBytes / 1MB, 1)) MB"
@@ -1162,13 +1243,121 @@ function Get-ScenarioRows($scenario, $launches, $ctx) {
         $rows += New-Row $scenario 'runtime.sledgehammer' ($(if ($ok) { 'PASS' } else { 'FAIL' })) $detail
     }
     foreach ($l in $launches) {
+        $rows += @(Get-Prop $l 'Extra' @())
         if ($l.Note) { $rows += New-Row $scenario 'launch.note' 'SKIP' $l.Note }
     }
     return , $rows
 }
 
-function Invoke-OverlayQuestions($ctx) {
+# ------------------------------------------------------------------------------------
+# Checks from outside the running game
+# ------------------------------------------------------------------------------------
+function Initialize-ScreenCheck {
+    if ('FablexScreenCheck' -as [type]) { return }
+    Add-Type -TypeDefinition (Get-Content -LiteralPath (Join-Path $script:BundleDir 'screen-check.cs') -Raw)
+}
+
+function Get-OverlayView($proc) {
+    # 'visible' when the two coloured lines of the test panel are on screen, 'missing' when
+    # they are not, 'unreadable' when Windows gives no picture of the game (exclusive
+    # fullscreen can do that). The picture is only counted, never saved.
+    $proc.Refresh()
+    $view = [FablexScreenCheck]::Look($proc.MainWindowHandle, $true)
+    # Another window can cover the game: ask for the game's own picture.
+    if ($view -ne 'visible') {
+        $own = [FablexScreenCheck]::Look($proc.MainWindowHandle, $false)
+        if ($own -eq 'visible' -or $view -eq 'unreadable') { $view = $own }
+    }
+    return $view
+}
+
+function Wait-OverlayView($proc, [int]$seconds) {
+    # Waits until the overlay is visible; returns the last view.
+    $until = (Get-Date).AddSeconds($seconds)
+    while ($true) {
+        if ($proc.HasExited) { return 'missing' }
+        $view = Get-OverlayView $proc
+        if ($view -eq 'visible' -or (Get-Date) -ge $until) { return $view }
+        Start-Sleep -Milliseconds 500
+    }
+}
+
+function New-OverlayRow([string]$id, [string]$view, [string]$detail) {
+    $status = @{ visible = 'PASS'; missing = 'FAIL'; unreadable = 'SKIP' }[$view]
+    if ($view -eq 'unreadable') { $detail = 'Windows gave no picture of the game window (exclusive fullscreen?); set the game to borderless' }
+    return New-Row 'overlay' $id $status $detail
+}
+
+function Get-OverlayScreenRows($proc) {
+    Write-Host '    looking for the overlay on the screen; please leave the game in front...'
+    try { Initialize-ScreenCheck } catch {
+        return New-Row 'overlay' 'overlay.on_screen' 'SKIP' "Windows could not run the screen check: $($_.Exception.Message)"
+    }
+    $view = Wait-OverlayView $proc 10
+    New-OverlayRow 'overlay.on_screen' $view "test panel $view in the game window"
+    if ($view -ne 'visible') { return }
+
+    $looks = 40
+    $seen = 0
+    for ($i = 0; $i -lt $looks; $i++) {
+        if ((Get-OverlayView $proc) -eq 'visible') { $seen++ }
+        Start-Sleep -Milliseconds 100
+    }
+    New-OverlayRow 'overlay.steady' ($(if ($seen -eq $looks) { 'visible' } else { 'missing' })) "visible in $seen of $looks pictures"
+
+    [FablexScreenCheck]::Minimise($proc.MainWindowHandle)
+    Start-Sleep -Seconds 4
+    $wasMinimised = [FablexScreenCheck]::IsMinimised($proc.MainWindowHandle)
+    [FablexScreenCheck]::Restore($proc.MainWindowHandle)
+    if (-not $wasMinimised) {
+        New-Row 'overlay' 'overlay.after_minimise' 'SKIP' 'the game window did not minimise'
+        return
+    }
+    $view = Wait-OverlayView $proc 30
+    New-OverlayRow 'overlay.after_minimise' $view "test panel $view after the game was minimised and restored"
+}
+
+function Get-LastHeartbeatFrame([string]$resultsPath) {
+    $hb = @((Read-JsonLines $resultsPath) | Where-Object { $_.type -eq 'heartbeat' }) | Select-Object -Last 1
+    return [int64](Get-Prop $hb 'frame' 0)
+}
+
+function Get-SaveLoadedRows($prof, [string]$save, $proc, [datetime]$started, [string]$resultsPath, [int]$watchSeconds = 20) {
+    # Whether the game loaded the save given with -Save, read from the game's own log, and
+    # whether it goes on with all test mods. The save's name stays out of the report.
+    if (-not $prof.SaveLoadedLog -or -not $prof.SaveLoadedPattern) {
+        return New-Row 'full' 'save.loaded' 'SKIP' 'the profile does not say how the game shows that a save is loaded (SaveLoadedLog, SaveLoadedPattern)'
+    }
+    $log = Expand-ProfilePath ([string]$prof.SaveLoadedLog)
+    $pattern = ([string]$prof.SaveLoadedPattern).Replace('{0}', [regex]::Escape($save))
+    Write-Host '    waiting for the game to load the save...'
+    $until = $started.AddSeconds([int]$prof.SaveLoadSeconds)
+    $loaded = $false
+    while ($true) {
+        # A log from before this launch says nothing about it.
+        if ((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).LastWriteTime -ge $started) {
+            $loaded = (Read-SharedText $log) -match $pattern
+        }
+        if ($loaded -or $proc.HasExited -or (Get-Date) -ge $until) { break }
+        Start-Sleep -Seconds 2
+    }
+    if (-not $loaded) {
+        $why = if ($proc.HasExited) { 'the game closed first' } else { "not in the game's log $($prof.SaveLoadSeconds) s after the start" }
+        return New-Row 'full' 'save.loaded' 'FAIL' $why
+    }
+    New-Row 'full' 'save.loaded' 'PASS' "the game's log says the save is loaded"
+    $before = Get-LastHeartbeatFrame $resultsPath
+    Start-Sleep -Seconds $watchSeconds
+    $frames = (Get-LastHeartbeatFrame $resultsPath) - $before
+    $ok = $frames -gt 0 -and -not $proc.HasExited
+    New-Row 'full' 'save.keeps_running' ($(if ($ok) { 'PASS' } else { 'FAIL' })) "$frames frames in $watchSeconds s with the save loaded"
+}
+
+function Invoke-OverlayQuestions($ctx, $done) {
+    # $done: the rows of the automatic checks. What they showed is not asked again.
     $rows = @()
+    $seen = @{ 'overlay.visible_fg_off' = 'overlay.on_screen'; 'display.minimise' = 'overlay.after_minimise' }
+    $passed = @($done | Where-Object { $_.Status -eq 'PASS' } | ForEach-Object { $_.Id })
     Write-Host ''
     Write-Host '  The game is running with the FableExt overlay on. Answer y or n for each question.' -ForegroundColor Yellow
     Write-Host '  Switch to the game with Alt+Tab to look, then come back to this window.' -ForegroundColor Yellow
@@ -1193,6 +1382,10 @@ function Invoke-OverlayQuestions($ctx) {
     # Asked only when the game has frame generation.
     $fgOnly = @('overlay.visible_fg_on', 'overlay.game_ok_fg_on', 'overlay.toggle_ok', 'console.fg_on')
     foreach ($q in $questions) {
+        if ($seen.ContainsKey($q[0]) -and $passed -contains $seen[$q[0]]) {
+            $rows += New-Row 'overlay' $q[0] 'SKIP' "checked automatically ($($seen[$q[0]]))" $false $q[1]
+            continue
+        }
         if ((-not $ctx.Profile.HasFrameGen) -and ($fgOnly -contains $q[0])) {
             $rows += New-Row 'overlay' $q[0] 'SKIP' "the game has no frame generation" $false $q[1]
             continue
@@ -1284,6 +1477,8 @@ $script:Catalogue = @{
     'addr.table_loaded' = 'Address library table loaded for this build'
     'addr.resolve_offset' = 'ID resolved from the stored offset'
     'addr.resolve_signature' = 'ID resolved by signature scan'
+    'addr.dll_offset' = 'ID in a DLL of the game resolved from the stored offset'
+    'addr.dll_signature' = 'ID in a DLL of the game resolved by signature scan'
     'addr.missing_id_disables_mod' = 'A mod needing a missing ID is disabled (FX-E304)'
     'lua.addr_call' = 'Lua called a game function and read its result'
     'lua.hook_threads' = 'A Lua hook changed the result of a call from a second thread'
@@ -1301,6 +1496,12 @@ $script:Catalogue = @{
     'console.window' = 'Console window registered and its toggle key hooked'
     'console.lua' = 'Console runs a Lua line typed into it'
     'console.capture' = 'Opening the console takes game input; closing gives it back'
+    'overlay.on_screen' = 'The overlay is on the screen (seen in a picture of the game window)'
+    'overlay.steady' = 'The overlay is in every one of many pictures taken in a row'
+    'overlay.after_minimise' = 'The overlay is back after the game was minimised and restored'
+    'save.loaded' = 'The game loaded a save with FableExt and the test mods running'
+    'save.keeps_running' = 'The game goes on after the save is loaded'
+    'save.files_unchanged' = 'The run left your save files as they were'
     'explorer.index' = 'Explorer indexed the game''s types and reads game memory'
     'world.ready' = 'World-ready event fired'
     'world.hook' = 'World-ready came from the game''s world-loaded hook (skips until the ID exists)'
@@ -1359,6 +1560,10 @@ if (($ThrowawaySave -or $IdTable) -and @($Scenario) -notcontains 'gameplay') {
 if ($IdTable -and -not (Test-Path -LiteralPath $IdTable)) { Stop-WithMessage "ID table not found: $IdTable" }
 if ($Save -and -not $prof.SaveArg) {
     Stop-WithMessage "The $($prof.Name) profile has no launch argument for loading a save yet (SaveArg in $($prof.File)). Run without -Save."
+}
+if ($Save -eq 'newest') {
+    $Save = Get-NewestSave $prof
+    Write-Step "Newest save: $Save"
 }
 if (@($prof.Todo).Count -gt 0) {
     Write-Step "The $($prof.Name) profile still has values to confirm"
@@ -1472,8 +1677,11 @@ Assert-CanInstall $paths
 
 Write-Step 'Checking the game imports version.dll (how FableExt loads)'
 $recon = & (Join-Path $BundleDir 'bin\fablex.exe') recon $exePath --json 2>$null
-$importsVersion = $false
-try { $importsVersion = @((($recon -join "`n") | ConvertFrom-Json).pe_imports | Where-Object { $_.dll -ieq 'version.dll' }).Count -gt 0 } catch { }
+$imports = @()
+try { $imports = @((($recon -join "`n") | ConvertFrom-Json).pe_imports | ForEach-Object { $_.dll }) } catch { }
+$importsVersion = $imports -contains 'version.dll'
+# Passed to `fablex addrlib standin-table`: --dll <path> for each candidate.
+$dllArgs = @(Get-GameDlls $GameDir $exePath $imports | ForEach-Object { '--dll'; $_ })
 if ($importsVersion) { Write-Ok 'version.dll is imported by the EXE' } else { Write-Warn2 'version.dll is not a direct import; it may still load through another DLL' }
 
 $gameplayTable = ''
@@ -1488,6 +1696,13 @@ if ($Scenario -contains 'gameplay') {
         Write-Ok "saves copied to $saveCopy"
         Write-Warn2 'Load only a save you do not mind losing: these checks change health and gold in it.'
     } else { Write-Warn2 'checks that change the save are skipped (add -ThrowawaySave to run them)' }
+}
+
+$saveBackup = ''
+if ($Save) {
+    # The game may write to its save folder on its own, for example an autosave.
+    $saveBackup = if ($ThrowawaySave) { $saveCopy } else { Backup-SaveFolder $prof $runDir }
+    Write-Ok "the game will load '$Save'; your saves were copied to $saveBackup"
 }
 
 $ctx = @{ Profile = $prof; ExePath = $exePath; Paths = $paths; RunDir = $runDir; SteamRoot = $steamRoot; GamePass = $isGamePassRun; StoreAumid = $storeAumid }
@@ -1517,13 +1732,13 @@ try {
         } else {
             Write-Host "    outcome: $($first.Outcome) $($first.Note)"
         }
-        if ($sc -eq 'overlay' -and $first.Outcome -eq 'done') {
+        if ($sc -eq 'overlay' -and $first.Outcome -eq 'done' -and -not $NoQuestions) {
             # Keep the game open for the questions: relaunch interactively.
             Write-Host '    starting the game again for the overlay questions...'
             [void](Wait-GameGoneBeforeLaunch $prof)
             [void](Install-Scratch $paths $exePath 'overlay' ([guid]::NewGuid().ToString('N')) @() @() $runDir)
             $p = Start-Game $ctx @($prof.Args) (Get-Date)
-            $rows += Invoke-OverlayQuestions $ctx
+            $rows += Invoke-OverlayQuestions $ctx (Get-Prop $first 'Extra' @())
             [void](Close-Game $p ([int]$prof.CloseSeconds))
             [void](Wait-GameExit $prof ([int]$prof.ExitWaitSeconds))
             Start-Sleep -Seconds 2
@@ -1542,6 +1757,11 @@ try {
     } else {
         Write-Warn2 'left the self-test files in the game folder (-KeepInstalled)'
     }
+}
+
+if ($saveBackup) {
+    $c = Get-SaveChanges (Expand-ProfilePath ([string]$prof.SaveDir)) $saveBackup
+    $rows += New-Row 'setup' 'save.files_unchanged' ($(if ($c.Changed -eq 0) { 'PASS' } else { 'MANUAL' })) "$($c.Changed) of $($c.Total) save files changed or gone; the copies are in save-backup in the run folder"
 }
 
 $meta = [pscustomobject]@{
@@ -1568,15 +1788,19 @@ Write-Host "    Summary:"
 Write-Host ''
 Write-Host $result.Summary
 Write-Host "    In-game report for commit $($ingame.Commit) ($(if ($ingame.Signed) { 'signed' } else { 'unsigned' })): $runDir\ingame-report.json"
-Write-Host '    A pull request comment with the summary and the report is copied to the clipboard'
-Write-Host '    and saved as pr-comment.md.'
-try { Set-Clipboard -Value $ingame.Comment } catch { }
+if ($NoPost) {
+    Write-Host '    A pull request comment with the summary and the report is saved as pr-comment.md.'
+} else {
+    Write-Host '    A pull request comment with the summary and the report is copied to the clipboard'
+    Write-Host '    and saved as pr-comment.md.'
+    try { Set-Clipboard -Value $ingame.Comment } catch { }
+}
 $postedUrl = $null
 if (-not $NoPost -and [Environment]::UserInteractive) {
     Write-Step 'Post the report to the pull request?'
     $postedUrl = Send-ReportComment -RunDir $runDir -Stamp $bundleStamp -Commit $ingame.Commit -Pr $Pr
 }
-if (-not $postedUrl) {
+if (-not $postedUrl -and -not $NoPost) {
     Write-Host '    Paste the comment from your clipboard on the pull request you tested (or into the chat).'
 }
 if (-not $NoOpen) { Start-Process (Join-Path $runDir 'report.html') }

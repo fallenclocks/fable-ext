@@ -28,6 +28,7 @@ fn main() {
         })
         .unwrap_or_else(|| "unknown".to_owned());
     println!("cargo:rustc-env=FABLEX_GIT_SHA={git_sha}");
+    rerun_on_new_commit();
 
     // Only real release tags count, as in `fablex-cli/build.rs` (#282, #123).
     let release_tag = ["FABLEX_RELEASE_TAG", "RELEASE_TAG"]
@@ -80,6 +81,28 @@ fn main() {
                 false,
             ) {
                 println!("cargo:rustc-link-arg-bin=fablex-mock={}", res.display());
+            }
+        }
+    }
+}
+
+/// Asks Cargo to run this script again when the checked-out commit changes. Without it the
+/// binaries keep the hash of the commit they were first built from.
+fn rerun_on_new_commit() {
+    let git = |args: &[&str]| {
+        let out = Command::new("git").args(args).output().ok()?;
+        let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+        (out.status.success() && !text.is_empty()).then_some(text)
+    };
+    // `HEAD` changes with the branch. A new commit changes the branch's own file and the log
+    // of `HEAD`, which also covers a branch that so far exists only in `packed-refs`.
+    let branch = git(&["symbolic-ref", "-q", "HEAD"]);
+    let names = ["HEAD", "logs/HEAD", "packed-refs"].into_iter();
+    for name in names.chain(branch.as_deref()) {
+        // Cargo would run the script on every build for a path that does not exist.
+        if let Some(path) = git(&["rev-parse", "--git-path", name]) {
+            if Path::new(&path).is_file() {
+                println!("cargo:rerun-if-changed={path}");
             }
         }
     }

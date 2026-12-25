@@ -62,7 +62,9 @@ use windows::Win32::Graphics::Dxgi::{IDXGISwapChain, IDXGISwapChain1, IDXGISwapC
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
-use crate::dxgi_classify::{classify_dxgi_format, should_hook_command_queue_type, HdrColorMode};
+use crate::dxgi_classify::{
+    classify_swapchain, should_hook_command_queue_type, HdrColorMode, SwapchainColorSpaces,
+};
 use crate::recon::ReconLogger;
 use crate::win32::input;
 
@@ -207,7 +209,8 @@ struct OverlayRenderer {
     ps_sdr: ID3DBlob,
     ps_hdr10: ID3DBlob,
     ps_scrgb: ID3DBlob,
-    psos: HashMap<i32, ID3D12PipelineState>,
+    /// By backbuffer format and color mode: a game can turn HDR on without a new format.
+    psos: HashMap<(i32, HdrColorMode), ID3D12PipelineState>,
     font_tex: ID3D12Resource,
     /// Font atlas pixels in an upload buffer, copied into `font_tex` by the first frame's
     /// command list. Kept alive with the renderer (a few hundred KB) so the GPU copy can
@@ -273,7 +276,9 @@ struct OverlayState {
     swapchain_queues: Vec<(usize, ID3D12CommandQueue)>,
     active_swapchain_raw: usize,
     current_format: u32,
-    current_colorspace: i32,
+    color_spaces: SwapchainColorSpaces,
+    /// Format, color space and mode of the last overlay frame, to log each change once.
+    logged_colors: Option<(i32, i32, HdrColorMode)>,
     current_hwnd: HWND,
     renderer: Option<OverlayRenderer>,
     ui_pump: Option<OverlayUiPump>,
@@ -293,7 +298,8 @@ fn state_lock() -> &'static Mutex<OverlayState> {
             swapchain_queues: Vec::new(),
             active_swapchain_raw: 0,
             current_format: 0,
-            current_colorspace: 0,
+            color_spaces: SwapchainColorSpaces::new(),
+            logged_colors: None,
             current_hwnd: HWND::default(),
             renderer: None,
             ui_pump: None,
@@ -448,13 +454,15 @@ pub(crate) fn observe_swapchain_created(
             let hwnd = unsafe { sc1.GetHwnd() }.ok().unwrap_or_default();
             let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
             guard.active_swapchain_raw = raw_swapchain as usize;
+            guard.color_spaces.on_created(raw_swapchain as usize);
+            let cs = guard.color_spaces.get(raw_swapchain as usize);
             if let Some(d) = desc1 {
                 guard.current_format = d.Format.0 as u32;
                 if let Some(ref recon) = guard.recon {
                     recon.record_dxgi(format!(
                         "CreateSwapChainForHwnd format={} mode={:?} size={}x{}",
                         d.Format.0,
-                        classify_dxgi_format(d.Format.0 as u32),
+                        classify_swapchain(d.Format.0 as u32, cs),
                         d.Width,
                         d.Height
                     ));
@@ -472,9 +480,9 @@ pub(crate) fn observe_swapchain_created(
 pub(crate) fn on_set_color_space1(raw_swapchain: *mut c_void, color_space: DXGI_COLOR_SPACE_TYPE) {
     let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
     guard.active_swapchain_raw = raw_swapchain as usize;
-    guard.current_colorspace = color_space.0;
     let sc = guard.active_swapchain_raw;
-    let cs = guard.current_colorspace;
+    let cs = color_space.0;
+    guard.color_spaces.on_set(sc, cs);
     let hwnd_raw = guard.current_hwnd.0 as usize;
     if let Some(ref recon) = guard.recon {
         recon.record_dxgi(format!(
@@ -497,7 +505,10 @@ pub(crate) fn before_resize_buffers(raw_swapchain: *mut c_void, new_format: DXGI
         recon.record_dxgi(format!(
             "ResizeBuffers releasing backbuffers target_format={} mode={:?}",
             new_format.0,
-            classify_dxgi_format(new_format.0 as u32)
+            classify_swapchain(
+                new_format.0 as u32,
+                guard.color_spaces.get(raw_swapchain as usize)
+            )
         ));
     }
 }
@@ -513,11 +524,11 @@ pub(crate) fn after_resize_buffers(raw_swapchain: *mut c_void) {
         guard.current_format = d.BufferDesc.Format.0 as u32;
         let sc = guard.active_swapchain_raw;
         let fmt = guard.current_format;
-        let cs = guard.current_colorspace;
+        let cs = guard.color_spaces.get(sc);
         if let Some(ref recon) = guard.recon {
             recon.record_dxgi(format!(
                 "ResizeBuffers completed sc=0x{sc:X} format={fmt} cs={cs} mode={:?}",
-                classify_dxgi_format(fmt)
+                classify_swapchain(fmt, cs)
             ));
         }
     }
@@ -666,7 +677,19 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
 
     static FRAME_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let frame_idx = FRAME_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let hdr_active = !matches!(classify_dxgi_format(format.0 as u32), HdrColorMode::Sdr8);
+    let cs = guard.color_spaces.get(swapchain_key);
+    let mode = classify_swapchain(format.0 as u32, cs);
+    let colors = Some((format.0, cs, mode));
+    if guard.logged_colors != colors {
+        guard.logged_colors = colors;
+        if let Some(ref recon) = guard.recon {
+            recon.record_dxgi(format!(
+                "overlay colors format={} colorspace={cs} mode={mode:?}",
+                format.0
+            ));
+        }
+    }
+    let hdr_active = mode != HdrColorMode::Sdr8;
     let mut ctx = UiDrawContext {
         frame_index: frame_idx,
         viewport_width: desc1.Width.max(1),
@@ -690,6 +713,7 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
             &sc3,
             &queue,
             format,
+            mode,
             hwnd,
             desc1.Width,
             desc1.Height,
@@ -971,11 +995,14 @@ impl OverlayRenderer {
         Ok(())
     }
 
-    fn ensure_pso(&mut self, format: DXGI_FORMAT) -> windows_core::Result<ID3D12PipelineState> {
-        if let Some(pso) = self.psos.get(&format.0) {
+    fn ensure_pso(
+        &mut self,
+        format: DXGI_FORMAT,
+        mode: HdrColorMode,
+    ) -> windows_core::Result<ID3D12PipelineState> {
+        if let Some(pso) = self.psos.get(&(format.0, mode)) {
             return Ok(pso.clone());
         }
-        let mode = classify_dxgi_format(format.0 as u32);
         let ps_blob = match mode {
             HdrColorMode::Sdr8 => &self.ps_sdr,
             HdrColorMode::Hdr10 => &self.ps_hdr10,
@@ -1067,7 +1094,7 @@ impl OverlayRenderer {
 
         let pso: ID3D12PipelineState =
             unsafe { self.device.CreateGraphicsPipelineState(&pso_desc) }?;
-        self.psos.insert(format.0, pso.clone());
+        self.psos.insert((format.0, mode), pso.clone());
         Ok(pso)
     }
 
@@ -1077,6 +1104,7 @@ impl OverlayRenderer {
         sc3: &IDXGISwapChain3,
         queue: &ID3D12CommandQueue,
         format: DXGI_FORMAT,
+        mode: HdrColorMode,
         hwnd: HWND,
         width: u32,
         height: u32,
@@ -1126,7 +1154,7 @@ impl OverlayRenderer {
             self.windows_drawn = drawn.drawn - drawn.panicked.len();
             self.window_panics = drawn.panicked;
         }
-        let pso = self.ensure_pso(format)?;
+        let pso = self.ensure_pso(format, mode)?;
         let draw_data = self.imgui_ctx.render();
 
         let total_vtx = draw_data.total_vtx_count.max(0) as usize;

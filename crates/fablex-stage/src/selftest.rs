@@ -65,6 +65,10 @@ pub const STANDIN_OFFSET_ID: &str = "selftest.entry_by_offset";
 pub const STANDIN_SIGNATURE_ID: &str = "selftest.entry_by_signature";
 /// Stand-in ID of a game function that only returns 1; absent when the EXE has none.
 pub const STANDIN_CALL_ID: &str = "selftest.returns_one";
+/// Stand-in ID in a DLL of the game that resolves from the table's stored offset.
+pub const STANDIN_DLL_OFFSET_ID: &str = "selftest.dll_entry_by_offset";
+/// Stand-in ID in a DLL of the game that resolves by signature scan.
+pub const STANDIN_DLL_SIGNATURE_ID: &str = "selftest.dll_entry_by_signature";
 /// Line in the Lua test mod that the hot-reload case rewrites.
 pub const HOT_RELOAD_MARKER_V1: &str = "SELFTEST_REV = 1";
 /// Replacement written by the hot-reload case.
@@ -204,6 +208,18 @@ pub const CATALOGUE: &[CaseDef] = &[
     case(
         "addr.resolve_signature",
         "ID resolved by signature scan",
+        Gate::Boot,
+        Source::Runtime,
+    ),
+    case(
+        "addr.dll_offset",
+        "ID in a DLL of the game resolved from the stored offset",
+        Gate::Boot,
+        Source::Runtime,
+    ),
+    case(
+        "addr.dll_signature",
+        "ID in a DLL of the game resolved by signature scan",
         Gate::Boot,
         Source::Runtime,
     ),
@@ -624,6 +640,9 @@ pub struct BootFacts {
     pub addr_offset: Result<String, String>,
     /// How [`STANDIN_SIGNATURE_ID`] resolved, or the error.
     pub addr_signature: Result<String, String>,
+    /// The same for [`STANDIN_DLL_OFFSET_ID`] and [`STANDIN_DLL_SIGNATURE_ID`]. `None` when
+    /// the table has no ID in a DLL.
+    pub addr_dll: Option<[Result<String, String>; 2]>,
     /// `true` when the table defines [`STANDIN_CALL_ID`].
     pub addr_call_id: bool,
     /// Value of `FABLEX_PROXY_BOOT` (which proxy path booted), if set.
@@ -645,6 +664,7 @@ impl Default for BootFacts {
             addr_table: None,
             addr_offset: Err("not resolved".to_owned()),
             addr_signature: Err("not resolved".to_owned()),
+            addr_dll: None,
             addr_call_id: false,
             proxy_boot_path: None,
             safety_codes: Vec::new(),
@@ -974,6 +994,31 @@ impl Runner {
             };
             self.settle(id, st, &detail, f);
         }
+        for (i, id, want) in [
+            (0, "addr.dll_offset", &["table"][..]),
+            (1, "addr.dll_signature", &["scan", "cache"][..]),
+        ] {
+            if !self.wants(id) {
+                continue;
+            }
+            let (st, detail) = match &facts.addr_dll {
+                None => (
+                    Status::Skip,
+                    "the stand-in table has no ID in a DLL of the game".to_owned(),
+                ),
+                Some(res) => match &res[i] {
+                    Ok(src) if want.contains(&src.as_str()) => {
+                        (Status::Pass, format!("source={src}"))
+                    }
+                    Ok(src) => (
+                        Status::Fail,
+                        format!("resolved from {src}, expected {want:?}"),
+                    ),
+                    Err(e) => (Status::Fail, e.clone()),
+                },
+            };
+            self.settle(id, st, &detail, f);
+        }
         if self.wants("addr.missing_id_disables_mod") {
             let (st, detail) = if !facts.discovered.contains(NEEDS_ID_MOD_ID) {
                 (Status::Skip, "test mod not installed".to_owned())
@@ -1078,15 +1123,10 @@ impl Runner {
     /// One runtime tick. Returns work the runtime must do outside its lock.
     pub fn on_tick(&mut self, facts: &TickFacts) -> Vec<Deferred> {
         let mut deferred = Vec::new();
-        if self.done {
-            return deferred;
-        }
         let frame = facts.frames_ticked;
-        let live_since = *self.live_since_frame.get_or_insert(frame);
-        let since_live = frame.saturating_sub(live_since);
-        let budgets = self.plan.budgets;
 
-        // Heartbeat about once a second, from the tick, so a hung render thread shows.
+        // Heartbeat about once a second, from the tick, so a hung render thread shows. It goes
+        // on after the last case: the script may still watch the game with a save loaded.
         let now = Instant::now();
         if self
             .last_heartbeat
@@ -1099,6 +1139,13 @@ impl Runner {
             });
             self.sink.write_line(&line.to_string());
         }
+
+        if self.done {
+            return deferred;
+        }
+        let live_since = *self.live_since_frame.get_or_insert(frame);
+        let since_live = frame.saturating_sub(live_since);
+        let budgets = self.plan.budgets;
 
         // Cases are marked "started" only when the runner begins work on them, so the
         // last started case without a result names what was running if the game dies.
@@ -1632,6 +1679,39 @@ mod tests {
                 Some(Status::Pass | Status::Fail | Status::Skip)
             ));
         }
+    }
+
+    #[test]
+    fn dll_cases_skip_without_a_dll_id_and_name_a_wrong_source() {
+        let ids = ["addr.dll_offset", "addr.dll_signature"];
+        let run = |addr_dll| {
+            let mut r = Runner::in_memory(plan(&ids));
+            r.on_boot(&BootFacts {
+                addr_table: Some(json!({"known_build": true})),
+                addr_dll,
+                ..Default::default()
+            });
+            ids.map(|id| r.status(id))
+        };
+        assert_eq!(run(None), [Some(Status::Skip); 2]);
+        let ok = |s: &str| Ok(s.to_owned());
+        assert_eq!(
+            run(Some([ok("table"), ok("scan")])),
+            [Some(Status::Pass); 2]
+        );
+        let bad = run(Some([ok("scan"), Err("not loaded".to_owned())]));
+        assert_eq!(bad, [Some(Status::Fail); 2]);
+    }
+
+    #[test]
+    fn heartbeats_go_on_after_the_last_case() {
+        let mut r = Runner::in_memory(plan(&["canary.runtime"]));
+        r.on_boot(&BootFacts::default());
+        r.on_tick(&TickFacts::default());
+        assert!(r.is_done());
+        r.last_heartbeat = None;
+        r.on_tick(&TickFacts::default());
+        assert_eq!(parse_lines(&r).last().unwrap()["type"], "heartbeat");
     }
 
     #[test]

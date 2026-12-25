@@ -1366,12 +1366,17 @@ pub enum AddrlibCommand {
     /// Write a local-only ID table for a stand-in test game (for the in-game
     /// self-test): its entry point as `selftest.entry_by_offset` (stored offset) and
     /// `selftest.entry_by_signature` (signature scan), and a function that only returns 1
-    /// as `selftest.returns_one` when the EXE has one. The table holds short byte
-    /// patterns from the EXE, so it must stay on this PC: never commit or upload it.
+    /// as `selftest.returns_one` when the EXE has one. With `--dll` also the entry point of
+    /// a DLL the game loads. The table holds short byte patterns from these files, so it
+    /// must stay on this PC: never commit or upload it.
     StandinTable {
         /// Path to the stand-in game's executable (read locally).
         #[arg(long)]
         exe: PathBuf,
+        /// A DLL the game loads at start-up (repeatable): the first one that gives a unique
+        /// pattern adds `selftest.dll_entry_by_offset` and `selftest.dll_entry_by_signature`.
+        #[arg(long = "dll", value_name = "DLL")]
+        dlls: Vec<PathBuf>,
         /// Where to write the table (normally `FableExtMods/_bin/fablex-ids.json`).
         #[arg(long)]
         out: PathBuf,

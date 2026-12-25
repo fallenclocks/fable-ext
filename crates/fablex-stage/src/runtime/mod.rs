@@ -3125,7 +3125,10 @@ fn selftest_boot_facts(
     rt: &StageRuntime,
     disabled_codes: &BTreeMap<String, Vec<String>>,
 ) -> crate::selftest::BootFacts {
-    use crate::selftest::{STANDIN_CALL_ID, STANDIN_OFFSET_ID, STANDIN_SIGNATURE_ID};
+    use crate::selftest::{
+        STANDIN_CALL_ID, STANDIN_DLL_OFFSET_ID, STANDIN_DLL_SIGNATURE_ID, STANDIN_OFFSET_ID,
+        STANDIN_SIGNATURE_ID,
+    };
     let info = &rt.identity.info;
     let short_hash = info
         .exe_sha256
@@ -3158,6 +3161,10 @@ fn selftest_boot_facts(
         addr_table,
         addr_offset: source(STANDIN_OFFSET_ID),
         addr_signature: source(STANDIN_SIGNATURE_ID),
+        addr_dll: addressing
+            .as_ref()
+            .is_some_and(|a| a.id_defined(STANDIN_DLL_OFFSET_ID))
+            .then(|| [STANDIN_DLL_OFFSET_ID, STANDIN_DLL_SIGNATURE_ID].map(&source)),
         addr_call_id: addressing.as_ref().is_some_and(|a| {
             use fablex_addrlib::Addressing as _;
             a.prototype(STANDIN_CALL_ID).is_some()
@@ -3295,6 +3302,10 @@ fn selftest_tick_locked(rt: &StageRuntime, dt_seconds: f32) {
         let cb: fablex_bridge_api::UiDrawCallback = Arc::new(|ctx| {
             ctx.commands
                 .push("FableExt self-test: overlay is drawing".to_owned());
+            // Two lines in colours the script looks for in a picture of the game window.
+            ctx.commands.extend(
+                forzatech_bridge::overlay_layout::SELFTEST_MARKS.map(|(line, _)| line.to_owned()),
+            );
             ctx.commands.push(format!(
                 "overlay frame {}  ({}x{}{})",
                 ctx.frame_index,

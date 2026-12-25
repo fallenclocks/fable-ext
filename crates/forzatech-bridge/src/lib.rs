@@ -35,8 +35,8 @@ pub use config::{
     FX_E310_CODE,
 };
 pub use dxgi_classify::{
-    classify_dxgi_format, default_colorspace_for_mode, dxgi_colorspaces, dxgi_formats,
-    should_hook_command_queue_type, HdrColorMode,
+    classify_swapchain, default_colorspace_for_mode, dxgi_colorspaces, dxgi_formats,
+    should_hook_command_queue_type, HdrColorMode, SwapchainColorSpaces,
 };
 pub use multiplexer::{HookMultiplexer, MultiplexedEntry};
 pub use pe_imports::{
@@ -132,15 +132,32 @@ mod tests {
     #[test]
     fn dxgi_format_and_queue_classification_matches_spec() {
         assert_eq!(
-            classify_dxgi_format(dxgi_formats::R8G8B8A8_UNORM),
+            classify_swapchain(
+                dxgi_formats::R8G8B8A8_UNORM,
+                dxgi_colorspaces::RGB_FULL_G22_NONE_P709
+            ),
             HdrColorMode::Sdr8
         );
         assert_eq!(
-            classify_dxgi_format(dxgi_formats::R10G10B10A2_UNORM),
+            classify_swapchain(
+                dxgi_formats::R10G10B10A2_UNORM,
+                dxgi_colorspaces::RGB_FULL_G2084_NONE_P2020
+            ),
             HdrColorMode::Hdr10
         );
         assert_eq!(
-            classify_dxgi_format(dxgi_formats::R16G16B16A16_FLOAT),
+            classify_swapchain(
+                dxgi_formats::R10G10B10A2_UNORM,
+                dxgi_colorspaces::RGB_FULL_G22_NONE_P709
+            ),
+            HdrColorMode::Sdr8,
+            "a 10-bit backbuffer without the PQ color space is SDR"
+        );
+        assert_eq!(
+            classify_swapchain(
+                dxgi_formats::R16G16B16A16_FLOAT,
+                dxgi_colorspaces::RGB_FULL_G22_NONE_P709
+            ),
             HdrColorMode::ScRgb16
         );
         assert_eq!(
@@ -156,6 +173,31 @@ mod tests {
         assert!(!should_hook_command_queue_type(
             dxgi_classify::d3d12_queue_types::COMPUTE
         ));
+    }
+
+    #[test]
+    fn color_spaces_are_kept_per_swapchain() {
+        let (sdr, pq) = (
+            dxgi_colorspaces::RGB_FULL_G22_NONE_P709,
+            dxgi_colorspaces::RGB_FULL_G2084_NONE_P2020,
+        );
+        let mut spaces = SwapchainColorSpaces::new();
+        assert_eq!(spaces.get(1), sdr, "DXGI's default");
+        spaces.on_created(1);
+        spaces.on_set(1, pq);
+        spaces.on_created(2);
+        assert_eq!((spaces.get(1), spaces.get(2)), (pq, sdr));
+        assert_eq!(
+            spaces.get(3),
+            pq,
+            "an unseen swapchain follows the last call"
+        );
+        spaces.on_created(1);
+        assert_eq!(spaces.get(1), sdr, "a new swapchain at an old address");
+        for sc in 10..60 {
+            spaces.on_created(sc);
+        }
+        assert_eq!(spaces.get(59), sdr);
     }
 
     #[test]

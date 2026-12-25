@@ -864,7 +864,16 @@ mod win_host {
                 dx12.submit_both_queues_and_present(2)?;
                 core.expect_present_driven(2, "after first presents")?;
 
-                // SDR -> HDR10 (R10G10B10A2_UNORM)
+                // 8-bit SDR -> 10-bit SDR: the overlay must not take this for HDR10.
+                dx12.resize_format(
+                    640,
+                    360,
+                    DXGI_FORMAT_R10G10B10A2_UNORM,
+                    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                )?;
+                dx12.submit_both_queues_and_present(2)?;
+
+                // SDR -> HDR10 in the same format, only the color space changes.
                 dx12.resize_format(
                     640,
                     360,
@@ -890,7 +899,7 @@ mod win_host {
                     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
                 )?;
                 dx12.submit_both_queues_and_present(2)?;
-                core.expect_present_driven(8, "after HDR resize cycle")?;
+                core.expect_present_driven(10, "after HDR resize cycle")?;
 
                 // Hosts without a Present hook can still tick by hand.
                 let rc = unsafe { (core.tick)(1.0 / 60.0) };

@@ -188,6 +188,13 @@ impl GamepadChordDetector {
     }
 }
 
+/// Panel lines of the in-game self-test and their colours. `selftest.ps1` looks for the first
+/// colour above the second in a picture of the game window, to see that the overlay is on screen.
+pub const SELFTEST_MARKS: [(&str, [f32; 4]); 2] = [
+    ("[SELFTEST-A] ################", [1.0, 0.0, 1.0, 1.0]),
+    ("[SELFTEST-B] ################", [0.0, 1.0, 0.0, 1.0]),
+];
+
 /// Returns a display RGBA tint for a corner overlay notice line based on its `[SEVERITY]` prefix.
 #[must_use]
 pub fn notice_line_color(line: &str) -> Option<[f32; 4]> {
@@ -198,7 +205,10 @@ pub fn notice_line_color(line: &str) -> Option<[f32; 4]> {
     } else if line.starts_with("[INFO]") {
         Some([0.75, 0.92, 1.0, 1.0])
     } else {
-        None
+        SELFTEST_MARKS
+            .iter()
+            .find(|(mark, _)| *mark == line)
+            .map(|(_, rgba)| *rgba)
     }
 }
 
@@ -266,5 +276,8 @@ mod tests {
         assert!(notice_line_color("[WARN] FX-W080: guarded").is_some());
         assert!(notice_line_color("[INFO] FX-I430: resumed").is_some());
         assert!(notice_line_color("plain line").is_none());
+        for (line, rgba) in SELFTEST_MARKS {
+            assert_eq!(notice_line_color(line), Some(rgba));
+        }
     }
 }

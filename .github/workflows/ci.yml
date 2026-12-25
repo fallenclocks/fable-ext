@@ -607,7 +607,11 @@ jobs:
             if ($mode -eq "hdr-resize") {
               # Overlay must bind to the creation queue of the game's own swapchain.
               $reconText = (Get-ChildItem "$modsDir/_runtime/logs" -File | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"
-              foreach ($needle in @("overlay queue bound", "swapchain created (sledgehammer-io)")) {
+              # It takes 10-bit for HDR10 only with the HDR10 color space.
+              foreach ($needle in @("overlay queue bound", "swapchain created (sledgehammer-io)",
+                  "overlay colors format=24 colorspace=0 mode=Sdr8",
+                  "overlay colors format=24 colorspace=12 mode=Hdr10",
+                  "overlay colors format=10 colorspace=1 mode=ScRgb16")) {
                 if ($reconText -notmatch [regex]::Escape($needle)) {
                   throw "hdr-resize recon logs missing '$needle'"
                 }
