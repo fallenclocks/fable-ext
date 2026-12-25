@@ -35,7 +35,7 @@ Run these from this folder after each edit, and fix what they report before sayi
    Add `--json` for a machine-readable report (`passed`, `problems` with file, line, call
    stack and local variables, `warnings`, `logs`). Add `--save-reload` if the mod uses `fablex.cosave`: it saves and
    loads once, so `on_save` and `on_load` run.
-3. `fablex check ..` validates the manifest, load order and Lua syntax.
+3. `fablex check .` validates the manifest, load order and Lua syntax.
 4. Errors start with a code such as `FX-E401`. Run `fablex explain FX-E401` for what it
    means and how to fix it. Run `fablex sync-sdk .` after updating `fablex` to refresh `.fablex/`.
 

@@ -8,7 +8,7 @@ A FableExt Lua mod.
 | Run it in the mock game | `fablex run .` |
 | Try it in Fable | `fablex dev --game "<Fable folder>"` |
 | Edit with hot reload | `fablex run . --watch` |
-| Check it before release | `fablex check ..` |
+| Check it before release | `fablex check .` |
 | Refresh SDK types & schemas | `fablex sync-sdk .` |
 | Package it for Nexus | `fablex pack . --fomod` |
 

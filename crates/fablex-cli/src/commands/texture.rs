@@ -287,6 +287,20 @@ fn cmd_info(file: &Path, entry: Option<&str>, json: bool) -> Result<ExitCode, St
     })
 }
 
+/// The name of a common picture format that `bytes` starts like, for people who pass the
+/// picture itself instead of a `.dds`.
+fn picture_kind(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG") {
+        Some("PNG")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("JPEG")
+    } else if bytes.starts_with(b"BM") {
+        Some("BMP")
+    } else {
+        None
+    }
+}
+
 fn cmd_pack(
     input: &Path,
     out: Option<&Path>,
@@ -297,6 +311,12 @@ fn cmd_pack(
     json: bool,
 ) -> Result<ExitCode, String> {
     let (dds_bytes, hint_name) = read_texture_source(input, None)?;
+    if let Some(kind) = picture_kind(&dds_bytes) {
+        return Err(format!(
+            "'{}' is a {kind} picture, and pack needs a .dds file. Open it in GIMP, paint.net or another editor that writes .dds, and export it as .dds with mipmaps (BC7, or BC1 for a simple picture without transparency). Then pack that file.",
+            input.display()
+        ));
+    }
     let parsed_dds = parse_dds(&dds_bytes)
         .map_err(|e| format!("failed parsing DDS '{}': {e}", input.display()))?;
 
@@ -374,6 +394,12 @@ fn cmd_pack(
         );
         for f in &report.findings {
             println!("  [warn] {}: {} (fix: {})", f.rule, f.message, f.fix);
+        }
+        let format = report.summary.dxgi_format;
+        if srgb_override.is_none() && format.with_srgb(true) != format {
+            println!(
+                "  [note] stored as linear data, which is right for normal and mask maps. For a picture with colors, pack again with --srgb, or the colors come out wrong (--linear hides this note)"
+            );
         }
     }
     Ok(ExitCode::SUCCESS)

@@ -56,25 +56,26 @@
 ---@class FablexLog
 local FablexLog = {}
 
----Writes a trace line to this mod's log (`[mod_id]` is added for you).
----@param message string
-function FablexLog.trace(message) end
+---Writes a trace line to this mod's log (`[mod_id]` is added for you). Takes any values, as
+---`print` does: a space goes between them, and a table is written out with its contents.
+---@param ... any
+function FablexLog.trace(...) end
 
 ---Writes a debug line to this mod's log.
----@param message string
-function FablexLog.debug(message) end
+---@param ... any
+function FablexLog.debug(...) end
 
----Writes an info line to this mod's log. `fablex run` prints these.
----@param message string
-function FablexLog.info(message) end
+---Writes an info line to this mod's log. `fablex run` prints these. `print` does the same.
+---@param ... any
+function FablexLog.info(...) end
 
 ---Writes a warning to this mod's log.
----@param message string
-function FablexLog.warn(message) end
+---@param ... any
+function FablexLog.warn(...) end
 
 ---Writes an error to this mod's log. Does not stop the script; use `error()` for that.
----@param message string
-function FablexLog.error(message) end
+---@param ... any
+function FablexLog.error(...) end
 
 ---@class FablexModInfo
 ---@field id string Active mod identifier
@@ -90,6 +91,13 @@ function FablexModInfo.active_mods() end
 ---@param mod_id string
 ---@return boolean
 function FablexModInfo.is_mod_loaded(mod_id) end
+
+---How the native plugin of a mod is doing: `"running"`, `"suspended"` (paused for a while after
+---repeated errors), `"quarantined"` (off until the game restarts) or `"disabled"` (the mod is off for
+---the loaded save). Returns nil when no plugin of that mod is loaded.
+---@param mod_id? string Defaults to this mod
+---@return "running"|"suspended"|"quarantined"|"disabled"|nil
+function FablexModInfo.plugin_state(mod_id) end
 
 ---Whether an RPG domain (`"character"`, `"ui"`, `"economy"`, `"npc_social"`, `"combat"`, `"world"`)
 ---is usable on this game build. Check before calling `fablex.domains.<name>`.
@@ -110,7 +118,8 @@ function FablexConfig.get(key, default) end
 ---@return table<string, FablexJsonValue>
 function FablexConfig.get_all() end
 
---- Stores a value (dotted keys allowed) and saves it to the player's override file.
+--- Stores a value (dotted keys allowed) and saves it to the player's override file
+--- shortly after the call.
 --- Keys declared in config.ui.toml are checked and clamped; nil resets to the default.
 --- Raises an error for a value of the wrong type. Returns the value actually stored.
 ---@param key string
@@ -139,9 +148,10 @@ local FablexCoSave = {}
 ---@return FablexJsonValue
 function FablexCoSave.get(key) end
 
----Stores a JSON-like value in the co-save. It is written next to the game save when
+---Stores a JSON-like value in the co-save. It is written to disk when
 ---the game saves, and only this mod can read it.
 ---Raises an error if this mod is disabled for the current save.
+---Number keys and text keys come back as they were: `[42]` and `["42"]` stay different.
 ---@param key string
 ---@param value FablexJsonValue
 function FablexCoSave.set(key, value) end
@@ -152,7 +162,7 @@ function FablexCoSave.set(key, value) end
 ---@return boolean
 function FablexCoSave.delete(key) end
 
----Every co-save key this mod has stored.
+---Every co-save key this mod has stored. World flags are not listed.
 ---@return string[]
 function FablexCoSave.list_keys() end
 
@@ -213,7 +223,8 @@ function FablexEvents.off(subscription_id) end
 
 ---Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a
 ---prefix (`"my_mod.something"`) so topics from different mods do not collide.
----`actor.*` topics are sent by the core only.
+---Only the game and FableExt send `actor.*`, `config.changed`, `world.time_skipped` and
+---`fablex.*` topics. The exception is `fablex.quest.event`, which moves a quest file on.
 ---@param topic string
 ---@param payload? FablexJsonValue
 ---@return integer delivered_count
@@ -690,7 +701,11 @@ function FablexAddr.build_info() end
 ---a matching return type or `void`). IDs without a prototype are refused so registers
 ---are never silently corrupted; use a native plugin for wider signatures. Multiple
 ---Lua mods may hook the same ID and chain in load order (with one overlap warning).
----Calls arriving off FableExt's frame thread pass straight through to `original`.
+---Callbacks run on the thread that called the function, which is often not the frame
+---thread. In such a callback, use its arguments and `fablex.addr`, and pass everything
+---else to `fablex.after(0, fn)`. One thread runs Lua at a time: a call that would have to
+---wait too long goes on without the callback (`FX-W414`). The console's `hooks` command
+---shows how often that happened.
 --- Stability: Preview until verified in game (see stability policy).
 ---@param id string
 ---@param callback fun(args: any[], original: fun(...: any): any): any
@@ -947,6 +962,8 @@ local FablexDomains = {}
 ---@field player FablexPlayer
 ---@field inventory FablexInventory
 ---@field stats FablexStats
+---@field residents FablexResidents
+---@field settlements FablexSettlements
 ---@field world FablexWorld
 fablex = {}
 fablex.log = FablexLog
@@ -995,6 +1012,8 @@ function fablex.every(seconds, callback, scope) end
 ---Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on.
 ---Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds,
 ---so heavy work can be spread across frames instead of stalling one.
+---A task that uses up the mod's instructions for a frame is paused and continues next frame.
+---That can happen between any two instructions, and the mod's other callbacks may run in between.
 ---@param fn fun()
 ---@param scope? "session"|"world" Session (default) lasts until VM replacement or unload. World work also ends on load or a new world.
 ---@return integer id pass to `fablex.cancel`
@@ -1024,7 +1043,8 @@ on_init = nil
 ---@type fun()?
 on_world_pre_init = nil
 
----Optional lifecycle callback invoked once the world is ready.
+---Optional lifecycle callback invoked once the world is ready, after each save the player
+---loads. A mod that is suspended at that moment gets it when it runs again.
 ---@type fun()?
 on_world_ready = nil
 
@@ -1043,7 +1063,8 @@ on_save = nil
 ---@type fun()?
 on_load = nil
 
----Optional callback invoked when the game exits.
+---Optional callback invoked when the player closes the game, right after the event
+---`fablex.game.closing`. The save is already written, so co-save values set here are lost.
 ---@type fun()?
 on_shutdown = nil
 
@@ -1218,6 +1239,88 @@ fablex.player = FablexPlayer
 fablex.inventory = FablexInventory
 fablex.stats = FablexStats
 fablex.world = FablexWorld
+
+-- Read-only residents and settlements. Which values a record has depends on what is
+-- mapped for the running game build: every field but `id` can be missing.
+
+---@alias FablexRecordFilter table<string, string|number|boolean>
+
+---@class FablexResident
+---@field id string the game's own ID, which stays the same in a save
+---@field name? string
+---@field job? string
+---@field trait? string
+---@field home? string
+---@field settlement? string ID for `fablex.settlements.get`
+---@field opinion? number what this resident thinks of the player
+---@field alive? boolean
+---@field [string] any
+
+---@class FablexResidents
+local FablexResidents = {}
+
+---Whether the running game build has residents, or the value called `field` of them
+---(such as `"opinion"`).
+--- Stability: Preview until verified in game (see stability policy).
+---@param field? string
+---@return boolean
+function FablexResidents.is_available(field) end
+
+---Names of the values residents can have on this build, sorted. A name with a dot is a
+---group: `mood.anger` is read as `resident.mood.anger`.
+--- Stability: Preview until verified in game (see stability policy).
+---@return string[]
+function FablexResidents.fields() end
+
+---Every resident, or those whose values equal all of `filter`. Each call reads the game
+---again, so keep the result instead of calling this every frame.
+--- Stability: Preview until verified in game (see stability policy).
+---@param filter? FablexRecordFilter
+---@return FablexResident[]
+function FablexResidents.all(filter) end
+
+---The resident with this ID, or nil.
+--- Stability: Preview until verified in game (see stability policy).
+---@param id string
+---@return FablexResident?
+function FablexResidents.get(id) end
+
+---@class FablexSettlement
+---@field id string the game's own ID, which stays the same in a save
+---@field name? string
+---@field reputation? table<string, number> what the settlement knows the player for, by name
+---@field [string] any
+
+---@class FablexSettlements
+local FablexSettlements = {}
+
+---Whether the running game build has settlements, or the value called `field` of them
+---(such as `"reputation.generous"`).
+--- Stability: Preview until verified in game (see stability policy).
+---@param field? string
+---@return boolean
+function FablexSettlements.is_available(field) end
+
+---Names of the values settlements can have on this build, sorted. A name with a dot is a
+---group: `reputation.generous` is read as `settlement.reputation.generous`.
+--- Stability: Preview until verified in game (see stability policy).
+---@return string[]
+function FablexSettlements.fields() end
+
+---Every settlement, or those whose values equal all of `filter`.
+--- Stability: Preview until verified in game (see stability policy).
+---@param filter? FablexRecordFilter
+---@return FablexSettlement[]
+function FablexSettlements.all(filter) end
+
+---The settlement with this ID, or nil.
+--- Stability: Preview until verified in game (see stability policy).
+---@param id string
+---@return FablexSettlement?
+function FablexSettlements.get(id) end
+
+fablex.residents = FablexResidents
+fablex.settlements = FablexSettlements
 
 -- Overlay windows for Lua mods (0.x-experimental). Core keeps your widget list and draws it
 -- every frame, so no Lua runs while drawing; clicks and changes reach your callbacks on
@@ -1472,7 +1575,7 @@ fablex.contracts = FablexContracts
 ---@class FablexActuatorOutcome
 ---@field status "accepted"|"unavailable"|"refused"
 ---@field persistence "ephemeral"|"vanilla_state"|"mod_state"
----@field reason? "invalid_argument"|"pure_phase"|"suspended"|"isolation"
+---@field reason? "invalid_argument"|"pure_phase"|"wrong_thread"|"suspended"|"isolation"
 ---@field detail? string
 ---@field result? FablexJsonValue
 
@@ -1534,6 +1637,13 @@ function FablexAct.play_stock_emote(actor, emote_id) end
 ---@param value boolean|integer|string
 ---@return FablexActuatorOutcome
 function FablexAct.set_world_flag(flag, value) end
+
+---Reads a world flag this mod set in the current save, by a script, a plugin or a quest file.
+---Returns nil when the flag is not set. Raises an error for a flag of the game or another mod.
+--- Stability: Preview until verified in game (see stability policy).
+---@param flag string `<mod_id>:<flag>`, with the ID of this mod
+---@return boolean|integer|string|nil
+function FablexAct.get_world_flag(flag) end
 
 ---Registers a transient interaction prompt on a target (`ephemeral`).
 --- Stability: Preview until verified in game (see stability policy).

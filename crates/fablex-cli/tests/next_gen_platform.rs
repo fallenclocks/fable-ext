@@ -134,6 +134,31 @@ fn texture_cli_packs_unpacks_and_lints_d3d12_safety() {
     assert!(stderr.contains("bc_alignment"), "stderr: {stderr}");
     assert!(!dir.join("should_not_exist.swatchbin").exists());
 
+    // A picture instead of a `.dds`: say what to do. A color format without a choice: say so.
+    let png_path = dir.join("cloak.png");
+    fs::write(&png_path, b"\x89PNG\r\n\x1a\n0000").unwrap();
+    let (code, _, stderr) = run_fablex(&["texture", "pack", png_path.to_str().unwrap()]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains("is a PNG picture") && stderr.contains("export it as .dds"),
+        "{stderr}"
+    );
+    let linear = dir.join("note.swatchbin");
+    let pack = |flags: &[&str]| {
+        let mut args = vec![
+            "texture",
+            "pack",
+            dds_path.to_str().unwrap(),
+            "--out",
+            linear.to_str().unwrap(),
+        ];
+        args.extend_from_slice(flags);
+        run_fablex(&args).1
+    };
+    assert!(pack(&[]).contains("pack again with --srgb"));
+    assert!(!pack(&["--srgb"]).contains("[note]"));
+    assert!(!pack(&["--linear"]).contains("[note]"));
+
     // 5. sRGB normal map (`*_normal.dds`) warns and fails under `--strict`, but passes with `--linear`!
     let nrm_dds_path = dir.join("plate_armor_normal.dds");
     fs::write(&nrm_dds_path, &round_bytes).unwrap();

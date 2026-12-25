@@ -17,7 +17,7 @@ file before changing anything.
 
 ## Check every change
 
-1. `fablex check ..` validates `manifest.json`, load order, patches, and assets.
+1. `fablex check .` validates `manifest.json`, load order, patches, and assets.
 2. `fablex inspect assets/Media/Data/Sample.bxml --trace --patches patches/` verifies how patches
    apply to a `.bxml` target.
 3. `fablex conflicts ..` checks for VFS, patch, and keybind overlaps against other mods.

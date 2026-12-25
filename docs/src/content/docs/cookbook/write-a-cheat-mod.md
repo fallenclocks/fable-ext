@@ -159,6 +159,10 @@ The calls available today:
 
 Items and stats are named by `<namespace>:<name>` strings (lowercase letters, digits, `_`, `-`; names also allow `.` and `/`; at most 128 bytes). Base-game content uses the `fable` namespace. Arguments are validated before the game is touched: health 0 to 1e9, max health above 0 up to 1e9, damage multiplier 0 to 1000, item count 1 to 9999 per call, stat values within plus or minus 1e9. Invalid arguments raise a Lua error naming the function.
 
+### Damage: dealt or taken
+
+`fablex.player.set_damage_multiplier` only changes the damage the player deals. To change the damage the player takes, or to decide hit by hit, use [`fablex.pipeline("combat.damage")`](/reference/lua/pipeline/). The [Difficulty Slider](/examples/gallery/#difficulty-slider) does both that way. Use one of the two for the damage the player deals, not both.
+
 ### When two cheat mods change the same thing
 
 Damage multiplier and god mode are standing settings, so FableExt keeps each mod's request separately instead of letting the last call win:
@@ -177,6 +181,7 @@ The settings menu (F10) already lists your `config.ui.toml` options. For a menu 
 local win = fablex.ui.create_window{ id = "cheats", title = "Cheats", hotkey = "F7" }
 
 local function refresh()
+  local items = fablex.inventory.is_available() and fablex.inventory.known_items() or { "(none)" }
   win:set_widgets{
     { type = "label", id = "status", text = "Day " .. (fablex.world.is_available() and fablex.world.game_day() or "?") },
     { type = "button", label = "Full health", disabled = not fablex.player.is_available(),
@@ -189,10 +194,9 @@ local function refresh()
       tooltip = "Applied when you let go of the slider",
       on_change = function(v) fablex.player.set_damage_multiplier(v) end },
     { type = "separator" },
-    { type = "combo", id = "item", label = "Give", items = fablex.inventory.is_available() and fablex.inventory.known_items() or { "(none)" },
-      on_change = function(_, item_id)
-        if fablex.inventory.is_available() then fablex.inventory.add_item(item_id, 1) end
-      end },
+    { type = "combo", id = "item", label = "Item", items = items },
+    { type = "button", label = "Give item", disabled = not fablex.inventory.is_available(),
+      on_click = function() fablex.inventory.add_item(items[win:get("item")], 1) end },
   }
 end
 
@@ -210,7 +214,11 @@ fablex.world.on_time_skipped(function()
 end)
 ```
 
-Widgets that keep their `id` keep their value when you call `set_widgets` again, so `refresh()` can run whenever the list changes. `win:get(id)` reads a value and `win:set(id, value)` changes one without calling `on_change`. With the overlay off, `fablex.ui.is_available()` is false and the window is never drawn, but the calls still work. See [Overlay windows](/reference/overlay-windows/#lua-mod-windows) for every widget field.
+Widgets that keep their `id` keep their value when you call `set_widgets` again, so `refresh()` can run whenever the list changes. `win:get(id)` reads a value and `win:set(id, value)` changes one without calling `on_change`. A field with a wrong name does nothing, and the log says so. With the overlay off, `fablex.ui.is_available()` is false and the window is never drawn, but the calls still work. See [Overlay windows](/reference/overlay-windows/#lua-mod-windows) for every widget field, and the [Gold and Items Menu](/examples/gallery/#gold-and-items-menu) for a finished mod with a window and tests that press its buttons.
+
+### Gold
+
+Gold is an item, `fable:gold`, so `fablex.inventory` counts and adds it like any other. To give or take gold, prefer `fablex.act.adjust_gold(amount)`: it allows up to 999,999 at a time instead of 9,999, takes negative amounts, and returns what happened instead of stopping your script with an error. `fablex.act.spawn_item` does the same for items.
 
 ## 5. Test in the console
 

@@ -120,6 +120,8 @@ def check_examples(fablex: Path, only: str | None) -> None:
         build(mod_dir, e.get("build"))
         needs = tuple(EXAMPLES / other for other in e.get("with", []))
         mock_run(fablex, mod_dir, e.get("expect", []), int(e.get("frames", 120)), needs)
+        if (mod_dir / "tests").is_dir():
+            run([fablex, "test", mod_dir])
 
 
 def check_cpp_wrapper() -> None:

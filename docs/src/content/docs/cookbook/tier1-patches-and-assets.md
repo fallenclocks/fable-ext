@@ -19,6 +19,8 @@ hero_cloak_retexture/
                 └── cloak_diffuse.swatchbin
 ```
 
+The game can't load a `.png`, so turn your picture into a `.swatchbin` first: [Your first texture swap](/tutorials/first-texture-swap/) shows how.
+
 Set `"tiers": { "assets": true }` in `manifest.json`. If your mod requires exclusive ownership of specific virtual paths, list them in `"exclusive_paths"` (collisions emit `FX-E209`).
 
 > **Whole-File vs. Patch Layering (`FX-E210`):** If an earlier mod ships a whole-file override in `assets/` and a later mod applies a `.patch.json` diff to that target, the patch layers cleanly on top. However, if a *later* mod replaces an already-patched target with a whole-file `assets/` override, earlier patches are discarded and `fablex-scene` emits warning `FX-E210`.

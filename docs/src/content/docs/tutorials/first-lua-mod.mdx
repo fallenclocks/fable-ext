@@ -111,6 +111,9 @@ A few things worth noticing in the code:
   player's `FableExtMods/_config/first-lua-mod.toml`. Change `potions = 3` to `5` and save.
 - **`on_world_ready`** runs once the game has loaded a world. Code at the top of the file
   runs earlier, while the game is still starting, so do game changes in `on_world_ready`.
+  It runs again after every save the player loads, and after each hot reload. So Hero Boost
+  gives its potions every time. To give something once per save, remember that you did:
+  `if not fablex.cosave.get("gave_potions") then ... fablex.cosave.set("gave_potions", true) end`.
 - **`fablex.player.is_available()`** is false until FableExt has mapped the gameplay
   functions for the game build that is running. Checking it means a game update makes your
   mod log a warning instead of failing.

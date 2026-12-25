@@ -25,6 +25,22 @@ God mode, a damage boost and a few potions, all set from config. The finished mo
 
 Shows: `config`, `on_world_ready`, `fablex.player`, `fablex.inventory`, `fablex.every`.
 
+### Gold and Items Menu
+
+**Beginner** · [`examples/gold-and-items`](https://github.com/fallenclocks/fable-ext/tree/main/examples/gold-and-items)
+
+Press F7 for a window that gives gold and items. The item list comes from the game, and the tests press its buttons.
+
+Shows: `fablex.ui`, `fablex.act`, `fablex.inventory`, `fablex_test.click`.
+
+### Difficulty Slider
+
+**Beginner** · [`examples/difficulty-slider`](https://github.com/fallenclocks/fable-ext/tree/main/examples/difficulty-slider)
+
+Easy, Hard, Brutal or custom numbers for the damage the player deals and takes, in the settings menu. Works together with other damage mods.
+
+Shows: `config.ui.toml`, `visible_when`, `fablex.config.on_change`, `fablex.pipeline`, `fablex_test.value`.
+
 ### Timers and Saves
 
 **Beginner** · [`examples/lua-timers-and-saves`](https://github.com/fallenclocks/fable-ext/tree/main/examples/lua-timers-and-saves)
@@ -122,6 +138,14 @@ fablex run examples/first-cpp-mod
 ```
 
 ## Patches and assets (no code)
+
+### Red Guild Cloak
+
+**Start here** · [`examples/texture-swap`](https://github.com/fallenclocks/fable-ext/tree/main/examples/texture-swap) · [Tutorial](/tutorials/first-texture-swap/)
+
+Replaces one texture. No code: a picture packed with `fablex texture pack` at the game's own path, which is a placeholder until the game is out.
+
+Shows: `assets/`, `fablex texture pack`, `fablex texture check`.
 
 ### Economy Rebalance
 

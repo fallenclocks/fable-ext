@@ -1,0 +1,13 @@
+{
+  "$schema": "../../schemas/manifest.schema.json",
+  "schema_version": 1,
+  "mod_id": "difficulty-slider",
+  "name": "Difficulty Slider",
+  "version": "1.0.0",
+  "author": "FableExt Contributors",
+  "description": "Easy, Hard, Brutal or your own numbers for the damage you deal and the damage you take, in the settings menu (F10).",
+  "license": "MIT OR Apache-2.0",
+  "tiers": {
+    "scripts": ["scripts/init.lua"]
+  }
+}

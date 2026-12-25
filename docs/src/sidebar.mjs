@@ -27,6 +27,7 @@ export const sidebar = [
     items: [
       { label: 'Start here', slug: 'tutorials' },
       { label: 'Your first data mod', slug: 'tutorials/first-data-mod' },
+      { label: 'Your first texture swap', slug: 'tutorials/first-texture-swap' },
       { label: 'Your first Lua mod', slug: 'tutorials/first-lua-mod' },
       { label: 'Your first Rust mod', slug: 'tutorials/first-rust-mod' },
       { label: 'Your first C++ mod', slug: 'tutorials/first-cpp-mod' },

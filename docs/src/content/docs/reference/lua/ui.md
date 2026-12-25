@@ -57,7 +57,7 @@ Replaces the widget list. Widgets that keep their id and type but leave out `val
 | :--- | :--- | :--- |
 | `widgets` | `FablexWidget[]` |  |
 
-**Errors:** Raises an error naming the widget for an unknown `type`, a missing `label`, slider `min` not below `max`, an empty combo, a combo `value` out of range, a repeated `id`, a callback that is not a function, or more than 256 widgets. On error the previous list stays.
+**Errors:** Raises an error naming the widget for an unknown `type`, a missing `label`, slider `min` not below `max`, an empty combo, a combo `value` out of range, a repeated `id`, a callback that is not a function, or more than 256 widgets. On error the previous list stays. A field the widget does not have is ignored, and the log names it.
 
 ```lua
 local win = fablex.ui.create_window{ id = "cheats", title = "Cheats" }
