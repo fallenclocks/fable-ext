@@ -14,14 +14,16 @@ import pytest
 
 SCRIPT = Path("scripts/ci/check_repo_content.py")
 ALLOWED = Path("examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml")
+ALSO_ALLOWED = Path("examples/texture-swap/assets/Media/Characters/Hero/cloak_diffuse.swatchbin")
 
 
 @pytest.fixture
 def repo(repo_root: Path, tmp_path: Path) -> Path:
     """A small git repository that passes the guard."""
     root = tmp_path / "repo"
-    (root / ALLOWED).parent.mkdir(parents=True)
-    shutil.copyfile(repo_root / ALLOWED, root / ALLOWED)
+    for rel in (ALLOWED, ALSO_ALLOWED):
+        (root / rel).parent.mkdir(parents=True)
+        shutil.copyfile(repo_root / rel, root / rel)
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     assert _guard(repo_root, root).returncode == 0
     return root
