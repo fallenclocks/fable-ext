@@ -340,6 +340,9 @@ if ($env:OS -eq 'Windows_NT') {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     $form = New-Object System.Windows.Forms.Form
     $form.ClientSize = New-Object System.Drawing.Size(400, 300)
+    # A fixed place: where Windows puts a new window by itself can be under another one.
+    $form.StartPosition = 'Manual'
+    $form.Location = New-Object System.Drawing.Point(200, 200)
     $form.TopMost = $true
     foreach ($c in @(@('Magenta', 10), @('Lime', 40))) {
         $panel = New-Object System.Windows.Forms.Panel
@@ -347,20 +350,28 @@ if ($env:OS -eq 'Windows_NT') {
         $panel.SetBounds(10, $c[1], 100, 15)
         $form.Controls.Add($panel)
     }
-    function Look-AtForm([bool]$fromScreen) {
-        for ($i = 0; $i -lt 10; $i++) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 50 }
-        return [FablexScreenCheck]::Look($form.Handle, $fromScreen)
+    function Look-AtForm([bool]$fromScreen, [string]$want) {
+        # Looks until it sees $want, like the self-test does; the screen can lag behind the window.
+        $view = ''
+        for ($i = 0; $i -lt 100 -and $view -ne $want; $i++) {
+            [System.Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 100
+            $view = [FablexScreenCheck]::Look($form.Handle, $fromScreen)
+        }
+        if ($view -ne $want) { [Console]::WriteLine("      saw '$view', window at $($form.Bounds)") }
+        return $view -eq $want
     }
     try {
         $form.Show()
-        Check 'window: found in the window''s own picture' ((Look-AtForm $false) -eq 'visible')
-        Check 'window: found on the screen' ((Look-AtForm $true) -eq 'visible')
-        [FablexScreenCheck]::Minimise($form.Handle)
-        Check 'window: minimised gives no picture' ((Look-AtForm $true) -eq 'unreadable' -and [FablexScreenCheck]::IsMinimised($form.Handle))
+        Check 'window: found in the window''s own picture' (Look-AtForm $false 'visible')
         [FablexScreenCheck]::Restore($form.Handle)
-        Check 'window: found again after it is restored' ((Look-AtForm $true) -eq 'visible')
+        Check 'window: found on the screen' (Look-AtForm $true 'visible')
+        [FablexScreenCheck]::Minimise($form.Handle)
+        Check 'window: minimised gives no picture' ((Look-AtForm $true 'unreadable') -and [FablexScreenCheck]::IsMinimised($form.Handle))
+        [FablexScreenCheck]::Restore($form.Handle)
+        Check 'window: found again after it is restored' (Look-AtForm $true 'visible')
         $form.Controls.Clear()
-        Check 'window: gone when the lines are gone' ((Look-AtForm $true) -ne 'visible')
+        Check 'window: gone when the lines are gone' (Look-AtForm $true 'missing')
     } finally { $form.Dispose() }
 }
 
