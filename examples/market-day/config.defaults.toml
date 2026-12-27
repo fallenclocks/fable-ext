@@ -1,0 +1,9 @@
+# One settings file for the whole mod: the patch, the script and the plugin all read it.
+
+# Read by the patch and by scripts/init.lua. 0.75 makes small health potions 25% cheaper.
+[prices]
+potion_multiplier = 0.75
+
+# Read by the Rust plugin. true ends the trip where it started.
+[route]
+return_to_start = true

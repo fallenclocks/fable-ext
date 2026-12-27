@@ -1,0 +1,144 @@
+---
+title: Combine patches, Lua and Rust in one mod
+description: Put data patches, Lua scripts and a native Rust plugin in one Fable mod, and move heavy work off the game's frame into Rust.
+---
+
+import { Code, Aside } from '@astrojs/starlight/components';
+import manifest from '../../../../../examples/market-day/manifest.json?raw';
+import patch from '../../../../../examples/market-day/patches/potion_prices.patch.json?raw';
+import config from '../../../../../examples/market-day/config.defaults.toml?raw';
+import initLua from '../../../../../examples/market-day/scripts/init.lua?raw';
+import libRs from '../../../../../examples/market-day/src/lib.rs?raw';
+
+One mod can use all three tiers. Give each part the job it is good at:
+
+| Part | Use it for |
+| :--- | :--- |
+| **Patches** (Tier 1) | Fixed changes to the game's data, such as a price. No code runs. |
+| **Lua** (Tier 2) | The mod itself: reacting to the game, settings, windows, and deciding what happens. |
+| **Rust or C++** (Tier 3) | Heavy calculations, hooks into game functions, and native libraries. |
+
+Start with patches and Lua, and add a plugin only when Lua can't do the job. An error in Lua
+stays in your mod, but a crash in a plugin crashes the game. If a Lua loop is too long for one
+frame, [`fablex.task`](/cookbook/tier2-lua-scripting/#keep-frames-smooth) can spread it over
+many frames, and that may be all you need.
+
+## How the parts work together
+
+| From | To | How |
+| :--- | :--- | :--- |
+| Lua | Rust | Send an event with `fablex.events.emit`. The plugin listens with `subscribe_event`. |
+| Rust | Lua | Send an event with `emit_event`. The script listens with `fablex.events.on`. |
+| Settings | All three | A patch uses `value_from_config`, Lua uses `fablex.config.get`, and Rust uses `host.config`. |
+| Patch | Lua or Rust | Not possible. A patch is data and can't call code. |
+
+If code has to work out a price or damage number, don't use a patch for it. Use a
+[pipeline](/reference/lua/pipeline/), which runs your code when the game needs the number.
+Rust plugins have the same thing as `pipeline_register`.
+
+<Aside title="Interfaces are for other mods">
+  `fablex.interop` calls a function in **another** mod. A script can't use it to call its own
+  mod's plugin: FableExt refuses a mod that calls itself. Inside one mod, use events.
+</Aside>
+
+## The example: Market Day
+
+[`examples/market-day`](https://github.com/fallenclocks/fable-ext/tree/main/examples/market-day)
+is a complete mod with all three parts. The patch makes potions cheaper. Lua asks for the
+shortest trip past eight towns, and Rust tries all 5,040 orders on its own thread while the game
+keeps running.
+
+```text
+market-day/
+├── manifest.json                        lists all three parts
+├── config.defaults.toml                 settings for all three
+├── patches/potion_prices.patch.json     Tier 1
+├── scripts/init.lua                     Tier 2
+├── Cargo.toml                           builds the plugin
+├── src/lib.rs                           Tier 3
+└── plugins/                             the built market_day.dll goes here
+```
+
+`fablex new` makes one kind of mod at a time. Start with `fablex new my-mod --lang rust`, then
+add the `patches/` and `scripts/` folders and list their files in the manifest:
+
+<Code code={manifest} lang="json" title="manifest.json" />
+
+### Settings
+
+<Code code={config} lang="toml" title="config.defaults.toml" />
+
+### The patch
+
+<Code code={patch} lang="json" title="patches/potion_prices.patch.json" />
+
+### The Lua script
+
+<Code code={initLua} lang="lua" title="scripts/init.lua" />
+
+### The Rust plugin
+
+<Code code={libRs} lang="rust" title="src/lib.rs" />
+
+## Moving work to Rust is not enough
+
+An event handler in Rust runs **inside** the Lua call that sent the event, and the game waits for
+both. Rust gets through the work faster than Lua, but a slow handler still makes the game stutter.
+Its time also counts as your script's: a call that takes over 2 seconds is an error of the script
+(`FX-E402`), and [repeated errors](/cookbook/tier2-lua-scripting/#strikes-suspension-and-quarantine)
+suspend it.
+
+- **Short work** can be done right in the handler. If the handler sends its answer from there,
+  Lua has it before `emit` returns.
+- **Long work** belongs on a thread of your own, as in Market Day:
+
+1. The handler reads the request, passes it to the worker thread and returns at once.
+2. The worker does the calculation. It must not touch the game or send events: `emit_event` fails
+   with `ErrConflict` there.
+3. The worker calls `run_on_frame_thread`, and the task it queues sends the answer in a later
+   frame.
+4. `on_unload` stops the worker and waits for it, because code that is still running when its DLL
+   is unloaded crashes the game.
+
+Two more habits help:
+
+- **Copy what the worker needs into the event.** The game can change or remove an object while the
+  worker runs, so send positions and numbers, not something to look up later.
+- **Number your requests.** The answer comes some frames later, when the player may have asked
+  again or loaded another save. Market Day ignores answers to older questions.
+
+Events carry JSON, which takes time to write and read. Send one event with the whole list, not one
+event for each entry.
+
+## Run it
+
+From a FableExt checkout:
+
+```bash
+cargo build --manifest-path examples/market-day/Cargo.toml
+fablex run examples/market-day --frames 20000
+```
+
+```text
+  [frame    1] market-day  info   Potions cost 75% of the normal price
+  [frame    1] market-day  info   Asked the plugin for a route
+  [frame  112] market-day  info   Shortest trip (3699 m): Bowerstone, Orchard Farm, ...
+  PASS
+```
+
+The frame number of the answer is different each time. The mock game runs its frames as fast as it
+can and doesn't wait for your thread, so with the normal 120 frames it can end before the answer
+is there. That is what `--frames 20000` is for.
+
+The mock game doesn't apply patches to game files. To see what the patch does, use
+`fablex inspect` with the small sample file from another example:
+
+```bash
+fablex inspect examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml \
+  --trace --patches examples/market-day
+```
+
+It shows the potion price going from 40 to 30.
+
+Before you publish, build the DLL on Windows, put it in `plugins/`, and test the mod in the game.
+The [Rust tutorial](/tutorials/first-rust-mod/#5-try-it-in-the-game) shows how.

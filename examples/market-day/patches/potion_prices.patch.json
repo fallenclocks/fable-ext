@@ -1,0 +1,16 @@
+{
+  "$schema": "../../../schemas/patch.schema.json",
+  "schema_version": 1,
+  "target": "Media/Data/Economy.bxml",
+  "description": "Makes small health potions cheaper at the Bowerstone apothecary.",
+  "operations": [
+    {
+      "op": "multiply",
+      "path": "Economy/Shop[@id='bowerstone_apothecary']/Item[@id='potion_health_small']/@base_price",
+      "value": 0.75,
+      "value_from_config": "prices.potion_multiplier",
+      "value_type": "i32",
+      "comment": "Scales the price by the player's prices.potion_multiplier (default: 40 -> 30)."
+    }
+  ]
+}

@@ -21,6 +21,8 @@ fablex new milestone_herald --lang cpp
 fablex new economy_rebalance --tier asset
 ```
 
+One mod can also have patches, Lua and a plugin together: see [Combine patches, Lua and Rust in one mod](/cookbook/combine-patches-lua-and-rust/).
+
 Every new mod folder contains:
 
 - `manifest.json` — What the mod is: its ID, name, version and parts. The ID has 2 to 64 lowercase letters, digits, `_` or `-`, and the version looks like `1.0.0`. Rust and C++ mods also have an `abi_version`, which says which FableExt they were built for. Every field is in [the manifest reference](/reference/schemas/).

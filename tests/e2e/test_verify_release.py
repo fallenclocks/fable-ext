@@ -209,7 +209,7 @@ def sdk_files() -> dict[str, bytes]:
         "Cargo.toml": staging.workspace_manifest(ROOT).encode(),
     }
     for folder in ("crates/fablex-abi", "crates/fablex-sdk", "crates/fablex-bridge-api",
-                   "examples/first-rust-mod", "examples/hero-morph-unlocker"):
+                   *(f"examples/{name}" for name in vr.SDK_EXAMPLES)):
         files[f"{folder}/Cargo.toml"] = (ROOT / folder / "Cargo.toml").read_bytes()
         files[f"{folder}/src/lib.rs"] = b"// synthetic source"
     files["SHA256SUMS.txt"] = sums_for(files)

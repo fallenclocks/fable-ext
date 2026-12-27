@@ -313,6 +313,7 @@ jobs:
             . -> target
             examples/first-rust-mod -> target
             examples/hero-morph-unlocker -> target
+            examples/market-day -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Set up Python 3.12

@@ -7,9 +7,11 @@
 #
 # To add an example: make the mod folder here, add an [[example]] entry, run the script.
 #
-# language: "Lua" | "Rust" | "C++" | "Data"   (Data = patches and assets only)
+# language: "Lua" | "Rust" | "C++" | "Data" | "Mixed"   (Data = patches and assets only,
+#           Mixed = patches, scripts and a plugin in one mod)
 # build:    "cargo" | "cmake" | omitted (nothing to build)
 # with:     other example folders this one needs, loaded with it (omitted = none)
+# frames:   frames to run (omitted = 120), for a mod that waits for work on its own thread
 # level:    "Start here" | "Beginner" | "Intermediate"
 
 [[example]]
@@ -127,3 +129,15 @@ level = "Intermediate"
 summary = "Uses the Bounty Board library: declares what it needs in the manifest, calls the interface, and handles a refused call."
 teaches = ["dependencies", "requires_interfaces", "fablex.interop.get", "fablex.events.on"]
 expect = ["New bounty: Hobbe for 50 gold", "A Hobbe is worth 50", "Refused: "]
+
+[[example]]
+dir = "market-day"
+title = "Market Day"
+language = "Mixed"
+level = "Intermediate"
+summary = "All three tiers in one mod: a patch makes potions cheaper, a Lua script runs the mod, and a Rust plugin works out the shortest trip on its own thread while the game keeps running."
+teaches = ["patches + scripts + plugins", "events between Lua and Rust", "a worker thread", "run_on_frame_thread", "one config for all parts"]
+tutorial = "/cookbook/combine-patches-lua-and-rust/"
+build = "cargo"
+frames = 20000
+expect = ["Potions cost 75%", "Asked the plugin for a route", "Shortest trip (3699 m)"]

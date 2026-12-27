@@ -1,0 +1,19 @@
+[package]
+name = "market-day"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "market_day"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# A mod made with `fablex new --lang rust` uses the git repository instead; this example
+# builds against the SDK in this checkout so CI tests them together.
+fablex-sdk = { path = "../../crates/fablex-sdk" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[workspace]
