@@ -41,7 +41,7 @@ fablex.interop.provide("weather", "1.0.0", {
 fablex.interop.call(full_name, method, args?) -> result: FablexJsonValue?, error: string?
 ```
 
-Calls `method` on interface `full_name` ("<mod id>/<name>").
+Calls `method` on interface `full_name` ("<mod id>/<name>") of another mod, or of this mod's own native plugin. The game waits until the call returns.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |

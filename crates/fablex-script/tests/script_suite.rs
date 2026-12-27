@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use fablex_abi::{FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
 use fablex_bridge_api::{
     CombatDamageEvent, DamageKind, DomainId, EngineBridge, EntityHandle, HookContext, HookPoint,
-    HookValue, MenuEvent, MenuEventKind, MockEngineBridge, PriceCalcEvent,
+    HookValue, MenuEvent, MenuEventKind, MockEngineBridge, ModSide, PriceCalcEvent,
 };
 use fablex_scene::{ErrorCode, LuaLimits, ModManifest, ResolvedMod, TransactionLog};
 use fablex_script::{
@@ -1460,9 +1460,14 @@ fn reentrant_reload_discards_the_retired_owners_fault_and_interop_result() {
         json!(1)
     );
 
-    let result = host
-        .interop()
-        .call("consumer", "owner/api", None, "replace", &json!({}));
+    let result = host.interop().call(
+        "consumer",
+        ModSide::Lua,
+        "owner/api",
+        None,
+        "replace",
+        &json!({}),
+    );
     assert!(matches!(
         result,
         Err(fablex_script::InteropError::ProviderUnavailable(_))
@@ -1470,7 +1475,14 @@ fn reentrant_reload_discards_the_retired_owners_fault_and_interop_result() {
     assert_eq!(*replacements.lock().unwrap(), 2);
     assert_eq!(
         host.interop()
-            .call("consumer", "owner/api", None, "check", &json!({}))
+            .call(
+                "consumer",
+                ModSide::Lua,
+                "owner/api",
+                None,
+                "check",
+                &json!({})
+            )
             .unwrap(),
         json!("fresh")
     );

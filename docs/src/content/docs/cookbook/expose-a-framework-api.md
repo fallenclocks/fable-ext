@@ -97,7 +97,7 @@ if preset == nil and why then fablex.log.warn(why) end
 
 Every call returns the result, or `nil` and an error string. `fablex.interop.call(name, method, args)` does the same without a proxy, and `fablex.interop.version(name)` tells you which version is installed, for optional features.
 
-A provider cannot call back into a mod that is calling it (A calls B, B calls A): that call fails with a re-entry error instead of deadlocking. Chains of different mods are limited to 16 levels, shared with event dispatch.
+A provider cannot call back into a mod that is calling it (A calls B, B calls A): that call fails with a re-entry error instead of deadlocking. A script may call its own mod's plugin, and the plugin may call the scripts ([example](/cookbook/combine-patches-lua-and-rust/)), but not in a circle: when Lua calls the plugin, the plugin can't call back into Lua before it returns. Chains of different mods are limited to 16 levels, shared with event dispatch.
 
 ## Provide and call from Rust
 

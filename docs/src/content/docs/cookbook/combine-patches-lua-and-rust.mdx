@@ -27,7 +27,8 @@ many frames, and that may be all you need.
 
 | From | To | How |
 | :--- | :--- | :--- |
-| Lua | Rust | Send an event with `fablex.events.emit`. The plugin listens with `subscribe_event`. |
+| Lua | Rust, quick work | Call the plugin directly with `fablex.interop`. The answer is there on the next line. |
+| Lua | Rust, slow work | Send an event with `fablex.events.emit`. The plugin listens with `subscribe_event`. |
 | Rust | Lua | Send an event with `emit_event`. The script listens with `fablex.events.on`. |
 | Settings | All three | A patch uses `value_from_config`, Lua uses `fablex.config.get`, and Rust uses `host.config`. |
 | Patch | Lua or Rust | Not possible. A patch is data and can't call code. |
@@ -36,17 +37,37 @@ If code has to work out a price or damage number, don't use a patch for it. Use 
 [pipeline](/reference/lua/pipeline/), which runs your code when the game needs the number.
 Rust plugins have the same thing as `pipeline_register`.
 
-<Aside title="Interfaces are for other mods">
-  `fablex.interop` calls a function in **another** mod. A script can't use it to call its own
-  mod's plugin: FableExt refuses a mod that calls itself. Inside one mod, use events.
-</Aside>
+### Call Rust directly from Lua
+
+The plugin gives a set of functions a name in `on_register`, here `routes`:
+
+```rust nocheck
+host.provide_interface("routes", "1.0.0", |method, args| match method {
+    "trip_length" => Ok(json!(trip_length(args))),
+    _ => Err(FablexStatus::ErrNotFound),
+})?;
+```
+
+Lua gets them under `<mod id>/<name>` and calls them like any other function:
+
+```lua
+local routes = fablex.interop.get("market-day/routes")
+local metres, err = routes.trip_length({ stops = stops })
+```
+
+- `get` returns nil if the plugin did not load, and `err` is set when a call fails.
+- List the interface under `provides` in the manifest. Other mods can then call it too: see
+  [Expose a framework API](/cookbook/expose-a-framework-api/).
+- The plugin can call the script the same way, with `call_interface`. But while the plugin answers
+  a call from Lua, it can't call back into Lua. FableExt refuses that, because it could go round
+  forever.
 
 ## The example: Market Day
 
 [`examples/market-day`](https://github.com/fallenclocks/fable-ext/tree/main/examples/market-day)
-is a complete mod with all three parts. The patch makes potions cheaper. Lua asks for the
-shortest trip past eight towns, and Rust tries all 5,040 orders on its own thread while the game
-keeps running.
+is a complete mod with all three parts. The patch makes potions cheaper. Lua calls Rust directly for
+the length of one trip past eight towns. For the shortest trip it sends an event, and Rust tries all
+5,040 orders on its own thread while the game keeps running.
 
 ```text
 market-day/
@@ -82,15 +103,14 @@ add the `patches/` and `scripts/` folders and list their files in the manifest:
 
 ## Moving work to Rust is not enough
 
-An event handler in Rust runs **inside** the Lua call that sent the event, and the game waits for
-both. Rust gets through the work faster than Lua, but a slow handler still makes the game stutter.
+The game waits while Lua calls Rust, both for a direct call and for an event handler. Rust gets
+through the work faster than Lua, but a slow function still makes the game stutter.
 Its time also counts as your script's: a call that takes over 2 seconds is an error of the script
 (`FX-E402`), and [repeated errors](/cookbook/tier2-lua-scripting/#strikes-suspension-and-quarantine)
 suspend it.
 
-- **Short work** can be done right in the handler. If the handler sends its answer from there,
-  Lua has it before `emit` returns.
-- **Long work** belongs on a thread of your own, as in Market Day:
+- **Quick work** can be a direct call, like `trip_length`.
+- **Slow work** belongs on a thread of your own, started by an event, as in Market Day:
 
 1. The handler reads the request, passes it to the worker thread and returns at once.
 2. The worker does the calculation. It must not touch the game or send events: `emit_event` fails
@@ -107,8 +127,8 @@ Two more habits help:
 - **Number your requests.** The answer comes some frames later, when the player may have asked
   again or loaded another save. Market Day ignores answers to older questions.
 
-Events carry JSON, which takes time to write and read. Send one event with the whole list, not one
-event for each entry.
+Direct calls and events carry JSON, which takes time to write and read. Send the whole list at once,
+not one call for each entry.
 
 ## Run it
 
@@ -121,6 +141,7 @@ fablex run examples/market-day --frames 20000
 
 ```text
   [frame    1] market-day  info   Potions cost 75% of the normal price
+  [frame    1] market-day  info   In the listed order the trip is 6351 m
   [frame    1] market-day  info   Asked the plugin for a route
   [frame  112] market-day  info   Shortest trip (3699 m): Bowerstone, Orchard Farm, ...
   PASS

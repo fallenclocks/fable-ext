@@ -98,6 +98,7 @@ mod interop_tests {
         let got = interop
             .call(
                 "lua_mod",
+                ProviderKind::Lua,
                 "nat_mod/bodies",
                 Some("^1.1"),
                 "list",
@@ -108,6 +109,7 @@ mod interop_tests {
         assert!(interop
             .call(
                 "lua_mod",
+                ProviderKind::Lua,
                 "nat_mod/bodies",
                 Some("^2"),
                 "list",
@@ -195,7 +197,14 @@ mod interop_tests {
         // Unload removes the native interface.
         mgr.detach_mod_interfaces("nat_mod");
         assert!(interop
-            .call("lua_mod", "nat_mod/bodies", None, "list", &json!(null))
+            .call(
+                "lua_mod",
+                ProviderKind::Lua,
+                "nat_mod/bodies",
+                None,
+                "list",
+                &json!(null)
+            )
             .is_err());
     }
 
@@ -1517,10 +1526,14 @@ mod plugin_calls_tests {
                 .pipelines()
                 .evaluate("economy.price", 0.0, &HookContext::new(HookPoint::Tick))
                 .value;
-            let answer = f
-                .scripts
-                .interop()
-                .call("shop", "editor/api", None, "get", &json!(null));
+            let answer = f.scripts.interop().call(
+                "shop",
+                ProviderKind::Lua,
+                "editor/api",
+                None,
+                "get",
+                &json!(null),
+            );
             (price, answer)
         };
         let counts = || {

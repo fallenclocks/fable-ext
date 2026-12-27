@@ -171,7 +171,8 @@ impl HostApi<'_> {
     ///
     /// `version_req` is a SemVer requirement such as `">=1.2"` (`""` for any). Errors carry
     /// the host status: `ErrNotFound` (interface, method or provider gone), `ErrAbiMismatch`
-    /// (version), `ErrConflict` (would re-enter a mod already handling a call),
+    /// (version), `ErrConflict` (would re-enter a mod already handling a call; a plugin may call
+    /// its own mod's scripts, but not while they are handling a call),
     /// `ErrInternal` (the provider failed).
     #[allow(unsafe_code)]
     pub fn call_interface(

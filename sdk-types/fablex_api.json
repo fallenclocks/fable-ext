@@ -1828,7 +1828,7 @@
     {
       "path": "fablex.interop.call",
       "signature": "fablex.interop.call(full_name, method, args)",
-      "description": "Calls `method` on interface `full_name` (\"<mod id>/<name>\").",
+      "description": "Calls `method` on interface `full_name` (\"<mod id>/<name>\") of another mod, or of this mod's own native plugin. The game waits until the call returns.",
       "stability": "stable",
       "params": [
         {

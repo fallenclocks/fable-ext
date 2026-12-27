@@ -15,6 +15,9 @@ local stops = {
 
 local latest_request = 0
 
+-- The functions of our own plugin, or nil if it did not load.
+local routes = fablex.interop.get("market-day/routes")
+
 -- The plugin sends this when it is done, some frames after the question.
 fablex.events.on("market-day:route_ready", function(reply)
   if reply.request ~= latest_request then
@@ -32,12 +35,20 @@ fablex.events.on("market-day:route_ready", function(reply)
 end)
 
 local function plan_route()
-  -- nil means that the plugin did not load. It can also be suspended after errors.
-  local state = fablex.mod.plugin_state()
-  if state ~= "running" then
-    fablex.log.warn("Can't plan a route: the plugin is " .. (state or "not loaded"))
+  if not routes then
+    fablex.log.warn("Can't plan a route: the plugin did not load")
     return
   end
+
+  -- Quick work: a direct call. The answer is there on the next line.
+  local metres, err = routes.trip_length({ stops = stops })
+  if err then -- for example when the plugin is suspended after errors
+    fablex.log.warn("Can't plan a route: " .. err)
+    return
+  end
+  fablex.log.info(("In the listed order the trip is %.0f m"):format(metres))
+
+  -- Slow work: an event. The answer comes later, and the game does not wait for it.
   latest_request = latest_request + 1
   fablex.events.emit("market-day:plan_route", { request = latest_request, stops = stops })
   fablex.log.info("Asked the plugin for a route")

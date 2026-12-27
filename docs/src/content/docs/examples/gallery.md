@@ -147,7 +147,7 @@ Shows: `content/*.json`, `new_assets/`, `fablex.content`, `ext keys`.
 
 All three tiers in one mod: a patch makes potions cheaper, a Lua script runs the mod, and a Rust plugin works out the shortest trip on its own thread while the game keeps running.
 
-Shows: `patches + scripts + plugins`, `events between Lua and Rust`, `a worker thread`, `run_on_frame_thread`, `one config for all parts`.
+Shows: `patches + scripts + plugins`, `calling Rust from Lua`, `events between Lua and Rust`, `a worker thread`, `run_on_frame_thread`, `one config for all parts`.
 
 ```bash
 cargo build --manifest-path examples/market-day/Cargo.toml

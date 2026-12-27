@@ -1,6 +1,8 @@
 //! Market Day, the Rust part: finds the shortest trip on its own thread, so the game never waits.
 //!
-//! Lua sends `market-day:plan_route`, and the answer goes back as `market-day:route_ready`.
+//! Quick work is a function that Lua calls directly: `trip_length` in the interface `routes`.
+//! Slow work comes as the event `market-day:plan_route`, and the answer goes back as
+//! `market-day:route_ready`.
 //!
 //! Build and run it in the mock game:
 //!   cargo build --manifest-path examples/market-day/Cargo.toml
@@ -10,8 +12,11 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use fablex_sdk::{export_fablex_plugin, FablexLogLevel, FablexPlugin, HostApi, KeptHost, SdkError};
+use fablex_sdk::{
+    export_fablex_plugin, FablexLogLevel, FablexPlugin, FablexStatus, HostApi, KeptHost, SdkError,
+};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 const MOD_ID: &str = "market-day";
 /// Each extra stop multiplies the work, so refuse a list that would take minutes.
@@ -29,7 +34,13 @@ struct RouteSettings {
     return_to_start: bool,
 }
 
-/// What Lua sends. Fields that are not listed here, such as `name`, are ignored.
+/// What Lua passes to `trip_length`.
+#[derive(Debug, Deserialize)]
+struct TripLength {
+    stops: Vec<Stop>,
+}
+
+/// What Lua sends with `plan_route`. Fields that are not listed here, such as `name`, are ignored.
 #[derive(Debug, Deserialize)]
 struct PlanRoute {
     request: u32,
@@ -66,13 +77,25 @@ impl FablexPlugin for MarketDay {
 
     fn on_register(&mut self, host: &HostApi<'_>) -> Result<(), SdkError> {
         let settings = host.config::<Settings>()?;
+        let return_to_start = settings.route.return_to_start;
+
+        // Runs while Lua and the game wait, so it must be quick.
+        host.provide_interface("routes", "1.0.0", move |method, args| match method {
+            "trip_length" => {
+                let trip =
+                    TripLength::deserialize(args).map_err(|_| FablexStatus::ErrInvalidArg)?;
+                Ok(json!(trip_length(&trip.stops, return_to_start)))
+            }
+            _ => Err(FablexStatus::ErrNotFound),
+        })?;
+
         let (sender, receiver) = mpsc::channel();
         *lock(&self.jobs) = Some(sender);
 
         let kept = Arc::new(host.keep()?);
         let worker_host = Arc::clone(&kept);
         self.worker = Some(std::thread::spawn(move || {
-            work(&worker_host, &receiver, settings.route.return_to_start);
+            work(&worker_host, &receiver, return_to_start);
         }));
 
         // This handler runs inside Lua's `fablex.events.emit`, while the game waits.
@@ -152,6 +175,15 @@ fn answer(job: &PlanRoute, return_to_start: bool) -> RouteReady {
     }
 }
 
+/// The length of the trip in the order given.
+fn trip_length(stops: &[Stop], return_to_start: bool) -> f64 {
+    let there: f64 = stops.windows(2).map(|w| distance(w[0], w[1])).sum();
+    match (stops.first(), stops.last()) {
+        (Some(&first), Some(&last)) if return_to_start => there + distance(last, first),
+        _ => there,
+    }
+}
+
 /// Tries every order of the stops after the first one.
 fn shortest_trip(stops: &[Stop], return_to_start: bool) -> (f64, Vec<usize>) {
     let mut best = (f64::INFINITY, Vec::new());
@@ -210,6 +242,8 @@ mod tests {
     #[test]
     fn finds_the_shortest_trip() {
         let stops = line(&[0.0, 30.0, 10.0, 20.0]);
+        assert_eq!(trip_length(&stops, false), 60.0);
+        assert_eq!(trip_length(&stops, true), 80.0);
         assert_eq!(shortest_trip(&stops, false), (30.0, vec![0, 2, 3, 1]));
         assert_eq!(shortest_trip(&stops, true).0, 60.0);
     }
