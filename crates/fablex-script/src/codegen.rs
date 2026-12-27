@@ -733,7 +733,8 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@param handlers table<string, fun(args: FablexJsonValue): FablexJsonValue>\n\
          ---@return string full_name \"<mod id>/<name>\"\n\
          function FablexInterop.provide(name, version, handlers) end\n\n\
-         ---Calls `method` on interface `full_name` (\"<mod id>/<name>\").\n\
+         ---Calls `method` on interface `full_name` (\"<mod id>/<name>\") of another mod, or of\n\
+         ---this mod's own native plugin. The game waits until the call returns.\n\
          ---@param full_name string\n\
          ---@param method string\n\
          ---@param args? FablexJsonValue\n\

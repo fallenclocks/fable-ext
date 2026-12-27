@@ -19,7 +19,7 @@ version: 2
 updates:
   - package-ecosystem: cargo
     # Only the root workspace. The standalone examples (examples/first-rust-mod,
-    # examples/hero-morph-unlocker) are left out: Dependabot edited the ROOT Cargo.toml when it
+    # examples/hero-morph-unlocker, examples/market-day) are left out: Dependabot edited the ROOT Cargo.toml when it
     # updated them, and their few dependencies follow the workspace anyway.
     directory: "/"
     schedule:

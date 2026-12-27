@@ -34,7 +34,7 @@ GALLERY_PAGE = REPO / "docs" / "src" / "content" / "docs" / "examples" / "galler
 EXE = ".exe" if os.name == "nt" else ""
 GITHUB_TREE = "https://github.com/fallenclocks/fable-ext/tree/main/examples"
 
-LANGUAGES = ("Lua", "Rust", "C++", "Data")
+LANGUAGES = ("Lua", "Rust", "C++", "Data", "Mixed")
 BUILDS = ("cargo", "cmake")
 
 
@@ -314,7 +314,8 @@ def gallery_markdown(entries: list[dict]) -> str:
         group = [e for e in entries if e["language"] == lang]
         if not group:
             continue
-        heading = {"Data": "Patches and assets (no code)"}.get(lang, lang)
+        heading = {"Data": "Patches and assets (no code)",
+                   "Mixed": "Patches, Lua and Rust in one mod"}.get(lang, lang)
         out += [f"## {heading}", ""]
         for e in group:
             url = f"{GITHUB_TREE}/{e['dir']}"
@@ -325,9 +326,10 @@ def gallery_markdown(entries: list[dict]) -> str:
             out += [meta, "", e["summary"], ""]
             if e.get("teaches"):
                 out += ["Shows: " + ", ".join(f"`{t}`" for t in e["teaches"]) + ".", ""]
+            frames = f" --frames {e['frames']}" if e.get("frames") else ""
             if e.get("build") == "cargo":
                 out += ["```bash", f"cargo build --manifest-path examples/{e['dir']}/Cargo.toml",
-                        f"fablex run examples/{e['dir']}", "```", ""]
+                        f"fablex run examples/{e['dir']}{frames}", "```", ""]
             elif e.get("build") == "cmake":
                 out += ["```bash", f"cmake -S examples/{e['dir']} -B examples/{e['dir']}/build",
                         f"cmake --build examples/{e['dir']}/build", f"fablex run examples/{e['dir']}",

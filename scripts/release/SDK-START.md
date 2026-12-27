@@ -65,6 +65,7 @@ Run these from the extracted SDK folder. Keep `examples` and `crates` together. 
 ```powershell
 cargo test --manifest-path examples/first-rust-mod/Cargo.toml
 cargo test --manifest-path examples/hero-morph-unlocker/Cargo.toml
+cargo test --manifest-path examples/market-day/Cargo.toml
 .\fablex.exe run examples/first-lua-mod --frames 120
 ```
 

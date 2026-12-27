@@ -52,6 +52,7 @@ export const sidebar = [
       { label: 'Patches and replaced files (Tier 1)', slug: 'cookbook/tier1-patches-and-assets' },
       { label: 'Lua scripting (Tier 2)', slug: 'cookbook/tier2-lua-scripting' },
       { label: 'Native plugins in Rust and C++ (Tier 3)', slug: 'cookbook/tier3-native-plugins' },
+      { label: 'Combine patches, Lua and Rust', slug: 'cookbook/combine-patches-lua-and-rust' },
       { label: 'Write a cheat mod', slug: 'cookbook/write-a-cheat-mod' },
       { label: 'Expose a framework API', slug: 'cookbook/expose-a-framework-api' },
       { label: 'Add a new item', slug: 'cookbook/add-a-new-item' },

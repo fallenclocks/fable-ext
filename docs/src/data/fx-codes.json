@@ -5,7 +5,7 @@
     "meaning": "FableExt could not read one mod's manifest.json, the folder name does not match the mod's id, or the mod is installed more than once. A mod with a broken manifest is not loaded. Of several copies, the newest is loaded.",
     "player_steps": [
       "Make sure the mod is installed as FableExtMods/<mod_id>/manifest.json, not one folder deeper (a common unzip mistake), and that there is only one folder for it. If the message says the mod is installed more than once, delete the folder it says is ignored.",
-      "Reinstall the mod with Vortex or MO2 instead of copying files by hand.",
+      "Reinstall the mod with your mod manager instead of copying files by hand.",
       "If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page."
     ],
     "author_fix": "Validate with `fablex check`; keep `mod_id` equal to the folder name and `schema_version` at 1.",

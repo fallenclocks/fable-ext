@@ -9,6 +9,7 @@
 //! Only JSON crosses between mods, as with the event bus. A call runs in the provider's VM under
 //! the provider's quota; nested calls share [`MAX_EVENT_DISPATCH_DEPTH`] with event dispatch, and
 //! a call that would re-enter a mod already on the call stack (A calls B calls A) is refused.
+//! The scripts and the plugin of one mod may call each other, under the same rule per side.
 //!
 //! [`InteropRegistry::detach`] (quarantine, hot reload, plugin unload) removes a mod's
 //! interfaces; callers then get [`InteropError::ProviderUnavailable`]. Callers resolve the
@@ -178,7 +179,7 @@ struct ContractEntry {
     providers: Vec<ContractProvider>,
 }
 
-/// Which part of a mod registered an interface.
+/// Which part of a mod registered an interface, or calls one.
 pub use fablex_bridge_api::ModSide as ProviderKind;
 
 /// Errors returned to an interop caller.
@@ -292,9 +293,31 @@ impl fmt::Debug for InteropRegistry {
     }
 }
 
+/// One side of one mod, as an entry of the call stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Frame {
+    mod_id: String,
+    side: ProviderKind,
+}
+
+impl fmt::Display for Frame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({})", self.mod_id, self.side)
+    }
+}
+
+impl Frame {
+    fn new(mod_id: &str, side: ProviderKind) -> Self {
+        Self {
+            mod_id: mod_id.to_owned(),
+            side,
+        }
+    }
+}
+
 thread_local! {
-    /// Mods currently handling an interop call on this thread, outermost first.
-    static CALL_STACK: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Who is handling an interop call on this thread, outermost first.
+    static CALL_STACK: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
 }
 
 struct StackGuard {
@@ -302,22 +325,34 @@ struct StackGuard {
 }
 
 impl StackGuard {
-    fn enter(caller: &str, provider: &str, full: &str) -> Result<Self, InteropError> {
+    /// Enters `provider` for `caller`, or refuses a call that would re-enter it.
+    ///
+    /// Another mod may not be re-entered on either side. A mod may call its own other side
+    /// (its scripts call its plugin, or the plugin calls the scripts), as long as that side is not
+    /// already handling a call. Plugins rely on this: the SDK holds a lock while a handler runs.
+    fn enter(caller: Frame, provider: Frame, full: &str) -> Result<Self, InteropError> {
         CALL_STACK.with(|cell| {
             let mut stack = cell.borrow_mut();
+            let own_other_side = caller.mod_id == provider.mod_id && caller.side != provider.side;
             let mut pushed = 0;
-            if stack.last().map(String::as_str) != Some(caller)
-                && !stack.iter().any(|m| m == caller)
-            {
-                stack.push(caller.to_owned());
+            if !stack.contains(&caller) {
+                stack.push(caller);
                 pushed += 1;
             }
-            if stack.iter().any(|m| m == provider) {
-                let mut chain: Vec<&str> = stack.iter().map(String::as_str).collect();
-                chain.push(provider);
+            let busy = if own_other_side {
+                stack.contains(&provider)
+            } else {
+                stack.iter().any(|f| f.mod_id == provider.mod_id)
+            };
+            if busy {
+                let chain: Vec<String> = stack
+                    .iter()
+                    .chain([&provider])
+                    .map(ToString::to_string)
+                    .collect();
                 let err = InteropError::Reentry {
                     name: full.to_owned(),
-                    mod_id: provider.to_owned(),
+                    mod_id: provider.mod_id,
                     chain: chain.join(" -> "),
                 };
                 for _ in 0..pushed {
@@ -325,7 +360,7 @@ impl StackGuard {
                 }
                 return Err(err);
             }
-            stack.push(provider.to_owned());
+            stack.push(provider);
             Ok(Self { pushed: pushed + 1 })
         })
     }
@@ -540,6 +575,7 @@ impl InteropRegistry {
     pub fn ask_contract(
         &self,
         caller: &str,
+        side: ProviderKind,
         name: &str,
         query: &JsonValue,
         default_rule: Option<GatherRule>,
@@ -569,7 +605,15 @@ impl InteropRegistry {
 
         let mut answers = Vec::with_capacity(entry.providers.len());
         for provider in &entry.providers {
-            let Ok(_stack) = StackGuard::enter(caller, &provider.mod_id, name) else {
+            // A contract asks other mods, so a mod never answers itself, on either side.
+            if provider.mod_id == caller {
+                continue;
+            }
+            let Ok(_stack) = StackGuard::enter(
+                Frame::new(caller, side),
+                Frame::new(&provider.mod_id, provider.kind),
+                name,
+            ) else {
                 continue;
             };
             match (provider.invoker)(query) {
@@ -632,7 +676,7 @@ impl InteropRegistry {
             .filter(|&addr| addr != 0)
     }
 
-    /// Calls `method` on `full` for `caller` with JSON `args`.
+    /// Calls `method` on `full` with JSON `args`, for the `side` of mod `caller` that asks.
     ///
     /// `req` is checked on every call, so a provider reloaded at an incompatible version is
     /// refused. The provider runs under its own quota; a handler error is returned as
@@ -640,6 +684,7 @@ impl InteropRegistry {
     pub fn call(
         &self,
         caller: &str,
+        side: ProviderKind,
         full: &str,
         req: Option<&str>,
         method: &str,
@@ -654,7 +699,11 @@ impl InteropRegistry {
         }
         let _depth =
             DispatchDepthGuard::enter(full).map_err(|_| InteropError::TooDeep(full.to_owned()))?;
-        let _stack = StackGuard::enter(caller, &provider.info.mod_id, full)?;
+        let _stack = StackGuard::enter(
+            Frame::new(caller, side),
+            Frame::new(&provider.info.mod_id, provider.info.kind),
+            full,
+        )?;
         (provider.invoker)(method, args)
     }
 
@@ -812,6 +861,7 @@ mod tests {
         let out = reg
             .call(
                 "user",
+                ProviderKind::Lua,
                 "frame_a/api",
                 Some("^1"),
                 "ping",
@@ -820,7 +870,14 @@ mod tests {
             .unwrap();
         assert_eq!(out["method"], "ping");
         assert!(matches!(
-            reg.call("user", "frame_a/api", None, "nope", &JsonValue::Null),
+            reg.call(
+                "user",
+                ProviderKind::Lua,
+                "frame_a/api",
+                None,
+                "nope",
+                &JsonValue::Null
+            ),
             Err(InteropError::NoSuchMethod { .. })
         ));
 
@@ -828,7 +885,14 @@ mod tests {
         assert_eq!(reg.list().len(), 1);
         assert_eq!(reg.detach("frame_a", None), 1);
         assert!(matches!(
-            reg.call("user", "frame_a/api", None, "ping", &JsonValue::Null),
+            reg.call(
+                "user",
+                ProviderKind::Lua,
+                "frame_a/api",
+                None,
+                "ping",
+                &JsonValue::Null
+            ),
             Err(InteropError::ProviderUnavailable(_))
         ));
     }
@@ -840,7 +904,14 @@ mod tests {
         // b's handler calls back into a.
         let b_inv: InteropInvoker = Arc::new(move |_, _| {
             let reg = weak.upgrade().unwrap();
-            reg.call("bb", "aa/api", None, "x", &JsonValue::Null)
+            reg.call(
+                "bb",
+                ProviderKind::Lua,
+                "aa/api",
+                None,
+                "x",
+                &JsonValue::Null,
+            )
         });
         reg.provide("aa", "api", "1.0.0", ProviderKind::Lua, vec![], echo(), 0)
             .unwrap();
@@ -848,11 +919,25 @@ mod tests {
             .unwrap();
         // c -> b -> a is fine.
         assert!(reg
-            .call("cc", "bb/api", None, "x", &JsonValue::Null)
+            .call(
+                "cc",
+                ProviderKind::Lua,
+                "bb/api",
+                None,
+                "x",
+                &JsonValue::Null
+            )
             .is_ok());
         // a -> b -> a is refused.
         let err = reg
-            .call("aa", "bb/api", None, "x", &JsonValue::Null)
+            .call(
+                "aa",
+                ProviderKind::Lua,
+                "bb/api",
+                None,
+                "x",
+                &JsonValue::Null,
+            )
             .unwrap_err();
         assert!(
             matches!(err, InteropError::Reentry { ref mod_id, .. } if mod_id == "aa"),
@@ -860,13 +945,103 @@ mod tests {
         );
         // Self-call is refused too.
         assert!(matches!(
-            reg.call("aa", "aa/api", None, "x", &JsonValue::Null),
+            reg.call(
+                "aa",
+                ProviderKind::Lua,
+                "aa/api",
+                None,
+                "x",
+                &JsonValue::Null
+            ),
             Err(InteropError::Reentry { .. })
         ));
         CALL_STACK.with(|s| assert!(s.borrow().is_empty()));
         assert!(reg
-            .call("cc", "aa/api", None, "x", &JsonValue::Null)
+            .call(
+                "cc",
+                ProviderKind::Lua,
+                "aa/api",
+                None,
+                "x",
+                &JsonValue::Null
+            )
             .is_ok());
+    }
+
+    /// Provides `<mod_id>/<name>` whose handler makes the call that `then` describes.
+    fn relay(
+        reg: &Arc<InteropRegistry>,
+        (mod_id, side, name): (&'static str, ProviderKind, &str),
+        then: &'static str,
+    ) {
+        let weak = Arc::downgrade(reg);
+        let invoker: InteropInvoker = Arc::new(move |_, _| {
+            let reg = weak.upgrade().unwrap();
+            reg.call(mod_id, side, then, None, "x", &JsonValue::Null)
+        });
+        reg.provide(mod_id, name, "1.0.0", side, vec![], invoker, 0)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_mod_may_call_its_own_other_side_but_not_in_a_loop() {
+        use ProviderKind::{Lua, Native};
+        let reg = Arc::new(InteropRegistry::new());
+        for (side, name) in [(Lua, "script"), (Native, "plugin")] {
+            reg.provide("aa", name, "1.0.0", side, vec![], echo(), 0)
+                .unwrap();
+        }
+        relay(&reg, ("aa", Native, "to_script"), "aa/script");
+        relay(&reg, ("aa", Lua, "to_plugin"), "aa/plugin");
+        relay(&reg, ("bb", Lua, "to_plugin"), "aa/plugin");
+        relay(&reg, ("bb", Lua, "to_script"), "aa/script");
+        let call = |caller, side, full| reg.call(caller, side, full, None, "x", &JsonValue::Null);
+        let refused = |r| matches!(r, Err(InteropError::Reentry { .. }));
+
+        // Direct calls work both ways.
+        assert!(call("aa", Lua, "aa/plugin").is_ok());
+        assert!(call("aa", Native, "aa/script").is_ok());
+        // The same side can't call itself.
+        assert!(refused(call("aa", Lua, "aa/script")));
+        assert!(refused(call("aa", Native, "aa/plugin")));
+        // Lua -> plugin -> the same Lua, and the other way round.
+        let err = call("aa", Lua, "aa/to_script").unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("aa (lua) -> aa (native) -> aa (lua)"),
+            "{err}"
+        );
+        assert!(refused(call("aa", Native, "aa/to_plugin")));
+        // A detour through another mod is a loop on either side.
+        for side in [Lua, Native] {
+            assert!(refused(call("aa", side, "bb/to_plugin")));
+            assert!(refused(call("aa", side, "bb/to_script")));
+        }
+        // Another mod can use an interface that asks the mod's other side for help.
+        assert!(call("cc", Lua, "aa/to_script").is_ok());
+        assert!(call("cc", Lua, "aa/to_plugin").is_ok());
+        CALL_STACK.with(|s| assert!(s.borrow().is_empty()));
+    }
+
+    #[test]
+    fn a_mod_does_not_answer_its_own_contract_question() {
+        use ProviderKind::{Lua, Native};
+        let reg = InteropRegistry::new();
+        let yes: ContractInvoker = Arc::new(|_| Ok(JsonValue::Bool(true)));
+        reg.provide_contract("aa", "contract.heat_source", None, Native, yes)
+            .unwrap();
+        let ask = |caller| {
+            reg.ask_contract(
+                caller,
+                Lua,
+                "contract.heat_source",
+                &JsonValue::Null,
+                None,
+                |_, _| {},
+            )
+        };
+        assert_eq!(ask("aa").unwrap(), JsonValue::Bool(false));
+        assert_eq!(ask("bb").unwrap(), JsonValue::Bool(true));
     }
 
     #[test]

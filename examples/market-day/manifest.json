@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "mod_id": "market-day",
+  "name": "Market Day",
+  "version": "1.0.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "One mod with all three tiers: a patch makes potions cheaper, a Lua script runs the mod, and a Rust plugin works out the shortest trip on its own thread.",
+  "license": "MIT",
+  "provides": {
+    "routes": "1.0.0"
+  },
+  "tiers": {
+    "patches": [
+      "patches/potion_prices.patch.json"
+    ],
+    "scripts": [
+      "scripts/init.lua"
+    ],
+    "plugins": [
+      "plugins/market_day.dll"
+    ]
+  }
+}

@@ -158,7 +158,9 @@ pub(crate) fn build_interop_table(
                 call_result(
                     lua_ref,
                     &caller_quota,
-                    host_ref.interop.call(&caller, &full, None, &method, &json),
+                    host_ref
+                        .interop
+                        .call(&caller, ProviderKind::Lua, &full, None, &method, &json),
                 )
             },
         )?,
@@ -226,9 +228,14 @@ pub(crate) fn build_interop_table(
                         call_result(
                             lua_call,
                             &caller_quota,
-                            host_ref
-                                .interop
-                                .call(&caller, &full, req.as_deref(), &method, &json),
+                            host_ref.interop.call(
+                                &caller,
+                                ProviderKind::Lua,
+                                &full,
+                                req.as_deref(),
+                                &method,
+                                &json,
+                            ),
                         )
                     })?;
                     Ok(Value::Function(f))
@@ -375,7 +382,7 @@ pub(crate) fn build_contracts_table(
                 };
                 let ans = host_ref
                     .interop
-                    .ask_contract(&caller, &name, &json_query, default_rule, |prov_mod, msg| {
+                    .ask_contract(&caller, ProviderKind::Lua, &name, &json_query, default_rule, |prov_mod, msg| {
                         host_ref.record_log(
                             prov_mod,
                             "warn",

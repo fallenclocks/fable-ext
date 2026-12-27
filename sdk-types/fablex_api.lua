@@ -781,7 +781,8 @@ local FablexInterop = {}
 ---@return string full_name "<mod id>/<name>"
 function FablexInterop.provide(name, version, handlers) end
 
----Calls `method` on interface `full_name` ("<mod id>/<name>").
+---Calls `method` on interface `full_name` ("<mod id>/<name>") of another mod, or of
+---this mod's own native plugin. The game waits until the call returns.
 ---@param full_name string
 ---@param method string
 ---@param args? FablexJsonValue

@@ -139,6 +139,21 @@ Adds a brand-new sword next to the originals (content/*.json and new_assets/) an
 
 Shows: `content/*.json`, `new_assets/`, `fablex.content`, `ext keys`.
 
+## Patches, Lua and Rust in one mod
+
+### Market Day
+
+**Intermediate** · [`examples/market-day`](https://github.com/fallenclocks/fable-ext/tree/main/examples/market-day) · [Tutorial](/cookbook/combine-patches-lua-and-rust/)
+
+All three tiers in one mod: a patch makes potions cheaper, a Lua script runs the mod, and a Rust plugin works out the shortest trip on its own thread while the game keeps running.
+
+Shows: `patches + scripts + plugins`, `calling Rust from Lua`, `events between Lua and Rust`, `a worker thread`, `run_on_frame_thread`, `one config for all parts`.
+
+```bash
+cargo build --manifest-path examples/market-day/Cargo.toml
+fablex run examples/market-day --frames 20000
+```
+
 ## Add your example
 
 Make a mod folder under `examples/`, add an `[[example]]` entry to

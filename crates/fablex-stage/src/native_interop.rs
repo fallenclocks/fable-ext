@@ -518,7 +518,14 @@ pub(crate) unsafe extern "C" fn host_call_interface(
                 serde_json::from_str(args_str).map_err(|_| FablexStatus::ErrInvalidArg)?
             };
             ctx.interop
-                .call(caller, name_str, Some(req), method_str, &args)
+                .call(
+                    caller,
+                    ProviderKind::Native,
+                    name_str,
+                    Some(req),
+                    method_str,
+                    &args,
+                )
                 .map(|value| value.to_string().into_bytes())
                 .map_err(|e| status_for(&e))
         };

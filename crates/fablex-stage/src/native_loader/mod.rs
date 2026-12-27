@@ -1793,12 +1793,19 @@ unsafe extern "C" fn host_contract_ask(
             };
             let answer = ctx
                 .interop
-                .ask_contract(mod_str, name_str, &query, default_rule, |provider, err| {
-                    warn!(
-                        contract = name_str,
-                        provider, "Native contract_ask skipped faulting provider: {err}"
-                    );
-                })
+                .ask_contract(
+                    mod_str,
+                    ModSide::Native,
+                    name_str,
+                    &query,
+                    default_rule,
+                    |provider, err| {
+                        warn!(
+                            contract = name_str,
+                            provider, "Native contract_ask skipped faulting provider: {err}"
+                        );
+                    },
+                )
                 .map_err(|e| match e {
                     fablex_script::InteropError::Invalid(_) => FablexStatus::ErrInvalidArg,
                     fablex_script::InteropError::TooDeep(_)

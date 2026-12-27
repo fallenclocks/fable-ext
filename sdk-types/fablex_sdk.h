@@ -1035,7 +1035,8 @@ typedef struct FablexHostApi {
    *
    * `FablexStatus::ErrNotFound`: interface or method missing or provider quarantined.
    * `FablexStatus::ErrAbiMismatch`: version does not satisfy `version_req`.
-   * `FablexStatus::ErrConflict`: the call would re-enter a mod already handling a call.
+   * `FablexStatus::ErrConflict`: the call would re-enter a mod already handling a call. A
+   * plugin may call an interface of its own mod's scripts, unless they are handling one.
    * `FablexStatus::ErrInternal`: the provider's handler failed.
    */
   FablexStatus (*call_interface)(void *host_ctx,

@@ -329,6 +329,7 @@ fn native_providers_and_lua_share_one_json_path() {
         .interop()
         .call(
             "native_user",
+            ProviderKind::Native,
             "body_fw/bodies",
             Some(">=1"),
             "assign",

@@ -61,7 +61,7 @@ pub const CATALOG: &[CodeHelp] = &[
     help!("FX-E101", Author, "A mod is not installed correctly, or its manifest.json is broken",
         "FableExt could not read one mod's manifest.json, the folder name does not match the mod's id, or the mod is installed more than once. A mod with a broken manifest is not loaded. Of several copies, the newest is loaded.",
         ["Make sure the mod is installed as FableExtMods/<mod_id>/manifest.json, not one folder deeper (a common unzip mistake), and that there is only one folder for it. If the message says the mod is installed more than once, delete the folder it says is ignored.",
-         "Reinstall the mod with Vortex or MO2 instead of copying files by hand.",
+         "Reinstall the mod with your mod manager instead of copying files by hand.",
          REPORT],
         "Validate with `fablex check`; keep `mod_id` equal to the folder name and `schema_version` at 1."),
     help!("FX-E102", Player, "A mod needs another mod that is missing or the wrong version",

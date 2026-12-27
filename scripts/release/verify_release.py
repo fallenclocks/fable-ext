@@ -147,7 +147,7 @@ DIAGNOSTICS_FORBIDDEN = (
 )
 
 SDK_CRATES = ("fablex-abi", "fablex-sdk", "fablex-bridge-api")
-SDK_EXAMPLES = ("first-rust-mod", "hero-morph-unlocker")
+SDK_EXAMPLES = ("first-rust-mod", "hero-morph-unlocker", "market-day")
 SDK_REQUIRED = (
     "Cargo.toml",
     "LICENSE-MPL-2.0",
@@ -372,7 +372,7 @@ def check_sdk_build_input(path: str, data: bytes) -> None:
         raise ValueError(f"unexpected SDK build script: {path}")
     if parts[-2:] not in ([".cargo", "config"], [".cargo", "config.toml"]):
         return
-    # The two shipped Rust examples explicitly select the static MSVC runtime (#275).
+    # The shipped Rust examples explicitly select the static MSVC runtime (#275).
     allowed = {f"examples/{sample}/.cargo/config.toml" for sample in SDK_EXAMPLES}
     expected = {"target": {"x86_64-pc-windows-msvc": {"rustflags": ["-C", "target-feature=+crt-static"]}}}
     if path not in allowed or tomllib.loads(data.decode()) != expected:

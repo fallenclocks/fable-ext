@@ -138,6 +138,8 @@ When the task uses up the mod's allowance, FableExt pauses it and continues it n
 - Lua cannot pause inside `pcall`, a `table.sort` comparator, an event handler the task triggers, or a coroutine you made yourself. A task that goes well over the limit there is stopped with `FX-W410`. Put the loop outside the `pcall`.
 - Call `fablex.yield()` yourself to use less than the whole allowance per frame. If your mod has several long tasks, they take turns.
 
+**Move heavy work to Rust.** When a task would take too many frames, a plugin in the same mod can do it on its own thread: see [Combine patches, Lua and Rust in one mod](/cookbook/combine-patches-lua-and-rust/).
+
 **Run things less often.** Most mods do not need to run every frame:
 
 ```lua
