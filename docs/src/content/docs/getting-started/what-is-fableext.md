@@ -3,7 +3,7 @@ title: What is FableExt?
 description: FableExt is the open-source modding framework, script extender and address library for Fable (2027) on PC. Which Fable it supports, when it comes out, and how it fits with MO2 and Vortex.
 ---
 
-**FableExt is an open-source modding framework, script extender and address library for *Fable*, the 2027 action RPG from Playground Games, on PC (Steam).** It is the shared base that other Fable mods install on: it loads Lua scripts and native plugins written in Rust or C++, replaces game files and bodies while the game runs, gives mods an in-game settings menu, and keeps mods working when the game updates.
+**FableExt is an open-source modding framework, script extender and address library for *Fable*, the 2027 action RPG from Playground Games, on PC (Steam).** Other Fable mods install on top of it. It loads Lua scripts and native plugins written in Rust or C++, replaces game files and bodies while the game runs, gives mods an in-game settings menu, and keeps most mods working when the game updates.
 
 This page answers the common questions. If you already know Skyrim or Cyberpunk 2077 modding, see [Coming from Skyrim or Cyberpunk?](/getting-started/coming-from-other-games/) for how FableExt maps to SKSE, Address Library and RED4ext.
 
@@ -43,17 +43,17 @@ No. FableExt is an unofficial fan project, not affiliated with, endorsed by or s
 
 ## Do mods break when Fable updates?
 
-Usually not. Mods ask for game functions by name (an ID), and FableExt's ID table maps each name to its place in the current game version. After a game patch a new ID table is published, and most mods keep working without an update. See [When Fable updates](/getting-started/game-updates/) and [Address Library & Hooks](/reference/address-library/).
+Usually not. Mods ask for game functions by name (an ID), and FableExt's ID table maps each name to its place in the current game version. After a game patch a new ID table is published, and most mods keep working without an update. See [When Fable updates](/getting-started/game-updates/) and [Address library & hooks](/reference/address-library/).
 
 ## Which mod manager should I use?
 
-[Fable Mod Manager](/mod-manager/), once it is released: it is made for FableExt and installs it for you. There is no download yet.
+We recommend [Fable Mod Manager](/mod-manager/), which is made for FableExt and will install it for you. It isn't released yet, so there is no download.
 
-FableExt also works with Mod Organizer 2, through a plugin it ships, and it can be installed by hand. Vortex needs a Fable game extension before it can manage the game; FableExt doesn't ship one, so if Vortex doesn't list Fable yet, use Mod Organizer 2 or install by hand. See [Install FableExt](/getting-started/install-for-players/).
+FableExt also works with Mod Organizer 2, through a plugin it ships, and you can install it by hand. Vortex needs a Fable game extension before it can manage the game, and FableExt doesn't ship one. If Vortex doesn't list Fable yet, use Mod Organizer 2 or install by hand. See [Install FableExt](/getting-started/install-for-players/).
 
 ## Does FableExt contain game code?
 
-No. FableExt contains no game code or game files. Its ID tables hold only names, offsets and short search patterns that find the game's functions while it runs. Downloads are not code-signed; each release lists SHA-256 hashes so you can [verify your download](/getting-started/verifying-downloads/).
+No. FableExt contains no game code or game files. Its ID tables hold only names, offsets and short search patterns that find the game's functions while it runs. Downloads are not code-signed, but each release lists SHA-256 hashes so you can [verify your download](/getting-started/verifying-downloads/).
 
 ## Where do I get help?
 

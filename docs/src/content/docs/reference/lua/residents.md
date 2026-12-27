@@ -5,7 +5,7 @@ description: "Lua API reference for fablex.residents."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
-**Stability:** Preview until verified in game — names, arguments, or return shapes may adjust once mapped to Fable, with release notes naming every replacement (see the [stability policy](/reference/stability/)).
+**Stability:** Preview until verified in game. Names, arguments and return values may still change once we have checked them in Fable, and the release notes will list every replacement (see the [stability policy](/reference/stability/)).
 
 The people who live in the world, read-only: names, jobs, homes, opinions and whatever else is mapped for the running game build. Call `is_available()` first. See [Residents and settlements](/reference/address-library/#residents-and-settlements) for how they are mapped.
 

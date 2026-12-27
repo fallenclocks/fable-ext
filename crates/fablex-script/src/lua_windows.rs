@@ -1668,7 +1668,7 @@ function FablexWindow:is_shown() end
 ---Removes the window. The object does nothing afterwards.
 function FablexWindow:destroy() end
 
----Creates a window drawn by core from the widget list you give it with set_widgets.
+---Creates a window. FableExt draws it from the widget list you give it with set_widgets.
 ---@param spec FablexWindowSpec
 ---@return FablexWindow
 function FablexUi.create_window(spec) end

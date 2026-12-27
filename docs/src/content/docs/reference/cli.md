@@ -1,5 +1,5 @@
 ---
-title: CLI Reference (fablex)
+title: CLI reference (fablex)
 description: Every fablex command, with its options and examples. Covers making, checking and packaging mods, managing installed mods, save files, and the maintainer tools.
 ---
 
@@ -7,26 +7,26 @@ The `fablex` executable (`crates/fablex-cli`) is the command-line tool for Fable
 
 ## `fablex new`
 
-Scaffold a mod that builds and runs as generated:
+Make a new mod that builds and runs right away:
 
 ```bash
 fablex new <mod_id> --lang <lua|rust|cpp> [--dir <path>] [--sdk-path <checkout>]
 fablex new <mod_id> --tier asset [--dir <path>]
 ```
 
-- `<mod_id>`: Must match `^[a-z0-9][a-z0-9_-]{1,63}$`.
+- `<mod_id>`: must match `^[a-z0-9][a-z0-9_-]{1,63}$`.
 - `--lang lua`: Lua script mod (`scripts/init.lua`, `config.defaults.toml`) with editor autocomplete: the API types are copied to `.fablex/types/fablex_api.lua` and wired up in `.luarc.json`, and `.vscode/extensions.json` recommends the Lua extension. With `fablex` on `PATH`, open the generated folder in VS Code and choose **Terminal > Run Task** to run the mock game, watch for changes or build a FOMOD zip. The tasks in `.vscode/tasks.json` run only on request and stay out of release archives.
 - `--lang rust`: native plugin crate (`Cargo.toml`, `src/lib.rs`) depending on `fablex-sdk` from the FableExt git repository. `--sdk-path` can point to a local checkout or the extracted Windows SDK.
 - `--lang cpp`: native plugin with `CMakeLists.txt`, `src/plugin.cpp` and copies of `include/fablex_sdk.h` and the C++ wrapper `include/fablex.hpp`.
 - `--tier asset`: patches and asset overrides only (`patches/sample.patch.json`, `assets/`). `--tier script` and `--tier native` still work and mean `--lang lua` and `--lang rust`.
-- `--dir`: Optional parent directory (defaults to current working directory).
-- Lua, Rust and C++ scaffolds also get `AGENTS.md` and `CLAUDE.md`: notes for [AI coding assistants](/getting-started/ai-assistants/). Lua mods get the API as JSON too (`.fablex/types/fablex_api.json`).
+- `--dir`: optional parent directory (defaults to the current working directory).
+- Lua, Rust and C++ mods also get `AGENTS.md` and `CLAUDE.md`: notes for [AI coding assistants](/getting-started/ai-assistants/). Lua mods get the API as JSON too (`.fablex/types/fablex_api.json`).
 
-Native scaffolds list `plugins/<name>.dll` in `manifest.json`; `fablex run` also finds the library in `target/debug`, `target/release` and `build/` while you develop.
+Native mods list `plugins/<name>.dll` in `manifest.json`. While you develop, `fablex run` also finds the library in `target/debug`, `target/release` and `build/`.
 
 ## `fablex run`
 
-Quick-check mods in a headless mock game. It runs on any OS and needs no game files, but it is not the game: test in the game with [`fablex dev`](#fablex-dev) before you release.
+Check mods quickly in a mock game without a window. It runs on any OS and needs no game files. It can't replace the real game, so test there with [`fablex dev`](#fablex-dev) before you release.
 
 ```bash
 fablex run [<mod_or_mods_dir>...] [--watch] [--frames <n>] [--world-ready-frame <n>]
@@ -38,7 +38,7 @@ fablex run [<mod_or_mods_dir>...] [--watch] [--frames <n>] [--world-ready-frame 
 
 - Each input is a mod folder (with `manifest.json`) or a mods folder holding several; the default is the current folder. Several mods run together, so cross-mod events work.
 - The mock engine has every RPG domain and the gameplay functions (`fablex.player`, `fablex.inventory`, `fablex.stats`) enabled, backed by in-memory state, and a few made-up residents and settlements. Native plugins see no RPG domains yet, as in the game.
-- `--no-gameplay` leaves all of that out, like a game build FableExt has not mapped yet: `is_available()` returns `false` and gameplay calls fail. Use it to check what your mod does then. It does not go with `--repro`, `--record-repro` or `--canary-out`.
+- `--no-gameplay` leaves all of that out, as on a game build that FableExt has not mapped yet. `is_available()` returns `false` and gameplay calls fail, so you can check what your mod does then. It does not go with `--repro`, `--record-repro` or `--canary-out`.
 - The mock clock starts at 08:00 on day 1 and runs one in-game minute per real second. Thirty frames after `on_world_ready` the mock player sleeps 8 hours, so `fablex.world.on_time_skipped` handlers run in every session. Five frames later the player hits a bandit for 10 damage, a bandit hits the player for 8, and the player buys a health potion for 100 gold. When a mod uses [`fablex.pipeline`](/reference/lua/pipeline/) for `combat.damage` or `economy.price`, the `mock` lines show what it made of them. Lua windows (`fablex.ui.create_window`) are registered and listed with their hotkeys, but not drawn.
 - A session runs `on_init`, `on_world_pre_init`, then `--frames` frames (default 120 at 60 FPS) with `on_world_ready` on frame `--world-ready-frame` (default 1), then the event `fablex.game.closing` and `on_shutdown`. Every `fablex.log` line and native log line is printed with its frame number.
 - `--watch` keeps running at about 60 FPS and hot-reloads a mod when you save a `.lua` file under `scripts/`, its `config.defaults.toml`, or its file in `_config/`. If an entry script has a syntax error, its line is reported and the previous version keeps running. If the new version loads but then stops on an error, none of the mod's scripts run until you save a fix. The `reload` line says which of the two happened. A watch session runs until you stop it, so it only prints: nothing is kept, and it does not go with `--expect`, `--json`, `--repro`, `--record-repro`, `--permute` or `--canary-out`. To check for a line, run the mod once more without `--watch`:
@@ -51,8 +51,8 @@ fablex run [<mod_or_mods_dir>...] [--watch] [--frames <n>] [--world-ready-frame 
 - `--save-reload` tests your save data. One second after `on_world_ready` the mock player saves and then loads that save: `on_save`, `on_load` and `on_world_ready` run, and `fablex.cosave` has what a real save file would have kept. Your script is not started again, so its variables keep their values, as in the game. It does not go with `--repro` or `--record-repro`.
 - `--save-file <file>` keeps save data between runs. The file is loaded before `on_world_ready`, if it exists, and written at the end. Run your mod twice with it to see what a player gets the next day, or keep a file from an old version of your mod to test its [`cosave.migrations`](/reference/schemas/#1-mod-manifest-manifestschemajson). It does not go with `--watch`, `--permute`, `--repro` or `--record-repro`.
 - A function that looks like a callback but is never called, such as `OnWorldReady`, `on_update` or a `local function on_tick`, is reported with `FX-W415`. `fablex check` reports it too.
-- `--expect` fails the run (exit `1`) unless some log line contains the text; repeat it for several lines. A script error, in any callback, also fails the run, and so does a plugin that fails to load, returns an error or crashes. That makes `fablex run` a one-line CI test for a mod. Lines your mod logs with `fablex.log.error` do not fail it. With `--permute`, the line must appear in every load order.
-- The mock game reads new log lines once per frame and keeps up to 4,096 lines or 4 MiB in between. If a mod logs more than that at once, the oldest lines are lost and the output says how many. A watch session goes on; any other run fails, because it can no longer vouch for what was logged. It then writes no `--record-repro` archive, and a `--canary-out` report says `"passed": false`.
+- `--expect` fails the run (exit `1`) unless some log line contains the text. Repeat it for several lines. A script error in any callback also fails the run, and so does a plugin that fails to load, returns an error or crashes. You can use this as a CI test for your mod. Lines your mod logs with `fablex.log.error` do not fail it. With `--permute`, the line must appear in every load order.
+- The mock game reads new log lines once per frame and keeps up to 4,096 lines or 4 MiB in between. If a mod logs more than that at once, the oldest lines are lost and the output says how many. A watch session goes on. Any other run fails, because part of the log is missing. It then writes no `--record-repro` archive, and a `--canary-out` report says `"passed": false`.
 - `--json` prints one JSON report on stdout when the session ends (`passed`, `errors`, `problems`, `warnings`, `missing_expectations`, `lost_log_lines`, `loaded`, `plugins`, `frames` and every log line) and sends the progress lines to stderr. `problems` has the errors that a mod's code raised, split into `mod_id`, `code`, `message`, `file`, `line`, `traceback`, `locals` (the local variables of the failing calls) and `frame`. It does not go with `--watch`.
 - `fablex run` starts `fablex-mock`, which ships next to `fablex` in the SDK download. From a source checkout, build it with `cargo build -p fablex-stage --features mockgame --bin fablex-mock` (or set `FABLEX_MOCK` to its path).
 - `--no-plugins` leaves out native plugins and runs only Lua and data.
@@ -68,7 +68,7 @@ fablex dev [<mod_dir>] --game <game_dir> --stop
 ```
 
 - Checks the mod together with everything else in `<game_dir>/FableExtMods/`, copies it to `FableExtMods/<mod_id>/`, and sets `[dev] hot_reload = true` in `FableExtMods/_config/fablex.toml` (the rest of that file is kept).
-- Then it watches `<mod_dir>` (default: the current folder): every saved file is copied over, files you delete are removed, and the check runs again. The game hot-reloads Lua and config changes; native plugins (`.dll`) and `manifest.json` take effect at the next game start, and it says so.
+- Then it watches `<mod_dir>` (default: the current folder). It copies every file you save, removes files you delete, and runs the check again. The game hot-reloads Lua and config changes. Native plugins (`.dll`) and `manifest.json` only take effect at the next game start, and `fablex dev` tells you when that applies.
 - It copies the same files `fablex pack` ships (no `target/`, `.vscode/`, `AGENTS.md` and so on), and marks the copy with `.fablex-dev`. It refuses to overwrite a `FableExtMods/<mod_id>/` it did not make, such as an installed release of the same mod, unless you pass `--replace`.
 - `--once` sets everything up and exits (exit `1` when the check finds errors). `--stop` removes the copy and turns hot reload off.
 - `--game` defaults to the `FABLEX_GAME_DIR` environment variable.
@@ -76,7 +76,7 @@ fablex dev [<mod_dir>] --game <game_dir> --stop
 
 ## `fablex check`
 
-Validate manifests, load order, `.patch.json` selectors/types, Lua 5.4 syntax, ForzaTech asset headers, and simulated `.bxml` conflict merges:
+Check manifests, load order, patches (paths and value types), Lua syntax, the headers of game asset files, and what happens when several mods patch the same `.bxml` file:
 
 ```bash
 fablex check <mods_dir> [--json] [--load-order <path>] [--game-build <ver>] [--strict] [--capabilities <list>] [--permute <n> [--seed <u64>]]
@@ -94,8 +94,8 @@ fablex check <mods_dir> --explain-template <template> [--explain-fact name=value
 
 See [Character data](/reference/character-data/#why-does-this-actor-look-like-this).
 
-- Exits `0` when zero `error`-severity diagnostics exist, or `1` when any error is present (or on warnings when `--strict` is set).
-- `--json` outputs the locked machine-readable envelope consumed by `mo2-plugin/fablex_diagnose.py` and CI:
+- Exits `0` when there are no `error`-severity diagnostics, or `1` when there is one (or a warning, with `--strict`).
+- `--json` prints the JSON format that `mo2-plugin/fablex_diagnose.py` and CI read:
 
 ```json
 {
@@ -111,7 +111,7 @@ See [Character data](/reference/character-data/#why-does-this-actor-look-like-th
 
 ## `fablex inspect`
 
-Inspect ForzaTech binary containers, in-memory `.zip` archive entries, `.bxml` patch provenance traces, semantic diffs, and round-trip verified `.bxml` previews:
+Look inside the game's binary files, including files in a `.zip` archive, and see what patches do to a `.bxml` file:
 
 ```bash
 fablex inspect <file_or_archive> [--entry <ARCHIVE_PATH>] [--trace] [--patches <mods_dir>] [--diff] [--write-preview <OUT_BXML>] [--game-build <VER>] [--json]
@@ -119,13 +119,13 @@ fablex inspect <file_or_archive> [--entry <ARCHIVE_PATH>] [--trace] [--patches <
 
 Supported flags:
 
-- `--entry <ARCHIVE_PATH>`: Extract and inspect (or `--trace`) a member path inside a `.zip` archive completely in memory. Store, Deflate and Forza LZX (method `21`, `XMemCompress` framing) entries are decoded. Encrypted entries (method `22`, TransformIT in Forza Horizon 5) return a clear diagnostic: FableExt ships no keys and only reads them at runtime after the game decrypts them.
-- `--trace`: Trace patch application and per-node provenance transformations (`base -> mod_a(*1.2) -> mod_b(+10)`) on a `.bxml` file or archive entry.
-- `--patches <MODS_DIR>`: Load `<mod_id>/patches/*.patch.json` from a staging directory during `--trace`.
-- `--diff`: Compute and display semantic before→after `.bxml` diffs (requires `--trace`).
-- `--write-preview <OUT_BXML>`: Serialize and round-trip verify the patched `.bxml` preview to disk when zero trace errors occur (requires `--trace`).
-- `--game-build <VER>`: Evaluate `when.build_gte` and `game_build_range` conditionals against a target Steam build or version (requires `--trace`).
-- `--json`: Emit structured JSON output on stdout.
+- `--entry <ARCHIVE_PATH>`: inspect (or `--trace`) one file inside a `.zip` archive, in memory. Store, Deflate and Forza LZX (method `21`, `XMemCompress` framing) entries are decoded. For encrypted entries (method `22`, TransformIT in Forza Horizon 5) you get a message that says so. FableExt ships no keys and only reads those files at runtime, after the game has decrypted them.
+- `--trace`: show which mod changed each value in a `.bxml` file or archive entry, step by step (`base -> mod_a(*1.2) -> mod_b(+10)`).
+- `--patches <MODS_DIR>`: the folder to load `<mod_id>/patches/*.patch.json` from during `--trace`.
+- `--diff`: show what changed between the original and the patched `.bxml` (requires `--trace`).
+- `--write-preview <OUT_BXML>`: save the patched `.bxml` and read it back to check it. Nothing is written if the trace has errors (requires `--trace`).
+- `--game-build <VER>`: apply `when.build_gte` and `game_build_range` conditions as if on this Steam build or version (requires `--trace`).
+- `--json`: print JSON on stdout.
 
 Examples:
 
@@ -222,7 +222,7 @@ fablex patch-gen <base.bxml> <edited.bxml> --target Media/Data/Items.bxml -o pat
 
 ## `fablex pack`
 
-Preflight-check a mod and package it into a Nexus-ready `.zip` archive:
+Check a mod and make the `.zip` that you upload to Nexus:
 
 ```bash
 fablex pack <mod_dir> [--out <zip_path>] [--fomod] [--json]
@@ -241,7 +241,7 @@ For a Windows native starter, build with `cargo build --release` or `cmake --bui
 - `assets/` or `new_assets/` holds files for editing tools, such as `.png`, `.fbx` or `.glb`, which the game cannot load;
 - a callback has the wrong name (`FX-W415`).
 
-Passing `--fomod` generates standard `fomod/info.xml` and `fomod/ModuleConfig.xml` metadata compatible with Mod Organizer 2 and Vortex.
+`--fomod` adds the `fomod/info.xml` and `fomod/ModuleConfig.xml` files that Mod Organizer 2 and Vortex use.
 
 ### An installer with choices (`fomod.toml`)
 
@@ -282,7 +282,7 @@ name = "Leave rewards alone"
 
 ## `fablex codegen`
 
-Generate or verify drift-free IDE definitions under `sdk-types/`:
+Write the editor and compiler files under `sdk-types/`, or check that they are up to date:
 
 ```bash
 fablex codegen [--out-dir <sdk-types>] [--id-table <fablex-ids.json>] [--check]
@@ -290,22 +290,22 @@ fablex codegen [--out-dir <sdk-types>] [--id-table <fablex-ids.json>] [--check]
 
 - Regenerates `sdk-types/fablex_sdk.h` (C11/C++17 header via `cbindgen`), `sdk-types/fablex_api.lua` (LuaLS / LuaCATS stubs from `fablex-script`) and `sdk-types/fablex_api.json` (the same Lua API as JSON, parsed from the stubs).
 - Also writes the ID catalogues `sdk-types/fablex_ids.lua`, `fablex_ids.h` and `fablex_ids.rs`: every published address-library ID as a constant, so editors can complete and check ID names. They are built from `data/addrlib/fablex-ids.json`, or the table given with `--id-table`.
-- With `--check`, exits non-zero if committed `sdk-types/` files have drifted out of sync.
+- With `--check`, exits non-zero if the committed `sdk-types/` files are out of date.
 
 ## `fablex recon`
 
-Analyze Day-1 Recon Mode telemetry or perform offline Day-1 triage on a Windows PE32+ executable/DLL:
+Read a report from recon mode, or examine a Windows EXE or DLL without starting it:
 
 ```bash
 fablex recon <REPORT_OR_EXE> [--json]
 ```
 
-Supported `<REPORT_OR_EXE>` inputs (auto-detected):
+`<REPORT_OR_EXE>` can be any of these. `fablex` works out which one it is:
 
-1. **Live `recon_report.json`**: Structured `schema_version: 1` report emitted by `forzatech-bridge` under `FableExtMods/_runtime/logs/recon_report.json`.
-2. **Staging or log directory**: Pass `FableExtMods/` or `_runtime/logs/` to auto-discover `_runtime/logs/recon_report.json` (or `recon_report.json` / `recon.log`).
-3. **Offline PE32+ `.exe` / `.dll`**: Pure-Rust zero-`unsafe` static IAT scanner inspecting `version.dll`, `winhttp.dll`, `dstorage.dll`, `dstoragecore.dll`, `sl.interposer.dll`, `steam_api64.dll`, `d3d12.dll`, and `dxgi.dll` to emit a full Day-1 triage decision without launching the game.
-4. **Raw `recon.log` fallback**: Parses `[timestamp] [category] detail` lines into a structured `ReconReport` (`schema_version: 1`) and computes triage recommendations.
+1. **A `recon_report.json`** (`schema_version: 1`), which `forzatech-bridge` writes to `FableExtMods/_runtime/logs/recon_report.json`.
+2. **A folder:** pass `FableExtMods/` or `_runtime/logs/`, and it finds `_runtime/logs/recon_report.json` (or `recon_report.json` / `recon.log`).
+3. **An `.exe` or `.dll`** (PE32+). It reads the import table, looks for `version.dll`, `winhttp.dll`, `dstorage.dll`, `dstoragecore.dll`, `sl.interposer.dll`, `steam_api64.dll`, `d3d12.dll` and `dxgi.dll`, and gives a full day-1 recommendation without launching the game.
+4. **A `recon.log`**, if there is no report. It turns the `[timestamp] [category] detail` lines into a `ReconReport` (`schema_version: 1`) and works out the same recommendations.
 
 For a report from a running game, the output also has a "Not redirected" line for each file function that [FableExt counts but does not redirect](/architecture/day1-recon-playbook/#decision-tree-b-vfs-hook-strategy-recommended_vfs_strategy), with the first paths. `recon.log` has only the first call for each of these paths, so the counts from it are too low.
 
@@ -384,9 +384,15 @@ fablex addrlib preview-review --table <table> --exe <game.exe> --bundle <file> -
 
 [Release evidence](/reference/address-library/#review-every-supported-build) is separate from offline verification. `record-evidence` reruns readiness and binds a manual review to the exact EXE, table and live report. `verify-release` checks all listed builds without a local executable. Mock and legacy reports remain usable with `verify-canary` only as offline diagnostics.
 
-`readiness` audits a [first-build candidate](/reference/address-library/#check-the-first-build) from `sync-preview` or manual regeneration. JSON uses `fablex.addrlib-readiness/1`. Exit 2 indicates incomplete verification, including a table-only inventory, a missing or invalid required lifecycle address, a leftover `recon.sample_function`, a field that a gameplay recipe can write with fewer than two signatures, or a failed supplied canary. `game.update` is optional. Exit 0 without `--report` leaves the canary unchecked. Unlike `validate --exe`, which accepts leaf functions without unwind records, `readiness` requires positive `.pdata` evidence for each required function start. A missing record yields `unconfirmed_start`. Any resolving signature that disagrees with the recorded offset yields `signature_mismatch` and blocks a required ID. Multiple matches (`signature_ambiguous`) and out-of-bounds results (`signature_invalid`) also block required IDs. If all signatures return no match, the ID is `structural_only`. For a required ID this means `passed: false` and exit 2 even when `validate --exe` succeeds. Historical misses are allowed alongside a unique match at the recorded start.
+`readiness` audits a [first-build candidate](/reference/address-library/#check-the-first-build) from `sync-preview` or manual regeneration. JSON uses `fablex.addrlib-readiness/1`.
 
-`validate --exe` requires an exact executable hash with at least one recorded offset. It checks each recorded offset against its ID kind. A function offset inside a known unwind range must match its start. A leaf function outside those ranges can still pass. Plain `validate` checks the table structure without requiring a build. `validate`, `scan` and `regen` are described in [Address Library & Hooks](/reference/address-library/#regenerating-after-a-game-patch).
+- **Exit 0** means every check passed. Without `--report`, the canary was not checked.
+- **Exit 2** means the verification is incomplete: a table-only inventory, a missing or invalid required lifecycle address, a leftover `recon.sample_function`, a field that a gameplay recipe can write with fewer than two signatures, or a failed supplied canary. `game.update` is optional.
+- `validate --exe` accepts leaf functions without unwind records, but `readiness` needs a `.pdata` record for each required function start. Without one you get `unconfirmed_start`.
+- A signature that disagrees with the recorded offset (`signature_mismatch`), matches more than once (`signature_ambiguous`) or points outside the file (`signature_invalid`) blocks a required ID.
+- If no signature matches, the ID is `structural_only`. For a required ID this means `passed: false` and exit 2, even when `validate --exe` succeeds. An old signature that no longer matches is fine if another one matches only at the recorded start.
+
+`validate --exe` requires an exact executable hash with at least one recorded offset. It checks each recorded offset against its ID kind. A function offset inside a known unwind range must match its start. A leaf function outside those ranges can still pass. Plain `validate` checks the table structure without requiring a build. `validate`, `scan` and `regen` are described in [Address library & hooks](/reference/address-library/#regenerating-after-a-game-patch).
 
 `find`, `scan`, `regen`, `patch` and `validate` also take one of the game's DLLs as `--exe`. They then work on the [IDs in that DLL](/reference/address-library/#ids-in-a-dll).
 
@@ -400,11 +406,11 @@ fablex addrlib preview-review --table <table> --exe <game.exe> --bundle <file> -
 | `--rva <hex>` | Proposes signatures for the function containing that address. Add `--anchor <string>` (repeatable) for strings used inside it. |
 | `--rva <hex> --field <offset>` | For a field ID: `--rva` is an instruction that reads the field and `--field` its offset (both hex). Proposes a `field_disp` signature with the displacement wildcarded, checked to resolve back to the offset. `--also <hex>` (repeatable) adds the signature of another instruction that reads the same field, which [fields that mods can write](/reference/address-library/#fields-field_offset-ids) need. With `--emit-id`, also give `--owner <type>` and `--type <f32, i32, ptr, ...>`. |
 | `--rtti <class>` | The primary vtable of an MSVC RTTI class (`Player`, `ns::Player` or `.?AVPlayer@@`) and its slots (`--slots`). |
-| `--self-check [N]` | Proves the pipeline on this EXE: each of N sample functions must get at least one signature that resolves back to it, and at least 80% must get a byte pattern (a few functions have bytes that repeat elsewhere, such as identical template copies). Exit 2 if not. |
+| `--self-check [N]` | Tests the finder on this EXE: each of N sample functions must get at least one signature that resolves back to it, and at least 80% must get a byte pattern (a few functions have bytes that repeat elsewhere, such as identical template copies). Exit 2 if not. |
 
 Proposals are a [`registered_name`](/reference/address-library/) when a list in the EXE names the function, a `string_ref` for each anchor string that is unique and used once, then the shortest unique byte pattern (12 to 128 bytes, with call, jump and RIP-relative operands wildcarded), at the function start or, when the start is a duplicate, inside the body with an offset back. Each proposal is resolved against the EXE before it is printed. `--emit-id <id> --into <table>` writes them into a local ID table (created if missing; `--description` sets the text), ready for `regen`.
 
-The output holds RVAs, the game's own strings and short byte patterns: keep it on your PC, and put only reviewed signatures into the ID table pull request.
+The output holds RVAs, the game's own strings and short byte patterns. Keep it on your PC, and put only reviewed signatures into the ID table pull request.
 
 ## `fablex explore`
 
@@ -416,7 +422,7 @@ fablex explore --mock inspect <0xaddr | data id>
 fablex explore --exe <game.exe> [--table <fablex-ids.json>] types | type <name> | ids [filter]
 ```
 
-The [Game Object Explorer](/reference/explorer/) from the command line, with `--json` for scripts. `--mock` uses the built-in mock game, including live objects. `--exe` reads RTTI types from the EXE on disk (never runs it) and resolves the table's IDs against it; addresses are shown at the EXE's preferred base, and `inspect` needs a running game. Like `addrlib find`, the output holds the game's own names: keep it on your PC.
+The [Game object explorer](/reference/explorer/) from the command line, with `--json` for scripts. `--mock` uses the built-in mock game, including live objects. `--exe` reads RTTI types from the EXE on disk (never runs it) and resolves the table's IDs against it; addresses are shown at the EXE's preferred base, and `inspect` needs a running game. Like `addrlib find`, the output holds the game's own names: keep it on your PC.
 
 ## `fablex doctor`
 
@@ -466,7 +472,7 @@ fablex doctor [--game-dir <path>] [--mods-dir <path>] [--exe <name>] [--mod-mana
 
 ## `fablex explain`
 
-Plain-language help for any `FX-*` code: what it means for the player's game, what they can do, and what the mod's author should do.
+Help for any `FX-*` code: what it means for the player's game, what they can do, and what the mod's author should do.
 
 ```bash
 fablex explain FX-E304          # case does not matter
@@ -479,8 +485,8 @@ The text lives in `crates/fablex-cli/src/codes.rs`. Tests fail if it and the [er
 
 ## `fablex api`
 
-Look up the Lua API without opening the docs: a function's signature, parameters, return values
-and description.
+Look up a Lua function's signature, parameters, return values and description without opening the
+docs.
 
 ```bash
 fablex api                       # every function and callback, one per line
@@ -560,13 +566,13 @@ end)
 
 ## `fablex conflicts`
 
-Analyze a `FableExtMods/` directory for declared `manifest.conflicts`, VFS asset override collisions, exclusive-path clashes, multi-mod patch overlaps (conflicting vs. composable), strong `pipeline_overrides` collisions, and default keybind collisions:
+List everything in a `FableExtMods/` folder that more than one mod touches: declared `manifest.conflicts`, replaced files, exclusive paths, patches to the same file (and whether they combine), `pipeline_overrides` and default keybinds:
 
 ```bash
 fablex conflicts [<mods_dir>] [--load-order <path>] [--mod <mod_id>] [--fail-on-conflict] [--json]
 ```
 
-Compiles in both the developer and player/mod-manager CLI builds (`--no-default-features`). `--json` emits `fablex.conflicts/1`.
+The player version of `fablex` has this command too. `--json` emits `fablex.conflicts/1`.
 
 ## `fablex install` and `fablex uninstall`
 
@@ -633,7 +639,7 @@ The command's exit code is the answer: `0` is good, `125` stops, anything else i
 
 ## `fablex lock`
 
-Record exactly which mods and files a setup has, to share a mod list or check that two PCs match:
+Record which mods and files a setup has, to share a mod list or check that two PCs match:
 
 ```bash
 fablex lock export <mods_dir> [-o <file>] [--game-build <version>] [--include-files] [--json]
@@ -645,7 +651,7 @@ fablex lock diff <a> <b> [--json]
 
 ## `fablex sync-sdk`
 
-Refresh the bundled Draft 2020-12 JSON Schemas (`.fablex/schemas/`), LuaLS API stubs (`.fablex/types/fablex_api.lua` and `fablex_api.json`), and optional C/C++ headers (`include/fablex_sdk.h`, `include/fablex.hpp`) inside an existing mod folder from the currently installed `fablex` binary:
+Update the JSON schemas (`.fablex/schemas/`), Lua API stubs (`.fablex/types/fablex_api.lua` and `fablex_api.json`) and optional C/C++ headers (`include/fablex_sdk.h`, `include/fablex.hpp`) in an existing mod folder to match the `fablex` you have installed:
 
 ```bash
 fablex sync-sdk [<mod_dir>] [--lua] [--native] [--json]
@@ -653,7 +659,7 @@ fablex sync-sdk [<mod_dir>] [--lua] [--native] [--json]
 
 ## `fablex mcp`
 
-Start a read-only Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio exposing `fablex_check`, `fablex_explain`, `fablex_api`, `fablex_doctor`, `fablex_inspect`, `fablex_conflicts`, `fablex_mods_list`, `fablex_test`, and `fablex_run` directly to AI coding assistants. `fablex_run` plays a mod in the mock game and returns the same report as `fablex run --json`. It runs only sandboxed Lua and data and never loads native plugins:
+Start a read-only Model Context Protocol (MCP) server over stdio (JSON-RPC 2.0) for AI coding assistants. It offers `fablex_check`, `fablex_explain`, `fablex_api`, `fablex_doctor`, `fablex_inspect`, `fablex_conflicts`, `fablex_mods_list`, `fablex_test`, and `fablex_run`. `fablex_run` plays a mod in the mock game and returns the same report as `fablex run --json`. It runs only sandboxed Lua and data and never loads native plugins:
 
 ```bash
 fablex mcp

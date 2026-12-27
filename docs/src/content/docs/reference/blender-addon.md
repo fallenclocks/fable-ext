@@ -1,19 +1,19 @@
 ---
 title: Blender add-on (preview)
-description: Export, check and build FableExt meshes from Blender with the FableExt Mesh Tools add-on, a thin front end for fablex mesh.
+description: Export, check and build FableExt meshes from Blender with the FableExt Mesh Tools add-on, which runs fablex mesh for you.
 ---
 
 :::caution[Preview]
-The add-on works end to end today with the `synthetic-v1` test layout and the practice character from `fablex mesh sample`. Building meshes the game loads needs the game's own layout, which is added after release.
+The add-on works today with the `synthetic-v1` test layout and the practice character from `fablex mesh sample`. To build meshes that the game can load, it needs the game's own layout, which we can only add after release.
 :::
 
-**FableExt Mesh Tools** is a small Blender add-on (Blender 4.5 or newer) that runs the [`fablex mesh`](/reference/mesh-tools/) commands for you. It never reads or writes `.modelbin` files itself: every check and conversion happens in `fablex`, so the add-on, the command line and CI always agree.
+**FableExt Mesh Tools** is a small Blender add-on (Blender 4.5 or newer) that runs the [`fablex mesh`](/reference/mesh-tools/) commands for you. It never reads or writes `.modelbin` files itself. `fablex` does every check and conversion, so you get the same results from the add-on, the command line and CI.
 
 ## Install
 
 1. Install FableExt's tools so that `fablex` (or `fablex.exe`) is on your computer.
-2. Download `fablex_mesh_tools-<version>.zip` from the [GitHub release](https://github.com/fallenclocks/fable-ext/releases) or the optional files on FableExt's Nexus page. It is its own download, never part of the runtime or SDK zips, and its version follows Blender rather than FableExt's. Then in Blender: **Edit > Preferences > Get Extensions > Install from Disk**.
-3. In the add-on's preferences, set **fablex program** to the path of `fablex`, unless it is already on your `PATH`. The add-on checks the version and says plainly if `fablex` is missing or too old.
+2. Download `fablex_mesh_tools-<version>.zip` from the [GitHub release](https://github.com/fallenclocks/fable-ext/releases) or the optional files on FableExt's Nexus page. It is a separate download, not part of the runtime or SDK zips, and its version number follows Blender's. Then in Blender: **Edit > Preferences > Get Extensions > Install from Disk**.
+3. In the add-on's preferences, set **fablex program** to the path of `fablex`, unless it is already on your `PATH`. The add-on tells you if `fablex` is missing or too old.
 
 The add-on is licensed GPL-3.0-or-later, as Blender requires for add-ons. It only runs `fablex` as a separate program.
 
@@ -44,7 +44,7 @@ Materials map to game materials through a custom property: select the material, 
 - **Export and Check**: writes `<name>.glb` and its sidecar, runs `fablex mesh check`, and lists every finding. Click a finding to select the object it belongs to. Each object also keeps its findings in the `fablex_findings` custom property.
 - **Build Mesh**: the same, then `fablex mesh build`. Nothing is written when a check fails. Extra bones are declared in the mod automatically. Build Mesh writes under `assets/`. For a body package, which lives outside `assets/`, build with `fablex mesh build --out bodies/<name>/body.modelbin` instead, or move the result there (see [Mesh tools](/reference/mesh-tools/)).
 
-## Practise before the game is out
+## Practice before the game is out
 
 ```bash
 fablex mesh sample ./practice

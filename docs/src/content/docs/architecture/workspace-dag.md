@@ -1,26 +1,26 @@
 ---
-title: Workspace Crate DAG
-description: Strict acyclic dependency graph separating cross-platform core crates from Windows x64 / DirectX 12 runtime crates.
+title: Workspace crate DAG
+description: Which workspace crate may depend on which, and how the cross-platform crates stay free of Windows and DirectX 12 code.
 ---
 
-FableExt enforces a strict directed acyclic graph (DAG) across its 17 workspace crates plus four test fixtures (`tests/dummy-dx12-host` and its `faulty-plugin` and `hook-plugin`, and the self-test's `native-plugin`), verified in CI via `cargo tree` and `workspace_layers` checks. The shared [Sledgehammer](https://github.com/fallenclocks/sledgehammer) crates come in as git dependencies pinned to one revision (`SLEDGEHAMMER_REV`).
+The 17 workspace crates and four test fixtures (`tests/dummy-dx12-host` and its `faulty-plugin` and `hook-plugin`, and the self-test's `native-plugin`) may only depend on each other in one direction, as a directed acyclic graph (DAG). CI checks this with `cargo tree` and the `workspace_layers` checks. The shared [Sledgehammer](https://github.com/fallenclocks/sledgehammer) crates come in as git dependencies pinned to one revision (`SLEDGEHAMMER_REV`).
 
-## Architectural Separation Rules
+## Rules
 
-1. **Zero OS / DX12 Leakage into Core:** `fablex-abi`, `fablex-formats`, `fablex-sdk`, `fablex-spatial`, `fablex-bridge-api`, `fablex-addrlib`, `fablex-scene`, `fablex-character`, `fablex-lua-debug`, `fablex-script`, `fablex-settings-menu`, and `fablex-cli` **never** depend on `windows`, `windows-sys`, `winapi`, `d3d12`, `dxgi`, or `minhook`.
-2. **Engine Format Isolation:** `fablex-spatial`, `fablex-scene`, `fablex-character` and `fablex-script` **never** depend on `fablex-formats`. `fablex-scene` operates on an engine-agnostic `DataDocument` DOM; the `fablex-bxml` crate adapts `fablex_formats::bxml::BxmlDocument` ↔ `fablex_scene::DataDocument` for both `fablex-cli` and `fablex-stage`.
-3. **Windows-Gated Runtime:** `forzatech-bridge`, `fablex-proxy`, `fablex-proxy-sledgehammer`, `fablex-stage`, `tests/dummy-dx12-host`, and `tests/dummy-dx12-host/faulty-plugin` gate Win32/DX12 dependencies strictly under `[target.'cfg(windows)'.dependencies]` so `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` pass on both Linux and Windows.
-4. **Sledgehammer stays underneath:** only `fablex-addrlib` (`sledgehammer-scan`, plus `sledgehammer-discover` behind its `patch-tools` feature for the CLI), `forzatech-bridge`, `fablex-stage`, `fablex-proxy-sledgehammer` and `fablex-cli` use Sledgehammer crates. Mods never see them: the ABI, SDK and Lua API are FableExt's own.
+1. **No Windows or DX12 code in the cross-platform crates:** `fablex-abi`, `fablex-formats`, `fablex-sdk`, `fablex-spatial`, `fablex-bridge-api`, `fablex-addrlib`, `fablex-scene`, `fablex-character`, `fablex-lua-debug`, `fablex-script`, `fablex-settings-menu`, and `fablex-cli` must not depend on `windows`, `windows-sys`, `winapi`, `d3d12`, `dxgi`, or `minhook`.
+2. **Engine file formats stay separate:** `fablex-spatial`, `fablex-scene`, `fablex-character` and `fablex-script` must not depend on `fablex-formats`. `fablex-scene` works on `DataDocument`, a document type that knows nothing about the engine. The `fablex-bxml` crate converts `fablex_formats::bxml::BxmlDocument` ↔ `fablex_scene::DataDocument` for both `fablex-cli` and `fablex-stage`.
+3. **Windows dependencies are behind `cfg(windows)`:** `forzatech-bridge`, `fablex-proxy`, `fablex-proxy-sledgehammer`, `fablex-stage`, `tests/dummy-dx12-host`, and `tests/dummy-dx12-host/faulty-plugin` list Win32/DX12 dependencies only under `[target.'cfg(windows)'.dependencies]`, so `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` pass on both Linux and Windows.
+4. **Only a few crates use Sledgehammer:** `fablex-addrlib` (`sledgehammer-scan`, plus `sledgehammer-discover` behind its `patch-tools` feature for the CLI), `forzatech-bridge`, `fablex-stage`, `fablex-proxy-sledgehammer` and `fablex-cli`. Mods don't see it, because the ABI, SDK and Lua API are FableExt's own.
 
-## Crate Dependency Graph
+## Crate dependency graph
 
 | Tier | Crate | Direct Internal Dependencies | Platform Scope |
 | :--- | :--- | :--- | :--- |
 | **T0** | `fablex-abi` | *(none)* | Cross-platform (`#![deny(missing_docs)]`) |
 | **T0** | `fablex-formats` | *(none)* | Cross-platform (zero `unsafe`) |
 | **T0** | `fablex-lua-debug` | *(none)* | Cross-platform. One `unsafe` call that opens Lua's `debug` library for the host, so crash reports can show local variables and `fablex-script` stays free of `unsafe`. Mods never get the library. |
-| **T0** | `fablex-proxy` | *(none — dynamically loads `fablex_core.dll`)* | Windows x64 (`cfg(windows)`). FableExt's own proxy, built for CI and the self-test bundle; does not ship. |
-| **T0** | `fablex-proxy-sledgehammer` | `sledgehammer-proxy` *(dynamically loads `fablex_core.dll`)* | Windows x64. The proxy that ships, on Sledgehammer's code. Either proxy can boot either `[core] runtime`. |
+| **T0** | `fablex-proxy` | *(none; loads `fablex_core.dll` at runtime)* | Windows x64 (`cfg(windows)`). FableExt's own proxy, built for CI and the self-test bundle; does not ship. |
+| **T0** | `fablex-proxy-sledgehammer` | `sledgehammer-proxy` *(loads `fablex_core.dll` at runtime)* | Windows x64. The proxy that ships, on Sledgehammer's code. Either proxy can boot either `[core] runtime`. |
 | **T0** | `dummy-dx12-host` | `fablex-abi`, `fablex-bxml`, `fablex-formats`, `fablex-scene`: only to write and read its made-up game files (statically imports `version.dll`) | Windows x64 (`cfg(windows)`) |
 | **T1** | `fablex-sdk` | `fablex-abi` | Cross-platform (`#![deny(missing_docs)]`) |
 | **T1** | `faulty-plugin`, self-test `native-plugin` | `fablex-abi` | Test fixtures (SEH fault, in-game self-test) |

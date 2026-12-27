@@ -16,7 +16,7 @@ Only contribute code you wrote yourself or code under a license compatible with 
 
 ## Never commit game material
 
-These rules keep the repository safe from takedowns. CI enforces part of them, and reviewers enforce the rest. The full policy is in [CLEAN_ROOM.md](CLEAN_ROOM.md).
+These rules protect the repository from takedowns. CI enforces some of them and reviewers check the rest. The full policy is in [CLEAN_ROOM.md](CLEAN_ROOM.md).
 
 - **No game files.** No game executables, DLLs, archives, databases, extracted assets (models, textures, audio, text), or files produced by the game such as logs, crash dumps or saves.
 - **No keys or decryption code.** FableExt never decrypts protected game files and never ships keys. Assets are read only after the game itself has loaded them.
@@ -55,7 +55,7 @@ The comment holds a one-line JSON report (`ingame-report.json`) with the commit,
 - the bundle hash matches a bundle CI built from that commit (the runner hashes every file in the bundle before it starts, so a changed or mixed-up bundle is caught),
 - the run passed, including the `full` scenario.
 
-A report proves which build was tested. It can't prove the run was honest, since anyone can edit a file on their own PC. That's what signing is for.
+A report shows which build was tested. It can't prove that the run was real, because anyone can edit a file on their own PC. Signed reports solve that.
 
 ### Signed reports from trusted testers
 

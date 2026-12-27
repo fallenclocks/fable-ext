@@ -166,7 +166,7 @@ function FablexCoSave.delete(key) end
 ---@return string[]
 function FablexCoSave.list_keys() end
 
----How sure the core is that the loaded co-save belongs to the active game save:
+---How sure FableExt is that the loaded co-save belongs to the active game save:
 ---`"paired"`, `"repaired"`, `"adopted"`, `"stale"`, or `"fresh"`.
 ---@return "paired"|"repaired"|"adopted"|"stale"|"fresh"
 function FablexCoSave.pairing() end
@@ -698,8 +698,8 @@ function FablexAddr.build_info() end
 
 ---Hooks the function behind `id` using the `prototype` declared on that ID in
 ---`fablex-ids.json` (up to 8 arguments of `ptr`, `int`, `f32`, `f64`, or `bool`, and
----a matching return type or `void`). IDs without a prototype are refused so registers
----are never silently corrupted; use a native plugin for wider signatures. Multiple
+---a matching return type or `void`). An ID without a prototype is refused, because the
+---hook could corrupt registers. Use a native plugin for other signatures. Multiple
 ---Lua mods may hook the same ID and chain in load order (with one overlap warning).
 ---Callbacks run on the thread that called the function, which is often not the frame
 ---thread. In such a callback, use its arguments and `fablex.addr`, and pass everything
@@ -720,8 +720,8 @@ function FablexAddr.unhook(handle) end
 
 ---Calls the game function behind `id` with arguments that match its `prototype`
 ---(at most 8). Returns true and the result (nil for a `void` function), or false and
----an error when the call was not made. Arguments are checked and never rounded; a `ptr`
----takes an address or nil. Hooks on the function run too. An `int` result is the full
+---an error when the call was not made. Arguments are checked, and numbers are not
+---rounded to fit. A `ptr` takes an address or nil. Hooks on the function run too. An `int` result is the full
 ---64-bit register, so a 32-bit -1 arrives as 4294967295.
 ---
 ---The game runs whatever it is given: a stale address or a call at the wrong moment
@@ -734,8 +734,8 @@ function FablexAddr.unhook(handle) end
 function FablexAddr.call(id, ...) end
 
 ---Resolves a `field_offset` ID (e.g. `character.health`) to its byte offset on this
----game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches:
----never hard-code them.
+---game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches,
+---so don't hard-code them.
 --- Stability: Preview until verified in game (see stability policy).
 ---@param id string
 ---@return integer? offset
@@ -899,14 +899,14 @@ function FablexLeases.mine() end
 ---@field label string Human-readable display label
 ---@field chord? string Currently active key chord (user override or default)
 ---@field default_chord? string Default chord declared in `manifest.json`
----@field allow_gamepad_chord boolean Whether gamepad chords are permitted
+---@field allow_gamepad_chord boolean Whether a gamepad button combination is allowed
 
 ---@class FablexInput
 local FablexInput = {}
 
----Subscribes `fn` to a keybind declared in this mod's `manifest.json` `keybinds` array.
----Fires on the frame thread whenever the player presses the bound chord while the
----overlay is not capturing keyboard input, respecting overrides in `keybinds.<id>`.
+---Calls `fn` for a keybind declared in this mod's `manifest.json` `keybinds` array.
+---Runs on the frame thread when the player presses the key, unless the overlay has the
+---keyboard. The player can choose another key in `keybinds.<id>`.
 --- Stability: Preview until verified in game (see stability policy).
 ---@param id string Keybind ID declared in `manifest.json`
 ---@param fn fun(id: string)
@@ -919,14 +919,14 @@ function FablexInput.on_keybind(id, fn) end
 ---@return boolean removed
 function FablexInput.off_keybind(handle) end
 
----Returns the active chord label (for example `"Ctrl+F6"`) for one of this mod's keybinds,
----or `nil` if the keybind is unbound or undeclared.
+---The key now set for one of this mod's keybinds (for example `"Ctrl+F6"`), or `nil` if it
+---has no key or isn't declared.
 --- Stability: Preview until verified in game (see stability policy).
 ---@param id string
 ---@return string?
 function FablexInput.keybind_label(id) end
 
----Lists every keybind declared in this mod's `manifest.json`, with its active chord.
+---Lists every keybind declared in this mod's `manifest.json`, with the key now set for it.
 --- Stability: Preview until verified in game (see stability policy).
 ---@return FablexKeybindInfo[]
 function FablexInput.list_keybinds() end
@@ -989,8 +989,8 @@ fablex.input = FablexInput
 ---@return boolean
 function fablex.has(name) end
 
----Returns a phase-ordered value pipeline handle for `seam` (for example `"economy.price"` or `"combat.damage"`).
----Additive, Multiplicative, and Clamp handlers compose in canonical phase order independently of load order.
+---Returns the pipeline for a value of the game, named by `seam` (for example `"economy.price"` or `"combat.damage"`).
+---The load order makes no difference to `add`, `multiply` and `clamp` handlers.
 ---Handlers run when the game works the value out, if `fablex.has("pipeline." .. seam)` is true on this build.
 ---The game can do that on any of its threads and waits for the answer, so only work with `ev` and with values you
 ---already have, and leave the rest to `fablex.after(0, fn)`. A field of `ev` that this build does not know is nil.
@@ -1433,7 +1433,7 @@ function FablexWindow:is_shown() end
 --- Stability: Preview until verified in game (see stability policy).
 function FablexWindow:destroy() end
 
----Creates a window drawn by core from the widget list you give it with set_widgets.
+---Creates a window. FableExt draws it from the widget list you give it with set_widgets.
 --- Stability: Preview until verified in game (see stability policy).
 ---@param spec FablexWindowSpec
 ---@return FablexWindow
@@ -1513,38 +1513,38 @@ function FablexPipelineHandle:remove() end
 ---@field seam string
 local FablexPipeline = {}
 
----Registers a pure Additive handler on this seam (`fn(ev) -> number?`).
+---Adds the number that `fn(ev)` returns to the value. Return nil to leave it alone.
 ---@param fn fun(ev: table<string, any>): number?
 ---@return FablexPipelineHandle
 function FablexPipeline:add(fn) end
 
----Registers a pure Multiplicative handler on this seam (`fn(ev) -> number?`).
+---Multiplies the value by the number that `fn(ev)` returns. Return nil to leave it alone.
 ---@param fn fun(ev: table<string, any>): number?
 ---@return FablexPipelineHandle
 function FablexPipeline:multiply(fn) end
 
----Registers a pure BaseOverride handler on this seam. Strong overrides require the seam in `manifest.json` `pipeline_overrides`.
+---Replaces the base value with the number that `fn(ev)` returns. Unless you pass `weak = true`, list the seam in `manifest.json` `pipeline_overrides`.
 ---@param fn fun(ev: table<string, any>): number?
 ---@param opts? FablexPipelineOverrideOpts
 ---@return FablexPipelineHandle
 function FablexPipeline:override(fn, opts) end
 
----Registers a pure Clamp handler on this seam (`fn(ev) -> { min?: number, max?: number }?`).
+---Keeps the value inside the limits that `fn(ev)` returns: `{ min?: number, max?: number }`.
 ---@param fn fun(ev: table<string, any>): FablexPipelineClamp?
 ---@return FablexPipelineHandle
 function FablexPipeline:clamp(fn) end
 
----Registers a pure Validate handler on a vetoable seam (`fn(ev) -> false, reason` to veto).
+---Lets `fn(ev)` stop the change by returning `false, reason`. Only some seams allow this.
 ---@param fn fun(ev: table<string, any>): boolean?, string?
 ---@return FablexPipelineHandle
 function FablexPipeline:validate(fn) end
 
----Registers a PostCommit observer (`fn(ev, result)`). Side effects are permitted here.
+---Calls `fn(ev, result)` once the final value is known. This handler may change other things.
 ---@param fn fun(ev: table<string, any>, result: FablexPipelineResult)
 ---@return FablexPipelineHandle
 function FablexPipeline:after(fn) end
 
----Registers a standing constant contribution (`"add"`, `"multiply"`, `"override"`, or `"clamp"`).
+---Applies the same number every time, without a handler (`"add"`, `"multiply"`, `"override"`, or `"clamp"`).
 ---@param kind "add"|"multiply"|"override"|"clamp"
 ---@param value number|FablexPipelineClamp
 ---@param opts? FablexPipelineOverrideOpts
@@ -1561,7 +1561,7 @@ function FablexPipeline:constant(kind, value, opts) end
 ---@class FablexContracts
 local FablexContracts = {}
 
----Registers a pure handler answering a shared contract (`contract.<name>` or `<mod_id>:<name>`).
+---Registers a handler that answers a shared contract (`contract.<name>` or `<mod_id>:<name>`). It must not change anything.
 ---For custom contracts, pass the gather rule as the second argument.
 ---@param name string
 ---@param handler fun(query: FablexJsonValue): FablexJsonValue
@@ -1569,14 +1569,14 @@ local FablexContracts = {}
 ---@overload fun(name: string, gather: FablexGatherRule, handler: fun(query: FablexJsonValue): FablexJsonValue): FablexGatherRule
 function FablexContracts.provide(name, handler) end
 
----Asks a shared contract and returns the gathered result. With no providers, returns the rule's neutral value.
+---Asks a shared contract and returns the combined answer, or the rule's neutral value when no mod answers.
 ---@param name string
 ---@param query? FablexJsonValue
 ---@param default_gather? FablexGatherRule
 ---@return FablexJsonValue
 function FablexContracts.ask(name, query, default_gather) end
 
----Lists active shared contracts and their providing mods.
+---Lists the shared contracts in use and the mods that answer them.
 ---@return FablexContractInfo[]
 function FablexContracts.list() end
 
@@ -1592,21 +1592,21 @@ fablex.contracts = FablexContracts
 ---@class FablexAct
 local FablexAct = {}
 
----Invokes any named actuator through the validated, capability-gated actuator door.
+---Calls an actuator by name. The arguments are checked first.
 --- Stability: Preview until verified in game (see stability policy).
 ---@param name string
 ---@param args? table<string, FablexJsonValue>
 ---@return FablexActuatorOutcome
 function FablexAct.call(name, args) end
 
----Adjusts player gold by a non-zero integer delta (`vanilla_state`).
+---Adds gold to the player, or takes it away with a negative amount. The amount can't be 0 (`vanilla_state`).
 --- Stability: Preview until verified in game (see stability policy).
 ---@param amount integer
 ---@param reason? string
 ---@return FablexActuatorOutcome
 function FablexAct.adjust_gold(amount, reason) end
 
----Spawns an item into inventory (`vanilla_state` for `fable:*`, `mod_state` for mod items).
+---Adds an item to the player's inventory (`vanilla_state` for `fable:*`, `mod_state` for mod items).
 --- Stability: Preview until verified in game (see stability policy).
 ---@param item_id string
 ---@param count? integer
@@ -1627,21 +1627,21 @@ function FablexAct.modify_stat(stat_id, value) end
 ---@return FablexActuatorOutcome
 function FablexAct.set_npc_attitude(npc_id, attitude) end
 
----Displays a short core runtime toast notification (`ephemeral`, always available).
+---Shows a short notification (`ephemeral`, always available).
 --- Stability: Preview until verified in game (see stability policy).
 ---@param message string
 ---@param title? string
 ---@return FablexActuatorOutcome
 function FablexAct.show_toast(message, title) end
 
----Plays a stock animation/emote by ID on an actor (`ephemeral`).
+---Plays one of the game's own animations or emotes on an actor, by ID (`ephemeral`).
 --- Stability: Preview until verified in game (see stability policy).
 ---@param actor FablexActorRef
 ---@param emote_id string
 ---@return FablexActuatorOutcome
 function FablexAct.play_stock_emote(actor, emote_id) end
 
----Sets a world flag (`mod_state` in co-save for `<mod_id>:<flag>`, `vanilla_state` for `fable:<flag>`).
+---Sets a world flag. `<mod_id>:<flag>` is kept in the co-save (`mod_state`), and `fable:<flag>` in the game's save (`vanilla_state`).
 --- Stability: Preview until verified in game (see stability policy).
 ---@param flag string
 ---@param value boolean|integer|string
@@ -1655,7 +1655,7 @@ function FablexAct.set_world_flag(flag, value) end
 ---@return boolean|integer|string|nil
 function FablexAct.get_world_flag(flag) end
 
----Registers a transient interaction prompt on a target (`ephemeral`).
+---Shows an interaction prompt on a target. It isn't saved (`ephemeral`).
 --- Stability: Preview until verified in game (see stability policy).
 ---@param target_id string
 ---@param label string

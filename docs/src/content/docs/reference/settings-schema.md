@@ -3,7 +3,7 @@ title: Settings description schema
 description: The optional per-mod config.ui.toml that describes pages, sections and typed settings, validated by config_ui.schema.json (FX-E113 and FX-E114).
 ---
 
-A mod can ship an optional `config.ui.toml` next to `config.defaults.toml`. It describes, as data, how the mod's settings should be presented: pages, sections, and typed controls that map onto keys of `config.defaults.toml`. The contract is [`config_ui.schema.json`](/schemas/config_ui.schema.json) (Draft 2020-12), implemented by `crates/fablex-sdk/src/config_ui.rs` and checked by `fablex check`.
+A mod can ship an optional `config.ui.toml` next to `config.defaults.toml`. It describes how the mod's settings should look in a menu: pages, sections, and controls that belong to keys of `config.defaults.toml`. The format is defined by [`config_ui.schema.json`](/schemas/config_ui.schema.json) (Draft 2020-12), implemented by `crates/fablex-sdk/src/config_ui.rs` and checked by `fablex check`.
 
 :::note[What exists today]
 - `fablex check` validates the file. Schema or consistency problems emit [`FX-E113`](/reference/error-codes/); disagreement with `config.defaults.toml` emits [`FX-E114`](/reference/error-codes/).

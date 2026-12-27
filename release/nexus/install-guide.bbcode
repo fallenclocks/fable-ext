@@ -1,11 +1,11 @@
 [size=5][b]Install FableExt[/b][/size]
 FableExt is a requirement for other mods. Install it once, then install the mods that need it. The same guide, kept up to date, is at [url=https://fablex.dev/getting-started/install-for-players/]fablex.dev[/url].
 
-The recommended way is [url=https://fablex.dev/mod-manager/]Fable Mod Manager[/url], an app that downloads and installs FableExt for you (Option A). It isn't released yet; the other options work without it.
+The recommended way is [url=https://fablex.dev/mod-manager/]Fable Mod Manager[/url], an app that downloads and installs FableExt for you (Option A). It isn't released yet, but the other options work without it.
 
 For the other options you need one download from the Files tab: the [b]FableExt runtime[/b] ([font=Courier New]fable-ext-<version>-win64-runtime.zip[/font]). It includes the ID table, the small data file that tells FableExt where things are in your version of the game. With Mod Organizer 2 you also need the [b]MO2 plugin[/b], a second small download.
 
-After a game update, a new [b]ID table[/b] ([font=Courier New]fablex-ids-<game build>.zip[/font]) may be posted here. It's optional: install it as described under your option below and it overrides the included table. You don't need to remove anything; FableExt always uses the newer table.
+After a game update, a new [b]ID table[/b] ([font=Courier New]fablex-ids-<game build>.zip[/font]) may be posted here. It's optional: install it as described under your option below and it overrides the included table. You don't need to remove anything, because FableExt always uses the newer table.
 
 [size=4][b]Before you start[/b][/size]
 [list]
@@ -58,11 +58,11 @@ After a game update, extract the new ID table zip into the same folder and let i
 Don't copy [font=Courier New]fallback-winhttp\winhttp.dll[/font] unless the troubleshooting page tells you to. Never have both [font=Courier New]version.dll[/font] and [font=Courier New]winhttp.dll[/font] from FableExt in the game folder.
 
 [size=4][b]Steam Deck and Linux (untested)[/b][/size]
-Not tested and not supported: it may work, but please don't report problems there as FableExt bugs. To try it, install by hand, then add this to [b]Steam > Fable > Properties > Launch Options[/b]:
+It may work, but we haven't tested it and don't support it, so please don't report problems there as FableExt bugs. To try it, install by hand, then add this to [b]Steam > Fable > Properties > Launch Options[/b]:
 [code]WINEDLLOVERRIDES="version=n,b" %command%[/code]
 
 [size=4][b]Check that it works[/b][/size]
-Launch Fable once and look in [font=Courier New]FableExtMods\_runtime\logs\[/font]: a new [font=Courier New]fablex.jsonl[/font] log file appears. Drop that file onto [url=https://fablex.dev/getting-started/read-a-log/]Read a log[/url] for an instant plain-English health check. (If you also installed the optional Diagnostics & Crash Watcher add-on from GitHub Releases, you can double-click [font=Courier New]FableExtMods\Run-FableExt-Doctor.cmd[/font] instead.) Then start a mod that needs FableExt.
+Launch Fable once and look in [font=Courier New]FableExtMods\_runtime\logs\[/font]: a new [font=Courier New]fablex.jsonl[/font] log file appears. Drop that file onto [url=https://fablex.dev/getting-started/read-a-log/]Read a log[/url] to check that FableExt started properly. (If you also installed the optional Diagnostics & Crash Watcher add-on from GitHub Releases, you can double-click [font=Courier New]FableExtMods\Run-FableExt-Doctor.cmd[/font] instead.) Then start a mod that needs FableExt.
 
 [size=4][b]If something goes wrong[/b][/size]
 [list]

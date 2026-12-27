@@ -1,15 +1,15 @@
 ---
-title: "Spatial Deltas (Draft)"
+title: "Spatial deltas (draft)"
 description: Draft file format for adding, hiding and moving world objects per region (`fablex.spatial-delta/1`), and what works today.
 ---
 
 :::caution[Draft specification]
-`fablex.spatial-delta/1` is a draft and may change. FableExt loads, checks and combines spatial delta files, but **nothing changes in the game world yet**: the functions that place, hide and move objects can only be mapped once the game is out.
+`fablex.spatial-delta/1` is a draft and may change. FableExt loads, checks and combines spatial delta files, but **nothing changes in the game world yet**. The functions that place, hide and move objects can only be mapped once the game is out.
 :::
 
 ## Overview
 
-A spatial delta lists changes to one region of the world. They are designed to apply when the region loads and to disappear when the mod is removed. Nothing is compiled into static world data or written into the game's own save file.
+A spatial delta lists changes to one region of the world. The changes are meant to apply when the region loads and to disappear when the mod is removed. FableExt doesn't write them into the game's world files or its saves.
 
 - **Schema file:** [`spatial_delta.schema.json`](/schemas/spatial_delta.schema.json)
 - **Schema ID:** `fablex.spatial-delta/1`
@@ -17,12 +17,12 @@ A spatial delta lists changes to one region of the world. They are designed to a
 
 ## Merge rules
 
-When multiple mods target the same region, FableExt composes their deltas deterministically:
+When several mods change the same region, FableExt combines their files. The result is always the same for the same mods and load order:
 
 1. **Adds always combine.** Every mod declares added objects in its own `<mod_id>:<name>` namespace, so additions from different mods never collide or overwrite one another.
-2. **Hides are idempotent.** Two mods hiding the same base-game object produce one hide with no conflict.
-3. **Moves follow the phased override law.** Two mods moving the same target object are an override conflict: higher `priority` wins (flagged as shadowed), equal priority breaks ties by load order (later mod wins, flagged as a tie), matching the value law used by patches and runtime pipelines.
-4. **Uninstall safety.** Deltas are never written into world archives or the game's own saves, so removing a mod removes its added objects and puts hidden or moved objects back on the next load.
+2. **Hiding twice is fine.** If two mods hide the same base-game object, it is hidden once and there is no conflict.
+3. **Moves can conflict.** If two mods move the same object, the higher `priority` wins (the other is flagged as shadowed). With equal priority, the later mod in the load order wins (flagged as a tie). Patches and pipelines settle overrides the same way.
+4. **Uninstalling is safe.** Removing a mod removes the objects it added, and puts hidden or moved objects back on the next load, because nothing was written into world archives or saves.
 
 ## Example
 

@@ -1,29 +1,29 @@
 ---
-title: Day-1 Recon Triage Playbook
-description: Step-by-step launch-day procedure for inspecting Fable's live Steam PE64 imports, DirectStorage/encryption posture, DX12 Streamline/HDR state, and smoke-testing one reference mod per tier.
+title: Day-1 recon triage playbook
+description: How to read the recon results on launch day, choose the proxy and file hooks from them, and try one example mod per tier.
 ---
 
-This page helps to read the recon results. For the order of the day, follow the [Release-Day Runbook](/architecture/release-day-runbook/).
+This page explains how to read the recon results. For the order of the day, follow the [Release-day runbook](/architecture/release-day-runbook/).
 
-When *Fable* launches on Steam (Early Access **Feb 18, 2027** / Public **Feb 23, 2027**), use this repeatable **Recon Mode** guide to confirm proxy injection, VFS hook strategy, DX12 overlay compatibility, and live `.bxml`/`.slt` asset tooling within minutes.
+*Fable* launches on Steam in Early Access on **Feb 18, 2027** and for everyone on **Feb 23, 2027**. **Recon mode** shows within a few minutes whether the proxy loads, which file hooks the game needs, whether the overlay gets along with the game's DX12 setup, and whether the asset tools can read its `.bxml` and `.slt` files.
 
-## Step 0: Offline PE64 Import Scan (Before Booting the Game)
+## Step 0: scan the EXE before starting the game
 
-Before launching `Fable.exe`, run `fablex recon` directly against the downloaded Steam executable on disk. The pure-Rust PE32+ scanner inspects the static Import Address Table (`DataDirectory[1]`) without executing any game code:
+Run `fablex recon` on the downloaded `Fable.exe`. It reads the import table from the file on disk and does not run any game code:
 
 ```bash
 fablex recon /path/to/Fable.exe --json
 ```
 
-Check the emitted `pe_imports` and `triage` fields right away:
+Look at the `pe_imports` and `triage` fields:
 
-- **Proxy preview:** Checks whether `version.dll` or `winhttp.dll` is statically imported.
-- **DirectStorage preview:** Flags `dstorage.dll` / `dstoragecore.dll`.
-- **Streamline & Steamworks preview:** Flags `sl.interposer.dll` and `steam_api64.dll`.
+- **Proxy:** whether the EXE imports `version.dll` or `winhttp.dll`.
+- **DirectStorage:** whether it imports `dstorage.dll` / `dstoragecore.dll`.
+- **Streamline and Steamworks:** whether it imports `sl.interposer.dll` and `steam_api64.dll`.
 
 ## Step 1: Enable Recon Mode & Launch (Windows + Steam Deck / Proton)
 
-Enable Recon Mode in the config file. The environment variable also works, but only if it reaches the game process: Steam often relaunches the game and drops it, so prefer the file.
+Turn recon mode on in the config file. The environment variable also works, but only if it reaches the game. Steam often relaunches the game and drops it, so prefer the file.
 
 1. **Config file (`FableExtMods/_config/fablex.toml`):**
 
@@ -38,7 +38,7 @@ Enable Recon Mode in the config file. The environment variable also works, but o
    FABLEX_RECON=1
    ```
 
-On **Steam Deck / SteamOS / Proton**, Wine ignores local proxy DLLs unless overridden in **Steam → Fable → Properties → Launch Options** (see [Installation (full reference)](/getting-started/installation/)):
+On **Steam Deck / SteamOS / Proton**, Wine ignores local proxy DLLs unless you override that in **Steam → Fable → Properties → Launch Options** (see [Installation (full reference)](/getting-started/installation/)):
 
 ```text
 WINEDLLOVERRIDES="version=n,b" %command%
@@ -46,11 +46,11 @@ WINEDLLOVERRIDES="version=n,b" %command%
 
 *(If Step 2 recommends switching to `winhttp.dll`, update Launch Options to `WINEDLLOVERRIDES="winhttp=n,b" %command%`.)*
 
-Boot the game to the main menu, wait 5–10 seconds for initial archive streaming and swapchain presentation, then exit cleanly so `forzatech-bridge` flushes `FableExtMods/_runtime/logs/recon_report.json` (and `recon.log`).
+Start the game, go to the main menu and wait 5 to 10 seconds so it can stream its first archives and draw some frames. Then quit normally, so that `forzatech-bridge` writes `FableExtMods/_runtime/logs/recon_report.json` (and `recon.log`).
 
-## Step 2: Analyze `recon_report.json` & Follow the Decision Trees
+## Step 2: read `recon_report.json` and follow the decision trees
 
-Point [`fablex recon`](/reference/cli/#fablex-recon) at your staging directory to parse `FableExtMods/_runtime/logs/recon_report.json` and print the automated Day-1 triage decision:
+Point [`fablex recon`](/reference/cli/#fablex-recon) at your `FableExtMods` folder. It reads `FableExtMods/_runtime/logs/recon_report.json` and prints what it recommends:
 
 ```bash
 fablex recon ./FableExtMods
@@ -58,7 +58,7 @@ fablex recon ./FableExtMods
 fablex recon ./FableExtMods --json
 ```
 
-### Decision Tree A: Win32 Proxy Selection
+### Decision tree A: which proxy DLL
 
 ```text
 Does Fable.exe import version.dll (directly or delay-loaded) and boot fablex_core.dll cleanly?
@@ -69,13 +69,13 @@ Does Fable.exe import version.dll (directly or delay-loaded) and boot fablex_cor
                             loaders, and verify `FableExtMods/_bin/fablex_core.dll` path resolution.
 ```
 
-- **Did the proxy run at all?** `FableExtMods/_runtime/logs/proxy_boot.txt` says which DLL path `version.dll` tried, the Windows error if `fablex_core.dll` would not load, and whether `fablex_bootstrap` ran; `last_boot.json` says how far the core got. `fablex doctor` reads both and explains the error codes. If the proxy never wrote `proxy_boot.txt`, the game did not load it: go to the `winhttp.dll` branch.
-- **Third-party DLL coexistence:** Never replace `dxgi.dll` or `dinput8.dll`. If another mod or wrapper ships its own `version.dll` (or `winhttp.dll`), leave it alone unless you verify its origin and its author supports chaining. Back it up and check the destination is empty before renaming it to `version_chain.dll` (or `winhttp_chain.dll`) next to `Fable.exe` so the proxy chains to it automatically.
-- **Steam restart guard:** If `steam_api_detected = true` and `Fable.exe` relaunches outside Mod Organizer 2's USVFS, verify `steam_appid.txt` and the [one-time proxy installation](/getting-started/install-for-players/) (see [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/)).
+- **Did the proxy run at all?** `FableExtMods/_runtime/logs/proxy_boot.txt` says which DLL path `version.dll` tried, the Windows error if `fablex_core.dll` would not load, and whether `fablex_bootstrap` ran. `last_boot.json` says how far FableExt got. `fablex doctor` reads both and explains the error codes. If there is no `proxy_boot.txt`, the game did not load the proxy, so go to the `winhttp.dll` branch.
+- **Other mods' DLLs:** Never replace `dxgi.dll` or `dinput8.dll`. If another mod or wrapper ships its own `version.dll` (or `winhttp.dll`), leave it alone unless you know where it came from and its author supports chaining. In that case, back it up, check that the new name is free, and rename it to `version_chain.dll` (or `winhttp_chain.dll`) next to `Fable.exe`. Our proxy then loads it automatically.
+- **Steam restart guard:** If `steam_api_detected = true` and `Fable.exe` relaunches outside Mod Organizer 2's USVFS, verify `steam_appid.txt` and the [one-time proxy installation](/getting-started/install-for-players/) (see [Publish on Nexus](/getting-started/mo2-and-nexus/)).
 
 ### Decision Tree B: VFS Hook Strategy (`recommended_vfs_strategy`)
 
-Inspect `directstorage_detected`, `encrypted_archives_detected`, `vfs_events`, and `directstorage_events`:
+Look at `directstorage_detected`, `encrypted_archives_detected`, `vfs_events` and `directstorage_events`:
 
 ```text
 Does Recon observe TFIT / ZIP method 22 encrypted archives (`encrypted_archives_detected = true`)?
@@ -107,30 +107,30 @@ Does Recon observe TFIT / ZIP method 22 encrypted archives (`encrypted_archives_
 
 On Steam Deck and Proton, `CreateFile2` goes through `CreateFileW`, so a mod's file loads there although the call is counted. Without recon mode, FableExt does not touch these four functions.
 
-For full USVFS / DirectStorage layering invariants, see [USVFS & DirectStorage Layering](/architecture/vfs-and-directstorage/).
+[USVFS & DirectStorage layering](/architecture/vfs-and-directstorage/) explains how these hooks work with Mod Organizer 2 and DirectStorage.
 
-## Step 3: Verify DX12 Overlay, Live Assets & Starter Mods
+## Step 3: check the overlay, real game files and the example mods
 
-### 1. Check Streamline, HDR10 / scRGB, and Safe-Mode (`FX-E310`)
+### 1. Check Streamline, HDR10 / scRGB, and safe mode (`FX-E310`)
 
-Inspect `streamline_detected`, `dxgi_events`, and `triage.overlay_warnings` in `recon_report.json`:
+Look at `streamline_detected`, `dxgi_events` and `triage.overlay_warnings` in `recon_report.json`:
 
-- **NVIDIA Streamline (`sl.interposer.dll`):** Confirm `CreateSwapChainForHwnd` captures the wrapped swapchain early without flickering or breaking DLSS/FSR Frame Generation.
+- **NVIDIA Streamline (`sl.interposer.dll`):** Check that `CreateSwapChainForHwnd` captures the wrapped swapchain early, with no flicker and with DLSS/FSR frame generation still working.
 - **HDR10 (`R10G10B10A2_UNORM`) / scRGB (`R16G16B16A16_FLOAT`):** Toggle HDR and resize/Alt-Tab once in-game to verify backbuffer RTV release before `ResizeBuffers` / `ResizeBuffers1`.
-- **Overlay is on by default.** Check on Day 1 that recon logs show `overlay queue bound` (the swapchain's creation queue) and `swapchain vtable hooked from game swapchain`, with AMD and with frame generation on and off. If anything conflicts, turn it off (`FX-E310`) while keeping Tier 1/2/3 mods active:
+- **Overlay is on by default.** Check on day 1 that the recon log shows `overlay queue bound` (the swapchain's creation queue) and `swapchain vtable hooked from game swapchain`, on AMD too, and with frame generation on and off. If anything conflicts, turn the overlay off (`FX-E310`). All mods keep working:
 
   ```toml
   [ui]
   overlay_enabled = false
   ```
 
-- **Late boot.** If the runtime arrives after the game created its swapchain (fallback thread or the 5 s safety net), recon logs `late boot: no swapchain creation observed; Present hooked from a probe swapchain`. Present still runs our frame work, but the overlay stays off for that swapchain because its creation queue is unknown. If you see this on the real game, record which boot path was used (`FABLEX_PROXY_BOOT`).
+- **Late boot.** If FableExt starts after the game has created its swapchain (fallback thread or the 5 s safety net), the recon log says `late boot: no swapchain creation observed; Present hooked from a probe swapchain`. Our work in `Present` still runs, but the overlay stays off for that swapchain because its creation queue is unknown. If you see this on the real game, write down which boot path was used (`FABLEX_PROXY_BOOT`).
 
-See [FX-E* Error Code Catalog](/reference/error-codes/) and [Fault Isolation & SEH Crash Bundles](/architecture/fault-isolation-and-seh/) if any runtime fault or SEH bundle (`_runtime/crash_reports/crash_report_<timestamp>.zip`) appears.
+If you get an error or a crash report (`_runtime/crash_reports/crash_report_<timestamp>.zip`), see [Error code catalog](/reference/error-codes/) and [Fault isolation & SEH crash bundles](/architecture/fault-isolation-and-seh/).
 
-### 2. Inspect Live `.bxml` & `.slt` Game Files
+### 2. Inspect real `.bxml` and `.slt` files
 
-Use `fablex inspect` directly against live archives extracted or mounted from your Fable installation:
+Use `fablex inspect` on files from your Fable install:
 
 ```bash
 # Check archive compression methods (Store / Deflate / Forza LZX 21 / encrypted 22)
@@ -148,9 +148,9 @@ fablex inspect /path/to/Fable/Media/Packages/Data.zip \
   --write-preview ./previews/Economy.patched.bxml
 ```
 
-### 3. Smoke-Test One Reference Mod per Tier (`examples/`)
+### 3. Try one example mod per tier (`examples/`)
 
-Validate, diff, and package one reference mod for each tier (Tier 1 data patches, Tier 2 Lua, Tier 3 native). The [example gallery](/examples/gallery/) lists every example; `python3 scripts/onboarding/check_examples.py` builds and runs all of them against the mock.
+Check, diff and package one example mod for each tier (Tier 1 data patches, Tier 2 Lua, Tier 3 native). The [example gallery](/examples/gallery/) lists every example, and `python3 scripts/onboarding/check_examples.py` builds them all and runs them in the mock game.
 
 ```bash
 # 1. Validate manifests, patch schemas, Lua 5.4 syntax, and ForzaTech binary headers
@@ -175,15 +175,15 @@ fablex pack examples/hero-morph-unlocker --fomod --out hero-morph-unlocker.zip
 cargo test --manifest-path examples/hero-morph-unlocker/Cargo.toml
 ```
 
-### 4. Survey the Game's Types with the Explorer
+### 4. Survey the game's types with the explorer
 
 Press **F9** (or run `types` in the console) and fill in the survey in [Game Object Explorer: release-day survey](/reference/explorer/#release-day-survey): how many RTTI types there are, whether the engine has its own type registry or reflection tables, whether the game database can serve as the data explorer, and which singletons hold the player and world. The self-test case `explorer.index` reports the type count and confirms memory reads work.
 
-## Week One: Gameplay Seams to Map
+## Week one: gameplay functions to find
 
-After the lifecycle IDs (#141), the week-one gameplay recon (#147) also looks for these seams. Each one is a place many unrelated mods want to observe or adjust, so each becomes an address-library ID candidate and, later, a core event or value pipeline. Record classes, vtables and candidate IDs only, under the usual rule: no game code, string dumps or binaries in the repo.
+After the lifecycle IDs (#141), the week-one gameplay recon (#147) also looks for the places below. Many unrelated mods want to observe or change each of them, so each one becomes a candidate for an address-library ID and, later, an event or value pipeline. Record classes, vtables and candidate IDs only. As always, no game code, string dumps or binaries go into the repo.
 
-| Seam | What to find | Who needs it |
+| Place | What to find | Who needs it |
 | :--- | :--- | :--- |
 | Damage calculation | The function that turns an attack into a final damage number, with attacker, target and damage kind | Damage multipliers, difficulty mods, god mode, combat overhauls. A [value recipe](/reference/address-library/#prices-damage-and-other-values) turns it into `fablex.pipeline("combat.damage")` |
 | Lethal transition | Where an actor goes from "damaged" to "dying", before death is final | Essential NPCs, bleed-out and revive mods, kill cams |

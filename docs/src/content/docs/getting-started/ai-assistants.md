@@ -1,11 +1,11 @@
 ---
 title: Using AI coding assistants
-description: How FableExt helps Claude Code, Codex, Cursor and other coding assistants write mods that work, and how to point yours at the right files.
+description: Which files, commands and error codes help Claude Code, Codex, Cursor and other coding assistants write a working Fable mod.
 ---
 
-Many mod authors write code with an AI coding assistant. FableExt gives the assistant the same
-things it gives you: the real API, a fast way to run the mod, and error codes it can look up. An
-assistant that uses them stops guessing function names and checks its own work.
+If you write code with an AI assistant, point it at the same things you would use yourself: the API
+reference, a fast way to run the mod, and the error codes. With those it has no need to guess
+function names, and it can check its own work.
 
 ## What a new mod already has
 
@@ -17,11 +17,11 @@ assistant that uses them stops guessing function names and checks its own work.
   `AGENTS.md` on their own.
 - **`CLAUDE.md`** points Claude Code at `AGENTS.md`.
 
-`fablex pack` leaves both out of the zip, so players never see them. Edit them freely: add your
-own conventions, or delete them if you don't use an assistant.
+`fablex pack` leaves both files out of the zip, so players never see them. Edit them however you
+like, or delete them if you don't use an assistant.
 
-For a mod made before these files existed, run `fablex new` for a throwaway mod of the same
-language and copy its `AGENTS.md` and `CLAUDE.md` across, changing the mod id.
+If your mod is older than these files, run `fablex new` to make a throwaway mod in the same
+language, copy its `AGENTS.md` and `CLAUDE.md` across, and change the mod id.
 
 ## The loop an assistant should follow
 
@@ -64,10 +64,10 @@ language and copy its `AGENTS.md` and `CLAUDE.md` across, changing the mod id.
    }
    ```
 
-   `problems` names the file, line and call stack of each script error. When a running function
-   fails, `locals` has its variables, such as `scripts/init.lua:5: target = { hp = 80 }, amount = nil`. `warnings` holds likely
-   mistakes, such as a callback with the wrong name. Add `--save-reload` when the mod stores
-   save data.
+   `problems` gives the file, line and call stack of each script error. If a function failed while
+   it was running, `locals` lists its variables, such as `scripts/init.lua:5: target = { hp = 80 },
+   amount = nil`. `warnings` lists likely mistakes, such as a callback with the wrong name. Add
+   `--save-reload` if the mod stores save data.
 
 3. **Explain the error.** Every error starts with a code. `fablex explain FX-E401` (or
    `--json`) says what it means and how to fix it. The full list is on the
@@ -75,8 +75,8 @@ language and copy its `AGENTS.md` and `CLAUDE.md` across, changing the mod id.
 
 4. **Validate before release.** `fablex check .` checks the manifest, load order and scripts.
 
-The mock game proves a mod loads and runs. It is not the real game, so a passing run does not
-show that the game reacts the same way; test in game before you publish.
+Passing in the mock game means that the mod loads and runs. The real game may still react
+differently, so test there before you publish.
 
 ## Connecting through MCP
 
@@ -87,8 +87,8 @@ Assistants that speak the Model Context Protocol can call these tools directly. 
 claude mcp add fablex -- fablex mcp
 ```
 
-It can check, unit test and run a mod in the mock game, look up the API and explain codes. It
-cannot change files, reach the real game or load a mod's native plugins.
+Through MCP, an assistant can check, unit test and run a mod in the mock game, look up the API and
+explain codes. It can't change files, reach the real game or load a mod's native plugins.
 
 ## Machine-readable references
 
@@ -101,7 +101,7 @@ cannot change files, reach the real game or load a mod's native plugins.
 | These docs as one text file | [/llms-full.txt](/llms-full.txt) (index: [/llms.txt](/llms.txt)) |
 | One page as Markdown | Add `.md` to the page address, for example `https://fablex.dev/reference/cli.md` |
 
-All of them are generated from the code, and CI fails if they drift, so they always match the
+These are all generated from the code, and CI fails if they get out of step, so they match the
 FableExt version they came with.
 
 The API JSON (`"schema": "fablex-lua-api/1"`) has four lists: `functions` (with `path`,
@@ -111,6 +111,6 @@ such as the list of hook points).
 
 ## Giving an assistant the docs
 
-If your assistant can fetch web pages, give it `https://fablex.dev/llms-full.txt`.
-It holds every page of these docs, with the tutorial code inlined. Otherwise, paste the page
-you are working from.
+If your assistant can fetch web pages, give it `https://fablex.dev/llms-full.txt`, which has every
+page of these docs with the tutorial code included. If it can't, paste in the page you are working
+from.

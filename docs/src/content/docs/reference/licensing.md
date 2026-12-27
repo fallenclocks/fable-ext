@@ -14,12 +14,12 @@ FableExt is open source under two licenses. The copyright holder is "FableExt co
 
 ## What it means for your mod
 
-**Short version: your mod is yours.** Pick any license you want, including "all rights reserved" or closed source.
+**Your mod is yours.** Pick any license you want, including "all rights reserved" or closed source.
 
 - **Lua mods, Tier 1 patch/asset mods and native plugins can use any license.** Loading into FableExt, calling its API, linking against `fablex-sdk`, including `fablex_sdk.h`, using the Lua stubs or copying code from the cookbook does not put your mod under the MPL. All of those pieces are MIT.
 - **You can require FableExt as a dependency** on Nexus without any license obligations.
 - **You can bundle FableExt's unmodified binaries** in a modpack or collection. Keep the license files and `THIRD-PARTY-NOTICES.html` with them. Linking to the Nexus page is still better, so players get updates.
-- **If you distribute a modified FableExt file** (for example a patched `fablex_core.dll`), you must make the source of the FableExt files you changed available under the MPL-2.0. New files you add can use any license. Please send fixes upstream instead of forking the runtime: one shared core is the point of FableExt.
+- **If you distribute a modified FableExt file** (for example a patched `fablex_core.dll`), you must make the source of the FableExt files you changed available under the MPL-2.0. New files you add can use any license. Please send fixes to us instead of forking the runtime, so that mods can keep relying on one shared version.
 - The `license` field in a mod's `manifest.json` is your mod's own license. `fablex new` fills in `MIT OR Apache-2.0` as a starting point; change it to whatever you want.
 
 ## Contributing

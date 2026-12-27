@@ -1,9 +1,9 @@
 ---
-title: "New Items and Files"
+title: "New items and files"
 description: How mods add new items and new files next to the game's own, with namespaced IDs, stable engine numbers and conflict reports.
 ---
 
-FableExt lets a mod **add** things to the game, not only replace them: a brand-new sword next to the originals, with its own mesh and icon. Core owns the parts every such mod needs, so no two frameworks invent their own:
+A mod can **add** things to the game as well as replace them, for example a new sword next to the originals, with its own mesh and icon. FableExt handles the parts that every such mod needs, so that frameworks don't each invent their own:
 
 - **New files** in a per-mod folder, so two mods can never ship the same new file.
 - **Content records** with IDs of the form `<mod_id>:<name>`, so two mods can never declare the same item.
@@ -11,7 +11,7 @@ FableExt lets a mod **add** things to the game, not only replace them: a brand-n
 - **Conflict reports** in `fablex check`, which MO2 and Vortex show.
 
 :::caution[Waiting on the game]
-Until the game's item table is mapped, new items are checked, listed by `fablex.content` and created in the mock game (`fablex run`), but not created in the real game: capability `content.items` is off and the runtime logs `FX-I247`. Write and test mods now; they start working when FableExt maps the game.
+Until we have mapped the game's item table, new items are checked, listed by `fablex.content` and created in the mock game (`fablex run`), but not in the real game. Capability `content.items` is off there and the runtime logs `FX-I247`. You can write and test your mod now, and its items will appear in the game once the table is mapped.
 :::
 
 ## Mod layout
@@ -89,8 +89,8 @@ my_retexture/assets/fablex_content/my_mod/ui/flame_sword_icon.dds
 The game names content by engine numbers, while mods and saves use full namespaced IDs:
 
 1. **Frozen ID grammar.** Every ID has the form `<mod_id>:<name>` (base-game content uses `fable:<name>`), up to 128 bytes total: lowercase ASCII letters, digits, `_` and `-` in the namespace, plus `.` and `/` in the name, starting with a letter or digit. A mod may only declare IDs in its own namespace (`FX-E241`).
-2. **Global uniqueness across kinds.** A full ID is unique across every content kind (items, world flags, and future kinds); the ledger stores the kind beside the ID so APIs taking an ID never need a separate kind argument.
-3. **Engine numbers stay internal.** Engine numbers never leave the ledger and the bridge. Co-saves, parked data, patches, settings, and cross-mod messages always store full namespaced IDs, and no stable Lua or native API returns a raw content number.
+2. **Unique across kinds.** A full ID is unique across every content kind (items, world flags, and future kinds). The ledger stores the kind beside the ID, so functions that take an ID don't need a separate kind argument.
+3. **Engine numbers stay internal.** Only the ledger and the bridge use engine numbers. Co-saves, parked data, patches, settings, and cross-mod messages always store full namespaced IDs, and no stable Lua or native API returns a raw content number.
 
 FableExt picks each new item's number from its full ID (a hash into a range reserved for mod content), so the same ID gets the same number on every PC and in any load order. A collision moves to the next free number and is written to `FableExtMods/_runtime/content_ids.json`, so a number never changes once given.
 
@@ -110,9 +110,9 @@ end
 
 New items work everywhere item IDs do, for example `fablex.inventory.add_item("my_mod:flame_sword", 1)`, once `fablex.content.is_available()` is true.
 
-## What core does not do
+## What FableExt leaves to other mods
 
-Stats, prices, shop stock, loot tables and crafting recipes are gameplay design, not plumbing. They belong to framework mods built on FableExt that read `ext` keys, so they can change with the game without risking core's [stability promise](/reference/stability/).
+Stats, prices, shop stock, loot tables and crafting recipes are gameplay design. They belong in framework mods that read `ext` keys. Those can change with the game without affecting FableExt's [stability promise](/reference/stability/).
 
 ## Codes
 

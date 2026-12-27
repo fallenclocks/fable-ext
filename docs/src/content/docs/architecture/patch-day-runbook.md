@@ -1,9 +1,9 @@
 ---
-title: Patch-Day Runbook
-description: What happens when Fable updates, from the Steam download to a released ID table, with a script, a repair engine and an AI agent doing the work and a maintainer approving it.
+title: Patch-day runbook
+description: What maintainers do when Fable updates, from the Steam download to a released ID table, and what the script, the repair step and the AI agent do for them.
 ---
 
-When Fable updates, function addresses move. Most FableExt IDs survive on their own because every ID has fallback signatures, and players whose build is not in the table get a clear "game updated" message instead of a crash. Patch day is how the table catches up: one script on the maintainer's PC turns the new build into a pull request, and merging it releases the table to players.
+When Fable updates, function addresses move. Most FableExt IDs are still found because every ID has fallback signatures, and players whose build is not in the table get a "game updated" message. On patch day we bring the table up to date. A script on the maintainer's PC turns the new build into a pull request, and merging it releases the table to players.
 
 ```
 Steam updates the game
@@ -15,14 +15,14 @@ Steam updates the game
   -> players: install the new table from Nexus or the GitHub release
 ```
 
-Nothing reaches players without the maintainer's merge. No game file ever enters the repository, a CI artifact or a log: the EXEs are read in place, and the previous build's EXE is kept in a local folder outside the repository.
+Players only get a table after a maintainer merges it. No game file enters the repository, a CI artifact or a log. The script reads the EXEs in place and keeps the previous build's EXE in a local folder outside the repository.
 
 ## What each step does
 
 | Step | Who | What |
 | :-- | :-- | :-- |
 | Regenerate | `fablex addrlib patch` | Rescans every ID with its signatures on the new build and diffs against the last known build. |
-| Check | `fablex addrlib patch` | Every ID that resolved: do all its signatures agree, and does a function ID still land on a function start? A signature that still matches but lands somewhere else is the dangerous case, because nothing fails until a hook crashes. When only the distance to the function start changed a little, the scan corrects it from the exception directory. Anything else that misses a function start counts as broken, and IDs whose signatures disagree are marked **suspect**. |
+| Check | `fablex addrlib patch` | For every ID that was found: do all its signatures agree, and is a function ID still at the start of a function? The dangerous case is a signature that still matches but in the wrong place, because nothing fails until a hook crashes. When only the distance to the function start changed a little, the scan corrects it from the exception directory. Anything else that misses a function start counts as broken, and IDs whose signatures disagree are marked **suspect**. |
 | Repair | `fablex addrlib patch` | Every broken or suspect ID is looked for on the new build by comparing it with the previous build: pieces of the old function body (with relocations wildcarded), the strings it used, and the shift of the IDs around it. Candidates are scored on body similarity, size, shared strings and agreement with neighbors. Fresh signatures are built for the best ones and checked to resolve back. |
 | Apply | `fablex addrlib patch` | Repairs with **high** confidence (score of 85 or more, at least 10 points clear of the runner-up, body at least 50% similar, and no near-copy of the function in the previous build) are applied to broken IDs automatically. Suspect IDs are never changed automatically. |
 | Cross-check | `sledgehammer-discover` (optional) | When Sledgehammer's developer tool is found, matches every function of the two builds and carries every registry by key or by handler (`match-builds --carry-registries`). **Report only**: it never changes the table. Its counts go into the pull request and its reports into the run folder, where the agent can use them as a second opinion. |
@@ -34,9 +34,9 @@ Nothing reaches players without the maintainer's merge. No game file ever enters
 
 1. A clone of the repository, [Rust](https://rustup.rs), and the GitHub CLI signed in (`gh auth login`) with push access.
 2. Optional, for the agent step: the [Claude Code CLI](https://code.claude.com/docs/en/overview) installed and signed in. `patch-day.ps1 -Agent auto` (the default) uses it when `claude` is on `PATH`; `-AgentModel opus` picks a model. Without it, the pull request lists the IDs that need review.
-3. On Feb 18, after the first table for the launch build is merged, run `scripts\patchday\Run-PatchDay.cmd` once. It finds the build already in the table, saves its EXE to `%LOCALAPPDATA%\FableExt\patchday\builds\<sha256>\` and stops. **That saved EXE is what makes repairs work on the first patch**: without it, only the neighbors' shift is available and nothing is applied automatically.
+3. On Feb 18, after the first table for the launch build is merged, run `scripts\patchday\Run-PatchDay.cmd` once. It finds the build already in the table, saves its EXE to `%LOCALAPPDATA%\FableExt\patchday\builds\<sha256>\` and stops. **The first patch needs that saved EXE for repairs.** Without it, only the shift of the neighboring IDs is available and nothing is applied automatically.
 4. Optional, for the cross-check: unpack Sledgehammer's self-test bundle next to the clone (`..\sledgehammer-selftest`), or set `SLEDGEHAMMER_DISCOVER` to its `tools\sledgehammer-discover.exe`, or pass `-Discover <path>`. `-Discover none` skips it. Registry carry needs a Sledgehammer build whose `sledgehammer-discover --help` lists `--carry-registries`; an older tool still gives the function match counts.
-5. To run unattended, register the self-hosted runner described in the [Day-One Checklist](/architecture/fable-day-one/) and set the repository variable `PATCHDAY_AGENT` (`claude` or `none`). The **Address library regeneration** workflow detects a new Steam build and runs the same script. Keep the runner's baseline folder with `FABLE_PATCHDAY_STORE` if it should not use `%LOCALAPPDATA%`.
+5. To run unattended, register the self-hosted runner described in the [Day-one checklist](/architecture/fable-day-one/) and set the repository variable `PATCHDAY_AGENT` (`claude` or `none`). The **Address library regeneration** workflow detects a new Steam build and runs the same script. Keep the runner's baseline folder with `FABLE_PATCHDAY_STORE` if it should not use `%LOCALAPPDATA%`.
 
 ## On patch day
 
@@ -60,7 +60,7 @@ Nothing reaches players without the maintainer's merge. No game file ever enters
 
 If a new table is not enough because FableExt itself is broken on the new build, use the [hotfix path](#hotfix-when-fableext-itself-is-broken) below.
 
-If an optional ID cannot be fixed today, merging without it is fine: the build entry simply has no offset for it, the runtime tries its signatures, and only mods that need that ID are blocked, with a message naming it.
+If an optional ID can't be fixed today, you can merge without it. The build entry then has no offset for it and the runtime tries its signatures. Only mods that need that ID are blocked, with a message naming it.
 
 ## Hotfix: when FableExt itself is broken
 
@@ -92,13 +92,13 @@ Exit codes: 0 nothing needs review, 2 something does, anything else an error.
 
 ## The agent
 
-The agent step is plain Claude Code in print mode, started by the script with a narrow tool list:
+The agent step is Claude Code in print mode, started by the script with a short list of allowed tools:
 
 - tools: `Bash`, `Read`, `Write`, `Glob`, `Grep`; Bash pre-approved only for `fablex addrlib find` and `fablex addrlib patch` (never with `--write`); Write pre-approved only for `accept.txt` and `agent-notes.md` in the run folder;
 - the brief, [`scripts/patchday/AGENT.md`](https://github.com/fallenclocks/fable-ext/blob/main/scripts/patchday/AGENT.md), tells it how to decide each status and to leave an ID out rather than guess;
 - `agent-notes.md` is checked for hex dumps and disassembly before it goes into the pull request; the full transcript stays in the run folder (`agent-transcript.local.txt`).
 
-The agent proposes; the maintainer merges. Any other agent that can run commands can follow the same brief.
+The agent only proposes changes, and the maintainer merges them. Any other agent that can run commands can follow the same brief.
 
 ## The drill
 

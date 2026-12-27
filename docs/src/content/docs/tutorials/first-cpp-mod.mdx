@@ -6,19 +6,18 @@ description: Make, run and package a native FableExt plugin in C++ with CMake in
 import { Code, Aside } from '@astrojs/starlight/components';
 import pluginCpp from '../../../../../examples/first-cpp-mod/src/plugin.cpp?raw';
 
-You will make **Milestone Herald**: a native plugin that counts frames and play time and
-announces play time to other mods as an event, with a setting players can change. It uses
-`fablex.hpp`, a small header-only C++ wrapper over the C API in `fablex_sdk.h`. (Plain C,
-or any language that can export a C function, works with `fablex_sdk.h` directly; see the
-last section.)
+You will make **Milestone Herald**, a native plugin that counts frames and play time and announces
+play time to other mods as an event. Players can change how often it does that. The plugin uses
+`fablex.hpp`, a small header-only C++ wrapper over the C API in `fablex_sdk.h`. (If you would rather
+use plain C, or another language that can export a C function, you can use `fablex_sdk.h` directly.
+See the last section.)
 
 **You need:** the [FableExt tools](/tutorials/#the-tools), CMake 3.16 or newer, and a C++17
 compiler: Visual Studio 2022 (or its Build Tools) on Windows, GCC or Clang elsewhere.
 
 <Aside>
-  Most mods are quicker to write in [Lua](/tutorials/first-lua-mod/). Reach for a native
-  plugin when you need to hook game functions, do heavy work every frame, or reuse a
-  native library.
+  Most mods are quicker to write in [Lua](/tutorials/first-lua-mod/). Choose a native plugin when
+  you need to hook game functions, do heavy work every frame, or reuse a native library.
 </Aside>
 
 ## 1. Create and build the plugin
@@ -54,8 +53,10 @@ fablex run .
   PASS
 ```
 
-On Windows the library is `first_cpp_mod.dll` and the plugin line names it; the `.so` above is what Linux builds. `fablex run` found the library in `build/` (Visual Studio puts it in `build/Debug/`, which
-works too), loaded it into a mock game and called your callbacks the way the game does.
+On Windows the library is `first_cpp_mod.dll`, and the plugin line shows that name instead of the
+Linux `.so` above. `fablex run` found the library in `build/` (Visual Studio puts it in
+`build/Debug/`, which works too), loaded it into a mock game and called your callbacks the way the
+game does.
 
 ## 3. Write the plugin
 
@@ -84,29 +85,24 @@ cmake --build build && fablex run .
   PASS
 ```
 
-How it fits together:
+Here is what each part does:
 
 - **`FABLEX_PLUGIN(Herald, "first-cpp-mod")`** writes `fablex_plugin_entry`, the one
   function FableExt looks up in your DLL. It checks the host's ABI version and makes one
   `Herald`. The mod ID must match `manifest.json`.
-- **`fablex::Plugin`** has a method per moment in the game: `on_register`,
-  `on_world_pre_init`, `on_world_ready` (after each save the player loads), `on_tick` (every
-  frame, with the frame time) and `on_unload`. Override the ones you need. Keep state in your
-  class. The mock game calls `on_unload` at the end, but closing the real game does not, so
-  save data as you go. To do something when the player closes the game, subscribe to the
-  `fablex.game.closing` event.
+- **`fablex::Plugin`** has a method for each moment in the game: `on_register`, `on_world_pre_init`,
+  `on_world_ready` (after each save the player loads), `on_tick` (every frame, with the frame time)
+  and `on_unload`. Override the ones you need, and keep your state in the class. The mock game calls
+  `on_unload` at the end, but closing the real game does not, so save data as you go. To do
+  something when the player closes the game, subscribe to the `fablex.game.closing` event.
 - **`host()`** is a `fablex::Host`: `info`/`warn`/`error` log lines, `emit` and `subscribe`
   for events (any Lua or native mod can listen), `config_int`/`config_float`/`config_bool`/`config_value`
   for flat settings (`config_toml()` gives the whole file), `cosave_get`/`cosave_set` for
   data kept with the save, and `resolve_id` for game code. It stays valid until `on_unload`
   returns.
-- **Tolerant of older hosts, not of other ABI versions:** each `Host` call first checks
-  that the running FableExt has that function, so a call your FableExt does not offer
-  gets a clean "not found" instead of a crash. This does not make a build portable across
-  ABI versions: a FableExt older than your headers refuses the plugin, and so does a newer
-  FableExt whose supported ABI range no longer includes yours (both `FX-E108`); then you
-  rebuild against its headers. An exception thrown from a callback is caught
-  and written to the log as an error of your mod; it never reaches the game.
+- **FableExt versions:** before each call, `Host` checks that the running FableExt has that function. If it doesn't, you get "not found" instead of a crash. ABI versions are a separate matter. A FableExt older than your headers refuses the plugin, and so does a newer one that no longer supports your ABI version (both `FX-E108`). In that case, rebuild against its headers.
+- **Exceptions** thrown from a callback are caught and written to the log as an error of your
+  mod. They never reach the game.
 
 Change `announce_every_seconds` in `FableExtMods/_config/first-cpp-mod.toml` (or pass
 `--config-dir` to `fablex run`) to see the setting take effect.
@@ -120,14 +116,14 @@ Change `announce_every_seconds` in `FableExtMods/_config/first-cpp-mod.toml` (or
 
 ### Without the wrapper
 
-`fablex.hpp` is optional: it only calls the C API in `fablex_sdk.h`. In C, or to see what
-it does, export `fablex_plugin_entry` yourself, check `host->abi_major` and
-`host->struct_size`, fill in `FablexPluginVTable` (callbacks, `mod_id`, and a `plugin_ctx`
-pointer passed back to each callback), and keep the `FablexHostApi` pointer from
-`on_register`. Strings cross as `FablexStr` (pointer and length, UTF-8, no terminator).
-The same two headers are in `sdk-types/` of the SDK zip; add that folder to
-`target_include_directories` in `CMakeLists.txt` if you build outside a scaffolded mod.
-The [ABI reference](/reference/abi-sdk-lua/) has the details.
+You don't have to use `fablex.hpp`, since all it does is call the C API in `fablex_sdk.h`. To do the
+same in C, export `fablex_plugin_entry` yourself, check `host->abi_major` and `host->struct_size`,
+fill in `FablexPluginVTable` (callbacks, `mod_id`, and a `plugin_ctx` pointer passed back to each
+callback), and keep the `FablexHostApi` pointer from `on_register`. Strings are passed as
+`FablexStr` (pointer and length, UTF-8, no terminator). The same two headers are in `sdk-types/` of
+the SDK zip. If you build outside a mod made by `fablex new`, add that folder to
+`target_include_directories` in `CMakeLists.txt`. The [ABI reference](/reference/abi-sdk-lua/) has
+the details.
 
 ## 4. Try it in the game
 

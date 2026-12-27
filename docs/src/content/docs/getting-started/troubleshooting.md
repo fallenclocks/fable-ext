@@ -1,9 +1,9 @@
 ---
 title: Troubleshooting (for players)
-description: Run fablex doctor to find out why FableExt or a mod is not working, and what every FX code means in plain words.
+description: Run fablex doctor to find out why FableExt or a mod is not working, and look up what an FX code means.
 ---
 
-Something not working? Run the **doctor** first. It checks your install and tells you, in plain words, what is wrong and how to fix it. By default it creates `FableExtMods/_config/fablex.toml` if missing and preserves your edits. Run `fablex doctor --read-only` to check without writing files. The doctor never starts the game or sends data anywhere.
+If something isn't working, run the **doctor** first. It checks your install and tells you what is wrong and how to fix it. It never starts the game or sends data anywhere. If `FableExtMods/_config/fablex.toml` is missing, the doctor creates it, and it leaves your own edits alone. To check without writing any files, run `fablex doctor --read-only`.
 
 ## Run the doctor
 
@@ -27,28 +27,28 @@ Each line starts with `[ OK ]`, `[INFO]`, `[WARN]` or `[FAIL]`. Fix the `[FAIL]`
 | Write access | FableExt can create files in its own folder. If it can't, it doesn't start and can't write a log. |
 | Settings | `_config/fablex.toml` parses (`FX-W005`) and isn't called `fablex.toml.txt`, the kill switch is off (`FX-E501`), `boot.allowed_exes` includes the game, test settings are off. |
 | Game version | Your game `.exe` is listed in FableExt's game-code table: the newer of `_bin/fablex-ids.bundled.json` (comes with FableExt) and `_bin/fablex-ids.json` (the separate ID table download). It says which one is in use, and names an older separate table that is being ignored. If your game is not listed, install the ID table for your game version or update FableExt (`FX-E302`, `FX-E304`). |
-| Other wrappers | ReShade, `dxgi.dll`, `dinput8.dll`, `.asi` loaders and anti-cheat files, which are fine but worth knowing about when the game crashes on start. |
+| Other wrappers | ReShade, `dxgi.dll`, `dinput8.dll`, `.asi` loaders and anti-cheat files. These are usually fine, but they can be the reason when the game crashes on start. |
 | Mod folders | Mods unpacked one folder too deep, mods that are still a zip, two folders for the same mod, mod files dropped straight into `FableExtMods`, or mods put in the game folder instead of `FableExtMods`. |
 | Mod manager | Files Vortex says it deployed that are now gone, and Mod Organizer 2 mods that only exist when the game is started from MO2. |
 | Load order | Installed mods that `fablex_load_order.json` doesn't list: the game skips them. |
-| Mods | The same checks as `fablex check`, without the mods you switched off: missing requirements, conflicts, wrong game version, with plain-language help for each code. |
+| Mods | The same checks as `fablex check`, without the mods you switched off: missing requirements, conflicts and wrong game version, with help for each code. |
 | Native mods | Lists the installed mods that ship DLLs and checks their PE64 import tables for missing helper DLLs or Visual C++ redistributable dependencies (`FX-E406`). Native mods run with full access to your PC, unlike Lua mods (see the [Player FAQ](/getting-started/faq/#are-native-mods-as-safe-as-lua-mods)). |
 | Co-saves | Saves that changed without their co-save, usually because Steam Cloud brought them from another PC (see the [Player FAQ](/getting-started/faq/#does-steam-cloud-sync-my-mod-data)). |
-| Boot status | Reads `_runtime/logs/proxy_boot.txt` and `_runtime/logs/last_boot.json`: detects when `version.dll` ran but `fablex_core.dll` failed to start (explaining Windows errors 126, 5, 225, 4551 in plain words) and reports when the automatic boot-loop guard skipped native plugins (`FX-W080`). |
+| Boot status | Reads `_runtime/logs/proxy_boot.txt` and `_runtime/logs/last_boot.json`. It can tell when `version.dll` ran but `fablex_core.dll` failed to start (and explains Windows errors 126, 5, 225 and 4551), and when the automatic boot-loop guard skipped native plugins (`FX-W080`). |
 | Last game start | Reads `_runtime/logs/fablex.jsonl`: how far FableExt got and which problems it logged. No log at all usually means FableExt never loaded. |
 | Crash reports | Recent `crash_report_*.zip` files and which mod each one blames. |
 
 ### Safe modes and the boot-loop guard
 
-FableExt has two separate safe modes so you can isolate overlay issues and mod crashes independently:
+FableExt has two safe modes, one for problems with mods and one for problems with the overlay:
 
-- **Start without mods (`[boot] safe_mode` / `safe_mode_once`):** Create an empty file named `safe_mode_once` in `FableExtMods/_config/` (or double-click **`FableExtMods\Start-FableExt-SafeMode.cmd`** if you installed the optional Diagnostics add-on) to start your **next** launch with zero mods loaded (`FX-W081`); the launch after that loads your mods normally again. To keep it on across launches, set `safe_mode = "no_mods"` (zero mods) or `safe_mode = "no_native"` (Lua and data mods only, no native DLL plugins) under `[boot]` in `FableExtMods/_config/fablex.toml`.
-- **Automatic boot-loop guard (`FX-W080`):** If two consecutive starts crash or exit before the first frame finishes with mods loaded, the third start automatically switches to `no_native` (skipping native DLL plugins) so you can reach the game and run `fablex doctor`. If that start does not finish either, the fourth runs with zero mods and without the in-game overlay, and a Windows message says so. One healthy start clears the guard automatically.
-- **Overlay safe mode (`FABLEX_SAFE_MODE=1` or `--mode safe-mode`):** Turns off only the DX12 ImGui overlay (`FX-E310`). Mods still load and run normally.
+- **Start without mods (`[boot] safe_mode` / `safe_mode_once`):** create an empty file named `safe_mode_once` in `FableExtMods/_config/` (or double-click **`FableExtMods\Start-FableExt-SafeMode.cmd`** if you installed the optional Diagnostics add-on). The **next** start then loads no mods (`FX-W081`), and the one after that loads them again. To stay in safe mode, set `safe_mode = "no_mods"` (no mods at all) or `safe_mode = "no_native"` (Lua and data mods only, no native DLL plugins) under `[boot]` in `FableExtMods/_config/fablex.toml`.
+- **Automatic boot-loop guard (`FX-W080`):** if the game crashes or exits twice in a row before the first frame finishes with mods loaded, the third start skips native DLL plugins (`no_native`), so you can reach the game and run `fablex doctor`. If that start does not finish either, the fourth runs without mods and without the in-game overlay, and a Windows message tells you so. One healthy start clears the guard.
+- **Overlay safe mode (`FABLEX_SAFE_MODE=1` or `--mode safe-mode`):** turns off only the DX12 ImGui overlay (`FX-E310`). Mods still load and run normally.
 
 ### Asking for help
 
-No doctor handy, or helping someone else? Drop their `fablex.jsonl`, `proxy_boot.txt` or crash report on [Read a log](/getting-started/read-a-log/): it shows the same findings in your browser.
+If you can't run the doctor, or you are helping someone else, drop the `fablex.jsonl`, `proxy_boot.txt` or crash report on [Read a log](/getting-started/read-a-log/). It shows the same findings in your browser.
 
 Attach `FableExtMods/_runtime/logs/fablex.jsonl`, plus the newest `crash_report_*.zip` if there is one ([what is in it](/getting-started/faq/#what-is-in-a-crash-report)), to your bug report on the mod's Nexus page. If the zip has a `crash.dmp`, delete it from the zip before you post it anywhere public.
 
@@ -64,7 +64,7 @@ If `FX-W060` reports that the recovery marker cannot be verified, use a separate
 
 ## What the codes mean
 
-Every FableExt message carries a code such as `FX-E304`. Run `fablex explain FX-E304` for the same text as below. Mod authors: the technical details are in the [error code catalog](/reference/error-codes/).
+Every FableExt message has a code such as `FX-E304`. `fablex explain FX-E304` prints the same text as below. If you make mods, the [error code catalog](/reference/error-codes/) has the technical details.
 
 <!-- BEGIN GENERATED: fablex explain --all --markdown -->
 

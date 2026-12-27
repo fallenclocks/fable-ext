@@ -1,31 +1,31 @@
 ---
-title: Fault Isolation & SEH Crash Bundles
-description: How FableExt suspends and quarantines faulty Tier 2 Lua mods, attributes Tier 3 native SEH hardware faults, rolls back boot failures, and writes crash report zips.
+title: Fault isolation & SEH crash bundles
+description: What FableExt does when a Lua mod fails, a native plugin crashes or a start-up step goes wrong, and what is in a crash report.
 ---
 
-FableExt separates recoverable scripting faults from non-recoverable native hardware faults so players get actionable attribution instead of silent crashes or corrupted saves.
+A Lua error can be contained, so FableExt drops the call or stops the mod and the game goes on. A crash in native code can't, so FableExt writes a report that names the mod it was running and lets the game close.
 
-## 1. Tier 2 Lua 5.4 Supervision and Quarantine (`FX-E401`, `FX-E402`, `FX-W430`)
+## 1. Lua mods: strikes, suspension and quarantine (`FX-E401`, `FX-E402`, `FX-W430`)
 
-- Each Tier 2 mod executes inside its own `mlua::Lua` 5.4 VM. `io`, `os`, `debug`, `dofile`, `loadfile`, `package.loadlib` and `package.searchpath` are removed, and `require` only finds modules inside the mod's own `scripts/` folder.
-- `Lua::set_memory_limit` and `HookTriggers::every_nth_instruction` enforce deterministic RAM and CPU step budgets.
-- The instruction hook cannot interrupt C functions, so `string.find`, `string.match`, `string.gmatch` and `string.gsub` run on a budgeted port of the Lua 5.4 pattern matcher that charges every matcher step to the same per-call instruction quota. A pathological pattern ends in `FX-E402` instead of freezing the game thread. Results are identical to stock Lua 5.4 (checked by a differential test over several thousand cases).
-- Each mod has its own supervisor (`fablex-script/src/frame.rs`). A runtime error (`FX-E401`), a per-frame overrun (`FX-W410`), a refused host call or a run over `lua_limits.max_run_ms` is a strike: the call is dropped and the mod keeps running. Three strikes in the rolling window suspend the mod with exponential backoff (`FX-W430`, then `FX-I430` on resume); after `max_suspensions` it is quarantined. A memory or per-call instruction limit trip (`FX-E402`) quarantines at once. Native plugins get the same supervision, suspended or quarantined without `FreeLibrary`. The thresholds are `[supervisor]` in [`fablex.toml`](/reference/runtime-config/); the mod-author view is [Strikes, suspension and quarantine](/cookbook/tier2-lua-scripting/#strikes-suspension-and-quarantine).
-- Quarantine detaches everything the mod registered (callbacks, timers, pipeline handlers, contracts, hooks, leases) while other mods and Fable continue uninterrupted; tests check that no registry keeps a trace of it. Co-save data is kept.
+- Each Lua mod runs in its own `mlua::Lua` 5.4 VM. `io`, `os`, `debug`, `dofile`, `loadfile`, `package.loadlib` and `package.searchpath` are removed, and `require` only finds modules inside the mod's own `scripts/` folder.
+- `Lua::set_memory_limit` and `HookTriggers::every_nth_instruction` enforce the memory and instruction limits.
+- The instruction hook can't interrupt C functions. For that reason `string.find`, `string.match`, `string.gmatch` and `string.gsub` run on our own port of the Lua 5.4 pattern matcher, which counts every matcher step against the same per-call instruction limit. A pattern that would run almost forever ends in `FX-E402` and the game doesn't freeze. Results are the same as in stock Lua 5.4, and a test compares several thousand cases.
+- Each mod has its own supervisor (`fablex-script/src/frame.rs`). A runtime error (`FX-E401`), a per-frame overrun (`FX-W410`), a refused host call or a run over `lua_limits.max_run_ms` is a strike: the call is dropped and the mod keeps running. Three strikes in the rolling window suspend the mod (`FX-W430`, then `FX-I430` when it resumes), for longer each time. After `max_suspensions` it is quarantined. Going over the memory limit or the per-call instruction limit (`FX-E402`) quarantines it at once. Native plugins are supervised the same way, but their DLL stays loaded (no `FreeLibrary`). The thresholds are in `[supervisor]` in [`fablex.toml`](/reference/runtime-config/). Mod authors can read [Strikes, suspension and quarantine](/cookbook/tier2-lua-scripting/#strikes-suspension-and-quarantine).
+- Quarantine removes everything the mod registered (callbacks, timers, pipeline handlers, contracts, hooks, leases). The game and the other mods keep running, and tests check that no registry keeps a trace of the mod. Its co-save data is kept.
 
-## 2. Static `ArcSwap` Hook Multiplexers & Rollback (`FX-E407`)
+## 2. Hooks and boot rollback (`FX-E407`)
 
-Inline engine detours (`sledgehammer-hook` by default, MinHook directly with `[core] runtime = "fablex"`) are installed **once** at startup and dispatch through lock-free `arc-swap::ArcSwap` callback chains. Hot-reload, quarantine, and transactional boot rollback (`FX-E407`) swap the list of callbacks in one step. They never unpatch live machine code or call `FreeLibrary` on active threads.
+Hooks on game functions (`sledgehammer-hook` by default, MinHook directly with `[core] runtime = "fablex"`) are installed **once** at start-up. Each one calls a list of callbacks held in an `arc-swap::ArcSwap`, which can be read without a lock. Hot reload, quarantine and boot rollback (`FX-E407`) swap that list in one step. They don't change the game's code again, and they don't call `FreeLibrary` while threads may be running in the DLL.
 
-## 3. Tier 3 C SEH Attribution & Crash Bundles (`FX-E405`)
+## 3. Native plugins: SEH attribution and crash bundles (`FX-E405`)
 
-Every FFI call from `fablex-stage` into a Tier 3 DLL executes through a compact C `__try` / `__except` shim:
+Every call from `fablex-stage` into a native plugin goes through a small C `__try` / `__except` wrapper:
 
-- Logical errors (`FablexStatus::Err*`) are logged cleanly (`FX-E406`) without crashing the game.
-- Hardware exceptions (`STATUS_ACCESS_VIOLATION`, etc.) record the active `mod_id` and callback site into shared memory with **zero heap allocations**, trigger crash capture, and return `EXCEPTION_CONTINUE_SEARCH` so corrupted process state fails fast instead of corrupting saves.
-- Both runtimes also write per-thread **breadcrumbs** (every crossing between the game, the core and a mod: pipelines, file overrides, gameplay writes, Lua and native calls, actuators) into a lock-free shared-memory arena.
-- **Built-in in-process crash handler (always present in `fablex_core.dll`, no `.exe` required):** when the optional `fablex-crashwatch.exe` is not installed (such as in the DLL-only player runtime), `fablex_core.dll` writes a standard uncompressed `FableExtMods/_runtime/crash_reports/crash_report_<timestamp>.zip` directly from the exception filter using pre-allocated buffers and raw Win32 file I/O (zero heap allocations, zero locks). It contains `SUMMARY.txt` (blamed mod, faulting `module+0xOFFSET`, stack trace, recent logs), `attribution.json` (`capture_mode: "in_process"`), `load_order.json`, `mod_graph.json`, `domains.json`, `environment.json`, and `recent_logs.jsonl` — with no `crash.dmp` memory dump, so it is safe to share directly.
-- **Optional out-of-process crash watcher (`fablex-crashwatch.exe` from `win64-diagnostics.zip`):** when present next to `fablex_core.dll`, both runtimes automatically upgrade to out-of-process capture. `fablex-crashwatch.exe` reads the pre-allocated lock-free 250-event shared-memory log ring buffer and breadcrumb arena, captures a minidump via `MiniDumpWriteDump` (`ClientPointers = TRUE`), and packs `FableExtMods/_runtime/crash_reports/crash_report_<timestamp>.zip` containing:
+- Errors that the plugin returns (`FablexStatus::Err*`) are logged (`FX-E406`), and the game goes on.
+- A hardware exception (`STATUS_ACCESS_VIOLATION` and similar) writes the active `mod_id` and callback to shared memory **without allocating on the heap**, starts the crash capture and returns `EXCEPTION_CONTINUE_SEARCH`. The game then closes right away, so a damaged process can't go on to damage a save.
+- Both runtimes also write per-thread **breadcrumbs** to a lock-free area of shared memory: every step between the game, FableExt and a mod (pipelines, file overrides, gameplay writes, Lua and native calls, actuators).
+- **Built-in crash handler (always part of `fablex_core.dll`):** when the optional `fablex-crashwatch.exe` is not installed, `fablex_core.dll` writes `FableExtMods/_runtime/crash_reports/crash_report_<timestamp>.zip` itself, from the exception filter. It uses buffers allocated in advance and plain Win32 file calls, with no heap allocations and no locks. The zip contains `SUMMARY.txt` (blamed mod, faulting `module+0xOFFSET`, stack trace, recent logs), `attribution.json` (`capture_mode: "in_process"`), `load_order.json`, `mod_graph.json`, `domains.json`, `environment.json`, and `recent_logs.jsonl`. It has no `crash.dmp`, so it holds none of the game's memory.
+- **Optional crash watcher (`fablex-crashwatch.exe` from `win64-diagnostics.zip`):** when it is next to `fablex_core.dll`, both runtimes let it capture the crash from outside the game. `fablex-crashwatch.exe` reads the last 250 log events and the breadcrumbs from shared memory, takes a minidump with `MiniDumpWriteDump` (`ClientPointers = TRUE`), and writes `FableExtMods/_runtime/crash_reports/crash_report_<timestamp>.zip` with:
   - `crash.dmp`
   - `attribution.json` (naming the attributed `mod_id` and `FX-E405`)
   - `causal.json` (`fablex.causal-summary/1`: the exception, the faulting module, and suspect mods ranked by how closely their breadcrumbs lead to the crash, with a plain note when no mod was near it)
@@ -33,6 +33,6 @@ Every FFI call from `fablex-stage` into a Tier 3 DLL executes through a compact 
   - `load_order.json`, `mod_graph.json`, `domains.json`, `environment.json`
   - `recent_logs.jsonl` (last 250 structured log events)
 
-  On the default runtime, Sledgehammer's crash watcher packs the bundle and calls FableExt's hook first (or triggers the same allocation-free in-process fallback when `fablex-crashwatch.exe` is absent). The MO2 plugin's diagnose view, `fablex doctor`, and the web log reader handle both runtimes' and both capture modes' `crash_report_*.zip` bundles seamlessly.
+  On the default runtime, Sledgehammer's crash watcher packs the bundle and calls FableExt's hook first (or uses the same built-in handler when `fablex-crashwatch.exe` is missing). The MO2 plugin's diagnose view, `fablex doctor` and the web log reader can read every kind of `crash_report_*.zip`.
 
-  When `crash.dmp` is present (out-of-process mode), it holds parts of the game's memory. See [What is in a crash report?](/getting-started/faq/#what-is-in-a-crash-report) for what players should know before sharing it.
+  A `crash.dmp` (crash watcher only) holds parts of the game's memory. See [What is in a crash report?](/getting-started/faq/#what-is-in-a-crash-report) for what players should know before sharing it.

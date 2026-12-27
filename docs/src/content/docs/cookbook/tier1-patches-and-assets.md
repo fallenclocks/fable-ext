@@ -8,7 +8,7 @@ A Tier 1 mod has **no code**. It can do two things, alone or together:
 - **Replace a whole file**, such as a texture or a model, by putting yours in `assets/`.
 - **Change single values** in a game data file, such as a price, with a patch in `patches/`.
 
-Use a patch for data whenever you can: two mods can patch the same file, but only one can replace it. If you have not made one yet, start with [Your first data mod](/tutorials/first-data-mod/).
+Use a patch for data whenever you can, because two mods can patch the same file but only one can replace it. If you have not made a patch yet, start with [Your first data mod](/tutorials/first-data-mod/).
 
 ## Replace a file (`assets/`)
 
@@ -24,11 +24,11 @@ hero_cloak_retexture/
                 └── cloak_diffuse.swatchbin
 ```
 
-The game can't load a `.png`, so turn your picture into a `.swatchbin` first: [Your first texture swap](/tutorials/first-texture-swap/) shows how.
+The game can't load a `.png`, so turn your picture into a `.swatchbin` first. [Your first texture swap](/tutorials/first-texture-swap/) shows how.
 
-Set `"tiers": { "assets": true }` in `manifest.json`. If your mod breaks when another mod replaces the same file, list the file in `"exclusive_paths"`. Players then get an error (`FX-E209`) instead of a broken mod.
+Set `"tiers": { "assets": true }` in `manifest.json`. If your mod breaks when another mod replaces the same file, list the file in `"exclusive_paths"`. Players then get an error (`FX-E209`) that tells them about the conflict.
 
-> **A replaced file and a patch for the same file:** the order in which the mods load decides. A patch from a later mod is applied to the replaced file, so both work. A file from a later mod replaces everything before it, so earlier patches are lost, and the log warns with `FX-E210`.
+> **A replaced file and a patch for the same file:** the load order decides. A patch from a later mod is applied to the replaced file, so both work. A file from a later mod replaces everything before it, so earlier patches are lost, and the log warns with `FX-E210`.
 
 ## Change values with a patch (`patches/*.patch.json`)
 
@@ -94,9 +94,9 @@ The `path` names the entry by its ID, as in `Items/Weapon[@id='sword_iron']`. Yo
 - `value_type` (`i32 | f32 | bool | vec3 | string | hash`): the kind of value, such as a whole number (`i32`) or a decimal number (`f32`). A value of another kind is an error (`FX-E202`).
 - `when`: apply the change only under a condition: `mod_loaded`, `mod_not_loaded`, `build_gte`, `config`, `attr_equals`, `all`, `any`, and `not`.
 
-### Let players tune a patch
+### Let players change a patch
 
-A patch can read your mod's own settings, so players change a number in the settings menu instead of editing the patch:
+A patch can read your mod's own settings, so players can change a number in the settings menu and don't have to edit the patch:
 
 ```json
 {

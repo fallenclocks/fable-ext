@@ -188,7 +188,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---Every co-save key this mod has stored. World flags are not listed.\n\
          ---@return string[]\n\
          function FablexCoSave.list_keys() end\n\n\
-         ---How sure the core is that the loaded co-save belongs to the active game save:\n\
+         ---How sure FableExt is that the loaded co-save belongs to the active game save:\n\
          ---`\"paired\"`, `\"repaired\"`, `\"adopted\"`, `\"stale\"`, or `\"fresh\"`.\n\
          ---@return \"paired\"|\"repaired\"|\"adopted\"|\"stale\"|\"fresh\"\n\
          function FablexCoSave.pairing() end\n\n\
@@ -660,8 +660,8 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          function FablexAddr.build_info() end\n\n\
          ---Hooks the function behind `id` using the `prototype` declared on that ID in\n\
          ---`fablex-ids.json` (up to 8 arguments of `ptr`, `int`, `f32`, `f64`, or `bool`, and\n\
-         ---a matching return type or `void`). IDs without a prototype are refused so registers\n\
-         ---are never silently corrupted; use a native plugin for wider signatures. Multiple\n\
+         ---a matching return type or `void`). An ID without a prototype is refused, because the\n\
+         ---hook could corrupt registers. Use a native plugin for other signatures. Multiple\n\
          ---Lua mods may hook the same ID and chain in load order (with one overlap warning).\n\
          ---Callbacks run on the thread that called the function, which is often not the frame\n\
          ---thread. In such a callback, use its arguments and `fablex.addr`, and pass everything\n\
@@ -678,8 +678,8 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          function FablexAddr.unhook(handle) end\n\n\
          ---Calls the game function behind `id` with arguments that match its `prototype`\n\
          ---(at most 8). Returns true and the result (nil for a `void` function), or false and\n\
-         ---an error when the call was not made. Arguments are checked and never rounded; a `ptr`\n\
-         ---takes an address or nil. Hooks on the function run too. An `int` result is the full\n\
+         ---an error when the call was not made. Arguments are checked, and numbers are not\n\
+         ---rounded to fit. A `ptr` takes an address or nil. Hooks on the function run too. An `int` result is the full\n\
          ---64-bit register, so a 32-bit -1 arrives as 4294967295.\n\
          ---\n\
          ---The game runs whatever it is given: a stale address or a call at the wrong moment\n\
@@ -690,8 +690,8 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@return any result_or_error\n\
          function FablexAddr.call(id, ...) end\n\n\
          ---Resolves a `field_offset` ID (e.g. `character.health`) to its byte offset on this\n\
-         ---game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches:\n\
-         ---never hard-code them.\n\
+         ---game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches,\n\
+         ---so don't hard-code them.\n\
          ---@param id string\n\
          ---@return integer? offset\n\
          ---@return string? value_type\n\
@@ -842,12 +842,12 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@field label string Human-readable display label\n\
          ---@field chord? string Currently active key chord (user override or default)\n\
          ---@field default_chord? string Default chord declared in `manifest.json`\n\
-         ---@field allow_gamepad_chord boolean Whether gamepad chords are permitted\n\n\
+         ---@field allow_gamepad_chord boolean Whether a gamepad button combination is allowed\n\n\
          ---@class FablexInput\n\
          local FablexInput = {{}}\n\n\
-         ---Subscribes `fn` to a keybind declared in this mod's `manifest.json` `keybinds` array.\n\
-         ---Fires on the frame thread whenever the player presses the bound chord while the\n\
-         ---overlay is not capturing keyboard input, respecting overrides in `keybinds.<id>`.\n\
+         ---Calls `fn` for a keybind declared in this mod's `manifest.json` `keybinds` array.\n\
+         ---Runs on the frame thread when the player presses the key, unless the overlay has the\n\
+         ---keyboard. The player can choose another key in `keybinds.<id>`.\n\
          ---@param id string Keybind ID declared in `manifest.json`\n\
          ---@param fn fun(id: string)\n\
          ---@return integer handle pass to `fablex.input.off_keybind`\n\
@@ -856,12 +856,12 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@param handle integer\n\
          ---@return boolean removed\n\
          function FablexInput.off_keybind(handle) end\n\n\
-         ---Returns the active chord label (for example `\"Ctrl+F6\"`) for one of this mod's keybinds,\n\
-         ---or `nil` if the keybind is unbound or undeclared.\n\
+         ---The key now set for one of this mod's keybinds (for example `\"Ctrl+F6\"`), or `nil` if it\n\
+         ---has no key or isn't declared.\n\
          ---@param id string\n\
          ---@return string?\n\
          function FablexInput.keybind_label(id) end\n\n\
-         ---Lists every keybind declared in this mod's `manifest.json`, with its active chord.\n\
+         ---Lists every keybind declared in this mod's `manifest.json`, with the key now set for it.\n\
          ---@return FablexKeybindInfo[]\n\
          function FablexInput.list_keybinds() end\n"
     )
@@ -925,8 +925,8 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@param name string\n\
          ---@return boolean\n\
          function fablex.has(name) end\n\n\
-         ---Returns a phase-ordered value pipeline handle for `seam` (for example `\"economy.price\"` or `\"combat.damage\"`).\n\
-         ---Additive, Multiplicative, and Clamp handlers compose in canonical phase order independently of load order.\n\
+         ---Returns the pipeline for a value of the game, named by `seam` (for example `\"economy.price\"` or `\"combat.damage\"`).\n\
+         ---The load order makes no difference to `add`, `multiply` and `clamp` handlers.\n\
          ---Handlers run when the game works the value out, if `fablex.has(\"pipeline.\" .. seam)` is true on this build.\n\
          ---The game can do that on any of its threads and waits for the answer, so only work with `ev` and with values you\n\
          ---already have, and leave the rest to `fablex.after(0, fn)`. A field of `ev` that this build does not know is nil.\n\

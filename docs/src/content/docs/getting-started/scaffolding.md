@@ -25,11 +25,11 @@ One mod can also have patches, Lua and a plugin together: see [Combine patches, 
 
 Every new mod folder contains:
 
-- `manifest.json` — What the mod is: its ID, name, version and parts. The ID has 2 to 64 lowercase letters, digits, `_` or `-`, and the version looks like `1.0.0`. Rust and C++ mods also have an `abi_version`, which says which FableExt they were built for. Every field is in [the manifest reference](/reference/schemas/).
-- `config.defaults.toml` — The default settings, which players can change without touching this file.
-- The first script or source file, and a `README.md` with the commands for it. Lua mods get the API types in `.fablex/types/` for autocomplete; C++ mods get `include/fablex_sdk.h` and the C++ wrapper `include/fablex.hpp`.
+- `manifest.json` says what the mod is: its ID, name, version and parts. The ID has 2 to 64 lowercase letters, digits, `_` or `-`, and the version looks like `1.0.0`. Rust and C++ mods also have an `abi_version`, which says which FableExt they were built for. Every field is in [the manifest reference](/reference/schemas/).
+- `config.defaults.toml` has the default settings. Players can change their settings without touching this file.
+- The first script or source file, and a `README.md` with the commands for it. Lua mods get the API types in `.fablex/types/` for autocomplete. C++ mods get `include/fablex_sdk.h` and the C++ wrapper `include/fablex.hpp`.
 
-Each one runs as generated in the mock game:
+You can run the new mod in the mock game straight away:
 
 ```bash
 fablex run npc_inspector --watch
@@ -39,14 +39,14 @@ The [tutorials](/tutorials/) walk through a first mod in each language in about 
 
 ## 2. Check it
 
-`fablex check` finds mistakes before the game does: a wrong field in a file, a typo in a script, a damaged texture or model, a missing mod that yours needs, and two mods that change the same thing:
+`fablex check` finds mistakes before you start the game. It looks for wrong fields, typos in scripts, damaged textures or models, missing mods that yours needs, and two mods that change the same thing:
 
 ```bash
 fablex check ./npc_inspector      # one mod
 fablex check ./FableExtMods       # all your mods together
 ```
 
-Each problem has a code such as `FX-E201`, which `fablex explain FX-E201` explains. With `--json`, the result is easy for other programs to read; the [CLI reference](/reference/cli/) describes it.
+Each problem has a code such as `FX-E201`, and `fablex explain FX-E201` tells you more about it. Add `--json` if another program will read the result; the [CLI reference](/reference/cli/) describes the format.
 
 ## 3. Look inside files and patches
 
@@ -68,4 +68,4 @@ fablex inspect Media/Data/Items.bxml --trace --patches ./FableExtMods
 fablex pack ./FableExtMods/economy_rebalance --out dist/economy_rebalance-1.0.0.zip --fomod
 ```
 
-See the [CLI Reference](/reference/cli/) for every option.
+See the [CLI reference](/reference/cli/) for every option.

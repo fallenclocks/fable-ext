@@ -1,6 +1,6 @@
-# FableExt Fuzz Targets (`cargo-fuzz`)
+# FableExt fuzz targets (`cargo-fuzz`)
 
-Standalone `libfuzzer-sys` targets for security-sensitive parsers and codecs:
+Standalone `libfuzzer-sys` targets for the parsers that read untrusted files:
 
 - `formats_inspect`: `fablex-formats` `detect_format`, `inspect_bytes`, ZIP/minizip, modelbin, swatchbin, materialbin, shaderbin, str, slt, and DDS parsers.
 - `bxml_parse`: `fablex-formats` `BxmlDocument::from_bytes` + deterministic round-trip check on valid parses.
@@ -19,7 +19,7 @@ cargo +nightly fuzz run patch_eval -- -max_total_time=60
 cargo +nightly fuzz run id_table -- -max_total_time=60
 ```
 
-Fast deterministic fuzz/property tests also run on stable Rust in normal CI via `cargo test --workspace`:
+Shorter tests of the same kind, with fixed seeds, run on stable Rust in normal CI with `cargo test --workspace`:
 - `crates/fablex-formats/tests/fuzz_parsers.rs`
 - `crates/fablex-addrlib/tests/gameplay_recipes.rs`
 - `crates/fablex-sdk/tests/cosave_property.rs`

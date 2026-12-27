@@ -1,20 +1,20 @@
 ---
-title: FX-E* Error Code Catalog
-description: Complete structured diagnostic catalog for fablex-scene, fablex-script, fablex-cli, forzatech-bridge, fablex-stage, and MO2 Diagnose.
+title: Error code catalog (FX-E*)
+description: The technical details of every FX code that fablex check, the runtime and the Mod Organizer 2 plugin can report.
 ---
 
-Players: [Troubleshooting](/getting-started/troubleshooting/) explains every code below in plain words, and `fablex explain <code>` prints the same text. A test keeps that list and this page in step.
+If you are a player, use [Troubleshooting](/getting-started/troubleshooting/) or `fablex explain <code>` instead. They explain the same codes without the technical detail. A test checks that both lists have the same codes.
 
-Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs, and `mo2-plugin/fablex_diagnose.py`) adheres to a strict six-field structured schema:
+Every problem that FableExt reports (`fablex check --json`, the runtime's JSONL logs, and `mo2-plugin/fablex_diagnose.py`) has the same six fields:
 
 - `code`: Identifier matching `^FX-[EWI][0-9]{3}$`. Codes checked before or outside the game (`FX-E1xx` to `FX-E5xx`) always use the `E` form, with `severity` saying whether it is an error or a warning; runtime log codes use `FX-W` (warnings) and `FX-I` (info), and the character registry codes `FX-?6xx` carry their default severity in the letter
 - `severity`: `"error"`, `"warning"`, or `"info"`
-- `what`: Concise summary of the failure or conflict
-- `mods`: Array of involved `mod_id` strings
-- `why`: Root technical cause
-- `how_to_fix`: Actionable remediation steps (plus optional `location`)
+- `what`: a short summary of the problem
+- `mods`: the `mod_id` of each mod involved
+- `why`: the technical cause
+- `how_to_fix`: what to do about it (plus an optional `location`)
 
-## `FX-E1xx` — Manifest, Schema & Load Order
+## `FX-E1xx`: manifest, schema & load order
 
 | Code | Severity | Meaning | How to Fix |
 | :--- | :--- | :--- | :--- |
@@ -33,23 +33,23 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 | `FX-E116` | `error` | Mod's `requires_fablex` SemVer range is not satisfied by the running FableExt version (checked in a lenient first pass before strict schema parsing). | Update FableExt to a release matching `requires_fablex`; the mod is skipped for the session and is not broken. |
 | `FX-E117` | `error` | At runtime, `manifest.json` contains a field this FableExt version does not recognize ("this mod may need a newer FableExt"). `fablex check` continues to report unknown fields strictly as `FX-E101`. | Update FableExt to the latest release; the mod stays disabled until then so unrecognized fields are never silently ignored. |
 
-## `FX-E2xx` — VFS & Patch Conflicts
+## `FX-E2xx`: VFS & patch conflicts
 
 | Code | Severity | Meaning | How to Fix |
 | :--- | :--- | :--- | :--- |
 | `FX-E201` | `error` | Invalid `.patch.json` against [`patch.schema.json`](/schemas/patch.schema.json) or forbidden positional `[N]` selector. | Replace positional `[N]` indexing with attribute-keyed predicates such as `Items/Weapon[@id='sword_iron']`. |
 | `FX-E202` | `error` | Typed binary coercion failure when applying a patch operation (`i32`, `f32`, `bool`, `vec3`, `string`, `hash`). | Match the target ForzaTech attribute's underlying type or fix `value_type` and `value`. |
 | `FX-E203` | `error` | Invalid or corrupt ForzaTech asset header detected in `assets/` (`.modelbin`, `.swatchbin`, `.bxml`, `.str`, `.zip`/`.minizip`, `.slt`). | Re-export the asset or verify it with `fablex inspect`. |
-| `FX-E205` | `info` | Last-Writer-Wins (LWW) `set` + `set` scalar override across two mods. | Informational only; reorder mods in MO2 to change priority, or switch to composable `add`/`multiply` ops. |
+| `FX-E205` | `info` | Two mods both `set` the same value. The later one wins. | Nothing to fix. Reorder the mods to change which one wins, or use `add`/`multiply`, which combine. |
 | `FX-E209` | `error` | Two enabled mods cannot be used together: one lists the other under `conflicts`, or they collide on an `exclusive_paths` claim or `exclusive: true` patch target. The game keeps the one that loads first and switches the later one off. | Switch one of the two off, or relax the `exclusive` claim if a composable merge is acceptable. |
 | `FX-E210` | `warning` | Later mod's whole-file `assets/` override discards earlier `.patch.json` modifications on the same target. | Move the whole-file override *above* the patch mod in load order, or convert the override into a `.patch.json`. |
 | `FX-E214` | `error` / `warning` | Selector matched zero nodes (`expect_matches` defaulted to `1` and `on_missing` was not `"skip"`). | Fix the keyed selector path, or set `"on_missing": "skip"` / `"expect_matches": 0` for optional compatibility patches. |
 | `FX-E215` | `error` | Selector matched multiple nodes without `"allow_multi_match": true`. | Narrow the predicate (e.g. `[@id='...' and @tier='2']`) or explicitly set `"allow_multi_match": true`. |
-| `FX-E216` | `warning` | Patch targets a subtree removed by an earlier mod's `remove` operation; skipped cleanly. | Reorder mods, add a `"when": { "mod_not_loaded": "..." }` guard, or patch before removal. |
+| `FX-E216` | `warning` | Patch targets something that an earlier mod's `remove` operation removed. The patch operation is skipped. | Reorder mods, add a `"when": { "mod_not_loaded": "..." }` guard, or patch before removal. |
 | `FX-W217` | `warning` | A patch does nothing, because FableExt can't find or read the file it changes. Runtime log only. The line names the file and the reason: no such file, a file type that can't be patched, encrypted, or different versions in the game's archives. | Check the `target` path against the game's files. Only `.bxml`, binary `.xml` and `.str` files that are loose or in a plain `.zip` can be patched, and `.slt` databases with [`[database] live_patches`](/architecture/runtime-asset-serving/#patching-a-database-the-game-has-open). |
 | `FX-W218` | `warning` | A patch file does not fit the game's own file, for example after a game update, and was skipped as a whole. The rest of the mod keeps running. The line names the operation that failed (`FX-E202`, `FX-E214` or `FX-E215`). | Compare the selector and value with the game's current file, or set `"on_missing": "skip"` for optional operations. |
 
-### `FX-E22x`–`FX-E23x` — Mesh lint
+### `FX-E22x`–`FX-E23x`: mesh lint
 
 Reported by `fablex check` and `fablex mesh check` (see [Mesh tools](/reference/mesh-tools/)). Rules `FX-E220` to `FX-E232` run on decoded meshes and on glTF files, so on a game `.modelbin` they only fire once a decoder exists for the file's version; `FX-E233` runs on paths and always fires. `FX-E234` and `FX-E235` come from `fablex mesh check` and `fablex mesh build` on glTF files, and `FX-E236` from `fablex check` on shipped meshes.
 
@@ -73,9 +73,9 @@ Reported by `fablex check` and `fablex mesh check` (see [Mesh tools](/reference/
 | `FX-E235` | `error` / `warning` | A glTF file breaks the [mesh conventions](/architecture/gltf-conventions/): non-triangle primitives, LOD above 7, a mesh bound to an armature without weights, no meshes (`error`); a part without material, a moved armature (`warning`). | Follow the conventions page; the Blender add-on's export settings already do. |
 | `FX-E236` | `error` | A shipped `.modelbin` is in the `synthetic-v1` test layout, which the game cannot load. | Rebuild with a game layout. |
 
-## `FX-?24x` — New Items and New Files
+## `FX-?24x`: new items and new files
 
-Reported by `fablex check` (`FX-E240` to `FX-W244`) and in the runtime log (`FX-W245` to `FX-I247`). The letter is the default severity. Content problems skip only the record or file at fault; they never disable the whole mod. See [New items and files](/reference/new-content/).
+`fablex check` reports `FX-E240` to `FX-W244`, and the runtime log has `FX-W245` to `FX-I247`. The letter is the default severity. A content problem only skips the record or file at fault and never disables the whole mod. See [New items and files](/reference/new-content/).
 
 | Code | Severity | Meaning | How to Fix |
 | :--- | :--- | :--- | :--- |
@@ -89,7 +89,7 @@ Reported by `fablex check` (`FX-E240` to `FX-W244`) and in the runtime log (`FX-
 | `FX-I247` | `info` | The game's item table is not mapped on this build, so declared items wait (capability `content.items` is off). | None. |
 | `FX-W248` | `warning` | The engine bridge's content ID range or scheme changed; FableExt reallocated `_runtime/content_ids.json` under the new scheme. | None (expected when migrating from placeholder ranges to a live game build's range). |
 
-## `FX-?25x` — Value Pipelines
+## `FX-?25x`: value pipelines
 
 Reported by `fablex check` and the runtime value pipeline registry ([`fablex.pipeline`](/reference/lua/pipeline/)).
 
@@ -99,18 +99,18 @@ Reported by `fablex check` and the runtime value pipeline registry ([`fablex.pip
 | `FX-I251` | `info` | One mod's pipeline override shadows another via higher priority or a `[pipelines.winners]` pin. | None; adjust `[pipelines.winners]` if you want a different mod to win. |
 | `FX-E252` | `error` | A mod attempted to register a strong override on a seam not declared in its manifest's `pipeline_overrides`. | Declare the seam in `manifest.json` `pipeline_overrides`, or use `add`/`multiply` or a weak override. |
 
-## `FX-E3xx` — Engine Bridge & DX12 Overlay
+## `FX-E3xx`: engine bridge & DX12 overlay
 
 | Code | Severity | Meaning | How to Fix |
 | :--- | :--- | :--- | :--- |
-| `FX-E302` | `warning` / `error` | Byte-pattern signature failed to resolve on the current Steam build, or the ID table does not list this build. Features that need the missing code report unavailable. | Install the ID table for this game build. ID table maintainers: see the [Patch-Day Runbook](/architecture/patch-day-runbook/). |
+| `FX-E302` | `warning` / `error` | Byte-pattern signature failed to resolve on the current Steam build, or the ID table does not list this build. Features that need the missing code report unavailable. | Install the ID table for this game build. ID table maintainers: see the [Patch-day runbook](/architecture/patch-day-runbook/). |
 | `FX-E303` | `warning` | A byte-pattern signature matched more than once, so FableExt refused to guess an address. The report lists the first matching RVAs. | Lengthen the pattern, add a `string_ref` or `vtable_slot` signature for the ID, or wait for an updated ID table. |
 | `FX-E304` | `warning` | A mod was disabled because an address-library ID listed in its `requires_ids` did not resolve on this game build. Other mods keep loading. | Install the ID table for this game build (`fablex-ids.json`), or wait for the mod author to support it. |
 | `FX-E305` | `warning` | `fablex check`: a mod with native plugins uses IDs in an area (for example `character.*`) where the ID table has `field_offset` IDs, but declares none. It most likely reads struct fields at fixed offsets, which break on game patches. | Read fields with `resolve_field` and list the field IDs in `requires_ids`. |
 | `FX-E310` | `warning` / `info` | DX12 ImGui overlay turned off: safe mode, `ui.overlay_enabled = false`, or three starts of the game in a row that did not finish. | Expected in safe mode; remove `overlay_enabled = false` from `_config/fablex.toml` to turn the overlay on. |
 | `FX-E312` | `error` | DX12 device removed or reset (`DXGI_ERROR_DEVICE_REMOVED` / `DXGI_ERROR_DEVICE_RESET`). | Check GPU driver stability, disable conflicting third-party overlays, or enable safe mode (`FX-E310`). |
 
-## `FX-E4xx` — Runtime Sandbox, SEH & Rollback
+## `FX-E4xx`: runtime sandbox, SEH & rollback
 
 | Code | Severity | Meaning | How to Fix |
 | :--- | :--- | :--- | :--- |
@@ -129,7 +129,7 @@ Reported by `fablex check` and the runtime value pipeline registry ([`fablex.pip
 | `FX-W503` | `warning` | Anti-cheat files ship next to the game EXE but no anti-cheat module is loaded. fable-ext arms and re-checks on the first frame. | Nothing to do. |
 | `FX-E504` | `error` | The game was started with an online launch option (such as `-online`), so FableExt refuses to arm until the game restarts offline. It can't detect online sessions started inside the game yet. FableExt's own runtime (`[core] runtime = "fablex"`) does not check launch options. | Play offline; FableExt is single-player only. |
 
-## `FX-?6xx` — Character Registries
+## `FX-?6xx`: character registries
 
 Tags, the shared condition engine, body packages, explicit assignments and the user's exclusion list ([Character data](/reference/character-data/)). `fablex check` reports the static ones; the runtime reports the rest once per actor (or once per pair of rules) in the log and the console, and `actor explain` shows the code next to the decision it affected.
 
@@ -146,7 +146,7 @@ Tags, the shared condition engine, body packages, explicit assignments and the u
 
 ## Runtime status codes (`FX-I*` / `FX-W*`)
 
-These appear in `FableExtMods/_runtime/logs/` as JSONL lines. They are not failures; they show how far boot got.
+These appear in `FableExtMods/_runtime/logs/` as JSONL lines. Most of them tell you how far FableExt got while starting. The `FX-W` ones are warnings.
 
 | Code | Level | Meaning |
 | :--- | :--- | :--- |

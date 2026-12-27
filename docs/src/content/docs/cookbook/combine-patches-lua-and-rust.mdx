@@ -10,7 +10,7 @@ import config from '../../../../../examples/market-day/config.defaults.toml?raw'
 import initLua from '../../../../../examples/market-day/scripts/init.lua?raw';
 import libRs from '../../../../../examples/market-day/src/lib.rs?raw';
 
-One mod can use all three tiers. Give each part the job it is good at:
+One mod can use all three tiers. This is what each one is for:
 
 | Part | Use it for |
 | :--- | :--- |
@@ -101,7 +101,7 @@ add the `patches/` and `scripts/` folders and list their files in the manifest:
 
 <Code code={libRs} lang="rust" title="src/lib.rs" />
 
-## Moving work to Rust is not enough
+## A slow function still blocks the game
 
 The game waits while Lua calls Rust, both for a direct call and for an event handler. Rust gets
 through the work faster than Lua, but a slow function still makes the game stutter.
@@ -120,7 +120,7 @@ suspend it.
 4. `on_unload` stops the worker and waits for it, because code that is still running when its DLL
    is unloaded crashes the game.
 
-Two more habits help:
+Two more tips:
 
 - **Copy what the worker needs into the event.** The game can change or remove an object while the
   worker runs, so send positions and numbers, not something to look up later.

@@ -1,9 +1,9 @@
 ---
 title: Console commands
-description: The FableExt in-game console - opening it, its commands (help, mods, ids, types, type, inspect, perf, actor, reload, clear, lua, run), and how plain input runs Lua in a sandboxed VM.
+description: How to open the FableExt in-game console, what its commands do (help, mods, ids, types, type, inspect, perf, actor, reload, clear, lua, run), and how it runs the Lua you type.
 ---
 
-The in-game console is a window in the FableExt overlay. It shows `fablex.log.*` output merged with structured `FX-*` diagnostics, filters by level and text, remembers command history, and runs commands and Lua while you play.
+The in-game console is a window in the FableExt overlay. It shows what mods log with `fablex.log.*` together with FableExt's own `FX-*` messages. You can filter the lines by level and text, recall earlier commands, and run commands and Lua while you play.
 
 ## Opening the console
 
@@ -20,7 +20,7 @@ console_hotkey = "F1"   # the default is "Grave"
 
 The console is part of the overlay, so it is not there with `overlay_enabled = false`.
 
-While the console is open the game does not see your keyboard, mouse or controller: typing `w` does not move your character, and the camera stays still while you move the mouse. Keys you were holding when you opened it are released for the game, so nothing stays stuck. Closing the console gives the game its input back.
+While the console is open the game does not see your keyboard, mouse or controller. Typing `w` does not move your character, and the camera stays still while you move the mouse. Keys you were holding when you opened it are released for the game, so none of them get stuck. The game gets its input back when you close the console.
 
 `console_hotkey` takes a key name with optional modifiers: `"F1"`, `"Insert"`, `"Ctrl+Shift+K"`, `"~"`. `Grave` matches the key left of `1` on any keyboard layout. An invalid name logs `FX-W050` and the default is used. Escape cannot be the toggle key, because it closes windows. Set `console_enabled = false` under `[ui]` to remove the console while keeping the overlay.
 
@@ -39,7 +39,7 @@ Lines you type run on the next frame, inside the same per-frame Lua budget as mo
 | `perf` | Each Lua mod's per-frame cost, slowest first: average, last and peak milliseconds, runs, runs postponed by the shared budget (`late`), per-tick overruns (`over`), throttle interval (`every`), pending timers and tasks, and frames in which a long `fablex.task` was paused (`pauses`). The first line shows `[lua]` settings. Below that, each mod's native plugins with average, last and peak milliseconds per frame, and the slowest single call. Time inside a plugin's own hooks is not included, because the game calls those directly. |
 | `hooks` | For each game function that a Lua mod hooked with `fablex.addr.hook`: calls so far, calls from outside the frame thread, the number of threads, and calls that ran without the mod's change because other Lua code was running (`FX-W414`). |
 | `ids [filter]` | List address library IDs: name, kind (`function`, `data`, `vtable`, `field` with its type), `resolved` or `unresolved`, the address or field offset, and where it came from (`table`, `cache`, `scan`) or why it failed. The filter is a case-insensitive substring. |
-| `types [filter]` | List the game's classes found through RTTI, with vtable slot and field counts. See [Game Object Explorer](/reference/explorer/). |
+| `types [filter]` | List the game's classes found through RTTI, with vtable slot and field counts. See [Game object explorer](/reference/explorer/). |
 | `type <name>` | One class: bases, vtable slots (labelled with the IDs that point at them), known fields, IDs and live instances. |
 | `inspect <0xaddr or data ID>` | Read-only view of a live object: its type, known field values and first words. |
 | `actor list` | List loaded actors (up to 200): handle, template and persistent ID. |
@@ -50,7 +50,7 @@ Lines you type run on the next frame, inside the same per-frame Lua budget as mo
 | `clear` | Clear the visible buffer. |
 | `lua <code>` | Run Lua in the console VM. |
 | `run <mod_id> <code>` | Run Lua inside that mod's own VM. Usage error if either argument is missing. |
-| anything else | Run as Lua in the console VM, exactly like `lua`. |
+| anything else | Run as Lua in the console VM, the same as `lua`. |
 
 Blank input is ignored, and input longer than 4096 bytes is rejected.
 
@@ -79,10 +79,10 @@ The timings are host wall time in milliseconds, including synchronous pulse emis
 
 ## Lua in the console
 
-Plain input runs in a sandboxed VM named `fablex-console`. It is an ordinary mod VM, so the same sandbox, memory limit and instruction quota apply as for any Tier 2 mod. Results are pretty-printed with caps (depth 4, 32 items per table, 200 characters per string, 200 lines per result).
+Plain input runs in a sandboxed VM named `fablex-console`. It is an ordinary mod VM, with the same sandbox, memory limit and instruction quota as any Lua mod. Printed results are cut at 4 levels of nesting, 32 items per table, 200 characters per string and 200 lines.
 
 - A failing console line quarantines the console VM, and the console boots a fresh one on the next line. Variables you defined are lost.
-- `run <mod_id> <code>` has the host's normal semantics: an error there counts as a strike against that mod, and a memory or instruction limit trip **quarantines it**, just as if its own callback had failed. Use it deliberately.
+- `run <mod_id> <code>` runs the code as if the mod had run it. An error counts as a strike against that mod, and going over a memory or instruction limit **quarantines it**.
 
 ```text
 > mods
@@ -101,6 +101,6 @@ quarantined: none
 
 ## For host and tool authors
 
-The console core is `crates/fablex-script/src/console.rs` (UI-agnostic, unit-tested), and the window is `crates/fablex-stage/src/console_window.rs`. The window draws through the overlay's `WidgetUi` surface and registers with `OverlayUiRegistry::register_window`, the same way any interactive overlay window (such as a settings menu) does. See [Overlay windows](/reference/overlay-windows/).
+The console core is `crates/fablex-script/src/console.rs` (no UI code, with unit tests), and the window is `crates/fablex-stage/src/console_window.rs`. The window draws with `WidgetUi` and registers with `OverlayUiRegistry::register_window`, like any other interactive overlay window, such as the settings menu. See [Overlay windows](/reference/overlay-windows/).
 
 See also [Write a cheat mod](/cookbook/write-a-cheat-mod/) for a console test session.

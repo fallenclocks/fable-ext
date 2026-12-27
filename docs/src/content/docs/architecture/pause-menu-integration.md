@@ -3,7 +3,7 @@ title: Pause menu integration (plan)
 description: How the mod settings menu will get an entry in Fable's own pause menu, what has to be found in the game first, and the overlay fallback used until then.
 ---
 
-Skyrim's MCM puts "Mod Configuration" inside the game's own system menu, and that is what players expect from a settings framework. FableExt's [settings menu](/reference/settings-menu/) is built so the same thing can be added for Fable without changing the menu or any mod. This page is the plan.
+Skyrim's MCM puts "Mod Configuration" inside the game's own system menu, and players will expect the same here. FableExt's [settings menu](/reference/settings-menu/) is built so that we can add this for Fable without changing the menu or any mod. This page is the plan.
 
 ## Status
 
@@ -14,7 +14,7 @@ Skyrim's MCM puts "Mod Configuration" inside the game's own system menu, and tha
 | Overlay hint while the pause menu is open | Built; needs the pause menu's open/close events |
 | Fable adapter (native entry) | **Blocked until Early Access (Feb 18 2027)**: needs the game's menu functions |
 
-## The seam
+## The adapter
 
 `fablex-settings-menu` never touches game memory. A game-specific adapter does, behind this trait (`crates/fablex-settings-menu/src/pause_menu.rs`):
 
@@ -37,7 +37,7 @@ At boot the runtime passes the adapter (none today) to `fablex_settings_menu::in
 2. If there is no adapter, it is not available on this build, or `install` fails, the menu falls back to the **overlay hint**: while the pause menu is open, a small line ("Mod Settings: press F10") is drawn over it.
 3. Either way, when the pause menu closes the settings window closes too (`close_with_pause_menu`), and the hotkey always works.
 
-Because availability is checked per build, a game patch that moves the menu code degrades to the hint instead of breaking: the same "move forward, don't chase" rule as the rest of the address library.
+Availability is checked for each build. If a game patch moves the menu code, players see the hint until we update the ID table.
 
 ## What has to be found on Early Access day
 
@@ -50,9 +50,9 @@ All of these are recorded as address-library ids with signature fallbacks, like 
 5. **Text.** How the menu gets its label strings (string table id or literal), so "Mod Settings" can be shown, and localised later.
 6. **Input hand-off.** While the overlay window is open over a paused game, the game must not also act on clicks and keys. The overlay already takes keyboard, mouse and gamepad while an interactive window is open; on day one we verify that the game's menu does not react underneath, and whether gamepad navigation needs extra gating.
 
-## Optional later step: native-looking pages
+## Optional later step: pages that look native
 
-The first adapter only adds an entry that opens the overlay window. Drawing the settings themselves with the game's own widgets (as MCM does with Skyrim's UI) needs much more of the game's UI code mapped, and would be a separate renderer behind the same `WidgetUi`-style seam. We only do this if players ask for it after launch; the overlay window keeps working either way.
+The first adapter only adds an entry that opens the overlay window. Drawing the settings with the game's own widgets, as MCM does with Skyrim's UI, needs much more of the game's UI code mapped, and would be a separate renderer behind the same kind of interface as `WidgetUi`. We only do this if players ask for it after launch. The overlay window keeps working either way.
 
 ## Testing before release
 

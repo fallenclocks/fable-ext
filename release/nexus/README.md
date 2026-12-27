@@ -16,17 +16,17 @@ Text to paste into FableExt's Nexus Mods page on release day (issue #66, epic #4
 
 ## Files on the page
 
-Keep the Nexus Mods **Files** tab free of `.exe` and `.cmd` files so Nexus's automated executable quarantine (which can hold uploads for 2–4 weeks) never delays runtime updates or patch-day hotfixes. All player and mod-manager files live on this single `FableExt` Nexus page; `.exe` bundles ship on GitHub Releases and are linked from the Description tab.
+Don't put `.exe` or `.cmd` files on the Nexus Mods **Files** tab. Nexus quarantines executables automatically and can hold an upload for 2–4 weeks, which would delay runtime updates and patch-day hotfixes. All player and mod-manager files are on this one `FableExt` Nexus page. Bundles with an `.exe` are on GitHub Releases and linked from the Description tab.
 
 | Nexus file name | Category | Release asset |
 | :--- | :--- | :--- |
-| FableExt runtime | Main | `fable-ext-v<version>-win64-runtime.zip` (DLLs + config/data only — no `.exe` or `.cmd` files). Bundles the ID table as `FableExtMods/_bin/fablex-ids.bundled.json` and built-in in-process crash reporting inside `fablex_core.dll`, so it is the **only** file players need. |
-| Address Library update (game build `<build>`) | Optional (Update after a game patch) | `fablex-ids-<build>.zip` from the `ids-v<n>` release (#35). JSON-only (zero binaries). Installs `_bin/fablex-ids.json`, overriding the bundled table with zero conflicts. Tables are cumulative, so keep one Optional File slot and replace/archive old versions on each patch. |
+| FableExt runtime | Main | `fable-ext-v<version>-win64-runtime.zip` (DLLs, config and data; no `.exe` or `.cmd` files). Includes the ID table as `FableExtMods/_bin/fablex-ids.bundled.json` and crash reporting inside `fablex_core.dll`, so it is the **only** file players need. |
+| Address Library update (game build `<build>`) | Optional (Update after a game patch) | `fablex-ids-<build>.zip` from the `ids-v<n>` release (#35). JSON only. Installs `_bin/fablex-ids.json`, which overrides the bundled table without a file conflict. Each table includes the older builds, so keep one Optional File slot and replace/archive old versions on each patch. |
 | MO2 plugin (needed for Mod Organizer 2) | Optional | `fable-ext-v<version>-mo2-plugin.zip` (Python only). MO2 can't create a Fable instance without it. |
 | Blender add-on (mod authors) | Optional / Misc | `fablex_mesh_tools-<add-on version>.zip` (Python only, GPL-3.0-or-later, versioned with Blender). Re-upload only when its version changes. |
 
-**Hosted on GitHub Releases (linked from Description, not uploaded to Nexus to avoid `.exe` quarantine):**
-- **Optional Diagnostics & Crash Watcher** (`fable-ext-v<version>-win64-diagnostics.zip`): `fablex-crashwatch.exe` (out-of-process `crash.dmp` minidumps), slim player `fablex.exe`, and `Run-FableExt-Doctor.cmd` / `Start-FableExt-SafeMode.cmd` / `Create-Support-Bundle.cmd`. Zero file overlap with the runtime zip.
+**On GitHub Releases (linked from the Description, because of the `.exe` files):**
+- **Optional Diagnostics & Crash Watcher** (`fable-ext-v<version>-win64-diagnostics.zip`): `fablex-crashwatch.exe` (writes `crash.dmp` minidumps from outside the game), the smaller player `fablex.exe`, and `Run-FableExt-Doctor.cmd` / `Start-FableExt-SafeMode.cmd` / `Create-Support-Bundle.cmd`. It shares no files with the runtime zip.
 - **SDK and CLI** (`fable-ext-v<version>-win64-sdk-cli.zip`, `linux-x64-cli.tar.gz`): full developer `fablex.exe`, `fablex-mock.exe`, headers/Lua stubs, examples, and Rust SDK crates.
 
 Paste the `SHA256SUMS.txt` lines for each uploaded file into its Nexus file description. When updating an existing Nexus file, use **Add a new file -> Replace existing file (archive old version)** so MO2 and Vortex notify players of updates.

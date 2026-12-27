@@ -5,9 +5,9 @@ description: "Lua API reference for fablex.cosave."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
-**Stability:** Stable from launch (game-independent surface; see the [stability policy](/reference/stability/)).
+**Stability:** Stable from launch, because it doesn't depend on the game (see the [stability policy](/reference/stability/)).
 
-Data kept with each game save, in a `.fablex` file in `FableExtMods/_saves`. Values are JSON-like: nil, booleans, numbers, strings and tables of those. Writes live in memory until the next game save checkpoint and roll back with the game's save; nothing is flushed on shutdown.
+Data kept with each game save, in a `.fablex` file in `FableExtMods/_saves`. Values are JSON-like: nil, booleans, numbers, strings and tables of those. Values you set are written to disk when the game saves. If the player loads an older save, they go back with it, and values set after the last save are lost when the game closes.
 
 ## `fablex.cosave.get`
 
@@ -87,7 +87,7 @@ end
 fablex.cosave.pairing() -> "paired"|"repaired"|"adopted"|"stale"|"fresh"
 ```
 
-How sure the core is that the loaded co-save belongs to the active game save: `"paired"`, `"repaired"`, `"adopted"`, `"stale"`, or `"fresh"`.
+How sure FableExt is that the loaded co-save belongs to the active game save: `"paired"`, `"repaired"`, `"adopted"`, `"stale"`, or `"fresh"`.
 
 **Returns:** `"paired"|"repaired"|"adopted"|"stale"|"fresh"`
 

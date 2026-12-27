@@ -1,6 +1,6 @@
 # Clean-room policy
 
-FableExt is built without any of the game's own code or files. This keeps the project legal to publish, keeps it acceptable to Nexus Mods and GitHub, and means anyone can audit every byte we ship.
+FableExt is built without any of the game's own code or files. That keeps the project legal to publish and acceptable to Nexus Mods and GitHub, and anyone can check what we ship.
 
 ## Never commit, upload or attach
 
@@ -14,10 +14,10 @@ This applies to the repository, pull requests, issues, CI artifacts, CI logs, ca
 
 ## What is allowed
 
-- **IDs, addresses and short byte patterns.** The address library (`data/addrlib/fablex-ids.json`) holds ID names, RVAs and short signatures used to find functions again after a patch. These are facts about where code lives, not the code.
+- **IDs, addresses and short byte patterns.** The address library (`data/addrlib/fablex-ids.json`) holds ID names, RVAs and short signatures used to find functions again after a patch. They say where code is and don't contain the code itself.
 - **Format descriptions** written in our own words and code, and small hand-written test fixtures. A binary-looking fixture must be listed in the CI guard's allow list with a note on how it was made.
 - **Names** of game functions, types and fields, and notes on what they do, written by us.
-- **Names of tables and columns** in a game database that the game itself has open, with their types. Never the rows. This is what `[database] list_tables` writes. FableExt asks the game's own open connection. It never extracts a key, and never writes a decrypted copy of a database.
+- **Names of tables and columns** in a game database that the game itself has open, with their types, but no rows. This is what `[database] list_tables` writes. FableExt asks the game's own open connection. It doesn't extract a key or write a decrypted copy of a database.
 - **Hashes** of game files (SHA-256 of the EXE, used to recognise builds).
 
 ## Reading other projects' code
@@ -38,7 +38,7 @@ The Blender add-on is the one exception: it is GPL-3.0-or-later itself and lives
 
 ## If something slips through
 
-Don't just delete it in a new commit: it stays in history. Open a private security advisory (Security tab) or contact a maintainer, and we will rewrite history and rotate anything affected. The same goes for anything you notice in a release asset.
+Don't just delete it in a new commit, because it stays in the history. Open a private security advisory (Security tab) or contact a maintainer, and we will rewrite history and rotate anything affected. Do the same if you notice something in a release asset.
 
 ## Contributors
 

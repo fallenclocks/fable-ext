@@ -1,5 +1,5 @@
 ---
-title: "Quest Graphs (Draft)"
+title: "Quest graphs (draft)"
 description: Draft file format for small mod-owned quest state machines (`fablex.quest-graph/1`), and what works today.
 ---
 
@@ -9,7 +9,7 @@ description: Draft file format for small mod-owned quest state machines (`fablex
 
 ## Overview
 
-A quest graph attaches to named points of base-game quests (a stage entered, an objective completed, or a dialogue line chosen) and runs a small mod-owned state machine whose transitions are driven by events and whose effects are validated actuator calls.
+A quest graph attaches to a named point of a base-game quest: a stage entered, an objective completed, or a dialogue line chosen. It runs a small state machine that belongs to your mod. Events move it from state to state, and each step can run game actions.
 
 - **Schema file:** [`quest_graph.schema.json`](/schemas/quest_graph.schema.json)
 - **Schema ID:** `fablex.quest-graph/1`
@@ -38,8 +38,8 @@ The transition event has `graph_id`, `mod_id`, `previous_state` (`nil` the first
 
 ## Composition and save rules
 
-1. **Additive attachment.** Several mods may attach separate quest graphs to the same base-game quest stage, objective, or dialogue line without overwriting the base quest asset.
-2. **Co-save owned state.** A graph's active state and mod-owned flags (`<mod_id>:<flag>`) live only in the mod's co-save data. They follow the same version and parking rules as the rest of it, so nothing is lost if the mod is uninstalled and put back.
+1. **Attachments add up.** Several mods may attach separate quest graphs to the same base-game quest stage, objective, or dialogue line without overwriting the base quest asset.
+2. **State is in the co-save.** A graph's active state and mod-owned flags (`<mod_id>:<flag>`) live only in the mod's co-save data. They follow the same version and parking rules as the rest of it, so they are still there if the mod is uninstalled and put back.
 3. **Effects are game actions.** Every `on_enter` and transition `effects` entry runs one of the actions behind [`fablex.act`](/reference/contracts/) (`AdjustGold`, `SpawnItem`, `SetWorldFlag`, `ShowToast` and so on), with the same checks. A script of the same mod reads a flag that an effect set with `fablex.act.get_world_flag`. The new state is saved before the effects run, so an effect never runs twice.
 
 ## Example

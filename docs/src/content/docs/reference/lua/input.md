@@ -5,9 +5,9 @@ description: "Lua API reference for fablex.input."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
-**Stability:** Preview until verified in game — names, arguments, or return shapes may adjust once mapped to Fable, with release notes naming every replacement (see the [stability policy](/reference/stability/)).
+**Stability:** Preview until verified in game. Names, arguments and return values may still change once we have checked them in Fable, and the release notes will list every replacement (see the [stability policy](/reference/stability/)).
 
-Keybind subscriptions for hotkeys declared in `manifest.json` (`keybinds`). Respects user rebinds stored under `keybinds.<id>` (or `<id>`) in `FableExtMods/_config/<mod_id>.toml` and suppresses dispatch while the overlay captures keyboard focus.
+Runs your code when the player presses a hotkey declared in `manifest.json` (`keybinds`). If the player has chosen another key, it is read from `keybinds.<id>` (or `<id>`) in `FableExtMods/_config/<mod_id>.toml`. Hotkeys do nothing while the overlay has the keyboard.
 
 ## `fablex.input.on_keybind`
 
@@ -15,7 +15,7 @@ Keybind subscriptions for hotkeys declared in `manifest.json` (`keybinds`). Resp
 fablex.input.on_keybind(id, fn) -> handle: integer
 ```
 
-Subscribes `fn` to a keybind declared in this mod's `manifest.json` `keybinds` array. Fires on the frame thread whenever the player presses the bound chord while the overlay is not capturing keyboard input, respecting overrides in `keybinds.<id>`.
+Calls `fn` for a keybind declared in this mod's `manifest.json` `keybinds` array. Runs on the frame thread when the player presses the key, unless the overlay has the keyboard. The player can choose another key in `keybinds.<id>`.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -58,7 +58,7 @@ fablex.log.info("removed: " .. tostring(removed))
 fablex.input.keybind_label(id) -> string?
 ```
 
-Returns the active chord label (for example `"Ctrl+F6"`) for one of this mod's keybinds, or `nil` if the keybind is unbound or undeclared.
+The key now set for one of this mod's keybinds (for example `"Ctrl+F6"`), or `nil` if it has no key or isn't declared.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -77,7 +77,7 @@ fablex.log.info("binding: " .. tostring(label or "unbound"))
 fablex.input.list_keybinds() -> FablexKeybindInfo[]
 ```
 
-Lists every keybind declared in this mod's `manifest.json`, with its active chord.
+Lists every keybind declared in this mod's `manifest.json`, with the key now set for it.
 
 **Returns:** `FablexKeybindInfo[]`
 
@@ -97,4 +97,4 @@ end
 | `label` | `string` | Human-readable display label |
 | `chord` | `string` | may be nil; Currently active key chord (user override or default) |
 | `default_chord` | `string` | may be nil; Default chord declared in `manifest.json` |
-| `allow_gamepad_chord` | `boolean` | Whether gamepad chords are permitted |
+| `allow_gamepad_chord` | `boolean` | Whether a gamepad button combination is allowed |

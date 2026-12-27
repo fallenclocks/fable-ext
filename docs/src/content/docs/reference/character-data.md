@@ -4,10 +4,10 @@ description: Shared character tags, conditions, the player's exclusion list, bod
 ---
 
 :::caution[Runs on the mock today]
-Everything on this page works in `fablex check`, `fablex run` and the test suite against the mock game. On the real game, actor identity, actor events and per-actor body assignment each switch on behind a capability flag once Early Access recon maps them (`actors.identity`, `actors.enumerate`, `actors.events`, `bodies.assign`). Until then a body assignment is recorded in the co-save and reported as `"not_applied_yet"`; nothing is lost when the capability arrives. Check with `fablex.has("bodies.assign")`.
+Everything on this page works in `fablex check`, `fablex run` and the test suite against the mock game. In the real game, actor identity, actor events and per-actor body assignment each turn on with a capability flag once we have found them in Early Access (`actors.identity`, `actors.enumerate`, `actors.events`, `bodies.assign`). Until then a body assignment is recorded in the co-save and reported as `"not_applied_yet"`, and it takes effect once the capability is there. Check with `fablex.has("bodies.assign")`.
 :::
 
-This page is the data side of [Character Extension Points](/architecture/character-extension-points/) tier A: the files a mod ships in `character/`, the rules FableExt evaluates natively when an actor loads, and the Lua API on top. FableExt ships no bodies and no rules of its own. Names stay neutral: a body package is any replacement body mesh, whatever it is for.
+This page covers the files a mod ships in `character/`, the rules FableExt evaluates when an actor loads, and the Lua API for both. (It is the data side of tier A in [Character extension points](/architecture/character-extension-points/).) FableExt ships no bodies and no rules of its own. In these docs, a body package is any replacement body mesh, whatever it is for.
 
 ## Files a mod ships
 
@@ -19,13 +19,13 @@ This page is the data side of [Character Extension Points](/architecture/charact
 
 The player's own file is `FableExtMods/_user/character_exclusions.json` ([`character_exclusions.schema.json`](/schemas/character_exclusions.schema.json)). Mods never ship it.
 
-All files are read once at boot. `fablex check` reads them the same way and reports the same `FX-?6xx` codes, so a broken file is caught before the game starts.
+All files are read once when the game starts. `fablex check` reads them the same way and reports the same `FX-?6xx` codes, so you can find a broken file before you start the game.
 
 ## IDs and namespaces
 
 Tags, body families and body packages are named `<mod_id>:<name>`. The name uses lowercase letters, digits, `_`, `-` and `.`, up to 128 characters. A mod defines IDs only in its own namespace (`FX-E601` otherwise) but may refer to any other mod's IDs, so a content mod can attach a framework's tags or target its body family. Rule IDs are plain names, unique within the mod; their full ID is `<mod_id>:<rule id>`.
 
-The `core:` namespace is reserved for built-in tags that the core derives from read-only actor facts:
+The `core:` namespace is reserved for built-in tags, which FableExt derives from read-only actor facts:
 
 | Built-in tag | Set when |
 | :--- | :--- |
@@ -36,7 +36,7 @@ The `core:` namespace is reserved for built-in tags that the core derives from r
 | `core:covers.<slot>` | An equipped item occupies that slot |
 | `core:player` | The actor is the player |
 
-Age class is information only. FableExt does not block any rule on it. The class is `unknown` until the game's age field is mapped (and for any actor the game gives no class), so a mod that is not for children should match positively on the adult tag, `{"tag": "core:age.adult"}`, and treat `core:age.unknown` as excluded. Excluding only `core:age.child` lets every unknown actor through.
+FableExt does nothing with the age class itself and does not block any rule on it. The class is `unknown` until the game's age field is mapped (and for any actor the game gives no class). A mod that is not for children should therefore match on the adult tag, `{"tag": "core:age.adult"}`, and treat `core:age.unknown` as excluded. Excluding only `core:age.child` lets every unknown actor through.
 
 ## Tags
 
@@ -53,7 +53,7 @@ Age class is information only. FableExt does not block any rule on it. The class
 }
 ```
 
-Tags are interned at boot, so a tag test costs a few comparisons, not a string lookup. A tag that is attached but never defined by any mod is a warning (`FX-E602`, severity warning), as is a rule tag that nothing attaches.
+Tags are turned into numbers at boot, so testing for one costs a few comparisons. You get a warning (`FX-E602`, severity warning) for a tag that is attached but that no mod defines, and for a tag in a rule that nothing attaches.
 
 ## Conditions
 
@@ -71,7 +71,7 @@ A condition is a JSON object with exactly one key. Conditions nest.
 | `{"chance": 0.25}` | Stable per actor: the same actor, rule and save always give the same answer |
 | `{"custom": {"type": "mod:name", "args": {...}}}` | A condition registered by a native mod returns true |
 
-Rules are compiled to a flat program at boot and evaluated in native code when an actor's model is ready. No Lua runs during evaluation. Rules that only read template, tags and facts are evaluated once per load; only rules that read equipment (`wearing_tag` or `core:covers.*`) are evaluated again when equipment changes.
+Rules are compiled at boot and evaluated in native code when an actor's model is ready, without running any Lua. Rules that only read template, tags and facts are evaluated once per load. Rules that read equipment (`wearing_tag` or `core:covers.*`) are evaluated again when equipment changes.
 
 ## Body families and packages
 
@@ -110,10 +110,10 @@ Rules are compiled to a flat program at boot and evaluated in native code when a
 }
 ```
 
-- **Families** say which bones every package must skin to and which UV layout textures share. Outfit authors target a family, not one body, so one outfit fits every package in the family. A family's `age_class` is information only.
+- **Families** say which bones every package must skin to and which UV layout textures share. An outfit is made for a family, so it fits every package in that family. A family's `age_class` is information only.
 - **Packages** point at files inside the mod folder (outside `assets/`). Each package is served at its own virtual path, `FableExt/bodies/<mod_id>/<name>/<file>`, so two packages never collide. A missing file is `FX-E602`; a bad `.modelbin` header is `FX-E203`; a package whose mesh lacks a family bone is `FX-E603` (checked once the mesh tools can read the mesh).
-- **Fits** say which outfits (by item ID or asset path) were made for which families. When an actor's chosen body is in a family that its outfit does not fit, the actor keeps the vanilla body and FableExt reports `FX-W604`, instead of showing a broken outfit.
-- **Rules** pick a package per actor. The pick is stable: it is a hash of the persistent actor ID, the rule and the save's character seed, so it survives save and load without storing anything. Only explicit assignments (`fablex.bodies.assign`) are stored. A weighted `pick` is the only randomness in core. Preset pools and random body pools belong to framework mods built on these rules.
+- **Fits** say which outfits (by item ID or asset path) were made for which families. If an actor's chosen body is in a family that its outfit does not fit, the actor keeps the vanilla body and FableExt reports `FX-W604`. Otherwise the outfit would look broken.
+- **Rules** pick a package per actor. The pick is a hash of the persistent actor ID, the rule and the save's character seed, so it stays the same across saves and loads without being stored. Only explicit assignments (`fablex.bodies.assign`) are stored. The weighted `pick` is the only random choice FableExt makes. Preset pools and random body pools belong in framework mods built on these rules.
 
 ### Who wins
 
@@ -128,11 +128,11 @@ Two rules from different mods that can match the same actors at the same priorit
 
 ### Reserved co-save keys
 
-The `fablex.` prefix is reserved for per-actor co-save slugs that core writes on your behalf: `fablex.body` holds a mod's explicit body assignments and `fablex.morphs` its saved morph values. They live in the writing mod's own per-actor co-save and count toward its per-actor size limit. Do not use a slug that starts with `fablex.` for your own data.
+Per-actor co-save slugs that start with `fablex.` are reserved for what FableExt writes on your behalf: `fablex.body` holds a mod's explicit body assignments and `fablex.morphs` its saved morph values. They live in the writing mod's own per-actor co-save and count toward its per-actor size limit. Don't use a slug that starts with `fablex.` for your own data.
 
 ### Variant cap
 
-Every distinct body package in view costs memory. The host can cap the number of distinct packages per area; once the cap is reached, new actors reuse packages already in use instead of loading another one. There is no cap by default yet: the player-facing setting, and its default, will be chosen once package memory can be measured on the real game.
+Every distinct body package in view costs memory. The host can cap the number of distinct packages per area. Once the cap is reached, new actors reuse packages that are already loaded. There is no cap by default yet. We will add a player setting and choose its default once we can measure package memory in the real game.
 
 ## The player's exclusion list
 
@@ -145,7 +145,7 @@ Every distinct body package in view costs memory. The host can cap the number of
 }
 ```
 
-One list for every character mod: body rules, explicit assignments and later registries (morphs, attachments, animations) all honour it. Mods can read it through actor facts but never write it.
+This one list applies to every character mod: body rules, explicit assignments, and later also morphs, attachments and animations. Mods can read it through actor facts but can't write it.
 
 ## Lua API
 
@@ -173,7 +173,7 @@ local status, err = fablex.bodies.assign(actor, "my_bodies:athletic", { exclusiv
 fablex.bodies.clear(actor)                        -- drop this mod's assignment
 ```
 
-An actor can be passed as a handle (integer), a persistent ID (string) or a table with `handle`, `id` or `persistent_id`, such as the facts that `player`, `get` and `loaded` return. Handles go stale when an actor unloads; persistent IDs do not. Writes to an actor that is not loaded are kept and replayed when its model is ready.
+You can pass an actor as a handle (integer), a persistent ID (string) or a table with `handle`, `id` or `persistent_id`, such as the facts that `player`, `get` and `loaded` return. A handle stops working when the actor unloads. A persistent ID keeps working. Writes to an actor that is not loaded are kept and applied when its model is ready.
 
 ## Actor events
 
@@ -194,9 +194,9 @@ fablex.events.on("actor.model_ready", { templates = { "guard" }, tags_any = { "m
 end)
 ```
 
-Filter keys: `templates` (any of), `tags` or `tags_any` (any of) and `tags_all` (all of). Every key given must match. Subscribing to an `actor.*` topic without a filter works but logs one warning per mod. Mods cannot emit `actor.*` topics. Actor events are delivered at the start of each frame within the frame budget; with a tiny budget they arrive late but in order, never dropped.
+Filter keys: `templates` (any of), `tags` or `tags_any` (any of) and `tags_all` (all of). Every key given must match. Subscribing to an `actor.*` topic without a filter works but logs one warning per mod. Mods can't emit `actor.*` topics. Actor events are delivered at the start of each frame within the frame budget. If the budget is very small they arrive late, but none are dropped and they stay in order.
 
-Measured on the mock (release build): 500 actors loading with 20 filtered subscribers that match none of them takes about 3 ms in total and builds no payloads. Choosing bodies costs about 0.1 ms per actor with 500 rules loaded (`cargo test --release -p fablex-character --test data_suite -- --ignored`), paid once when an actor's model is ready, not per frame.
+Measured in the mock game (release build): when 500 actors load and 20 filtered subscribers match none of them, delivery takes about 3 ms in total and builds no payloads. Choosing bodies costs about 0.1 ms per actor with 500 rules loaded (`cargo test --release -p fablex-character --test data_suite -- --ignored`). You pay that once, when an actor's model is ready.
 
 ## Why does this actor look like this?
 
@@ -218,7 +218,7 @@ fablex check ./FableExtMods --explain-template guard \
   --explain-actor-id 42
 ```
 
-Without `--explain-actor-id`, a weighted pick or `chance` condition shows an example result and a note saying so; give the actor's persistent ID (and `--explain-seed` with the save's seed) to see exactly what the game would choose. Add `--json` for the machine-readable form.
+Without `--explain-actor-id`, a weighted pick or `chance` condition shows an example result and says so. To see what the game would choose, give the actor's persistent ID, and `--explain-seed` with the save's seed. Add `--json` for JSON output.
 
 ## Codes
 

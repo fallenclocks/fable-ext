@@ -3,7 +3,7 @@ title: "Add a new item"
 description: Add a brand-new sword next to the game's own, give it a new icon, tag it for loot frameworks, and hand one to the player from Lua.
 ---
 
-This recipe builds the [Flame Sword example](https://github.com/fallenclocks/fable-ext/tree/main/examples/new-item): a new item that copies the iron sword, has its own icon, and is given to the player when the world loads. It runs in the mock game today; in the real game it starts working once the item table is mapped (see [New items and files](/reference/new-content/)).
+This recipe builds the [Flame Sword example](https://github.com/fallenclocks/fable-ext/tree/main/examples/new-item), a new item that copies the iron sword, has its own icon, and is given to the player when the world loads. It runs in the mock game today. In the real game it starts working once the item table is mapped (see [New items and files](/reference/new-content/)).
 
 ## 1. The manifest
 
@@ -40,7 +40,7 @@ Your `mod_id` becomes the namespace of every item you add, so keep it lowercase.
 
 - The full ID is `flame-sword:flame_sword`.
 - `template` is the item the game copies, so the new sword behaves like an iron sword until a framework changes it.
-- `ext` is for frameworks. Start each key with your framework's `mod_id`: here `loot` is the `mod_id` of a loot framework, so `loot/tier` is its key. It means nothing to core; the loot mod reads it.
+- `ext` is for frameworks. Start each key with your framework's `mod_id`. Here `loot` is the `mod_id` of a loot framework, so its key is `loot/tier`. FableExt itself ignores the value, and the loot mod reads it.
 
 ## 3. Add the new file
 
@@ -72,7 +72,7 @@ fablex check path/to/FableExtMods
 fablex run examples/new-item
 ```
 
-`fablex run` prints `item flame-sword:flame_sword (copies fable:iron_sword, "Flame Sword")` and the script's log lines. `fablex check` reports problems with plain fixes: a typo in the template (`FX-E242`), an ID in someone else's namespace (`FX-E241`), or two mods setting the same `ext` key (`FX-W243`).
+`fablex run` prints `item flame-sword:flame_sword (copies fable:iron_sword, "Flame Sword")` and the script's log lines. `fablex check` tells you about a typo in the template (`FX-E242`), an ID in someone else's namespace (`FX-E241`), or two mods setting the same `ext` key (`FX-W243`), and how to fix each one.
 
 ## Building on another mod's item
 

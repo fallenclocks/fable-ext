@@ -3,24 +3,24 @@ title: ABI, C/C++/Rust SDK & LuaLS API
 description: Reference for sdk-types/fablex_sdk.h, crates/fablex-sdk (config, keybinds, co-saves), and sdk-types/fablex_api.lua.
 ---
 
-FableExt generates typed IDE and compiler contracts directly from Rust source so documentation and native/script bindings never drift.
+The C header, the C++ and Rust SDKs and the Lua stubs described here are the files your editor and compiler use. The C header and the Lua stubs are generated from FableExt's Rust source, and tests check that they still match it.
 
 ## Execution and commit-point rules
 
-These two rules apply across both Lua scripts and native plugins from `0.1.0` onward:
+These two rules have applied to both Lua scripts and native plugins since `0.1.0`:
 
-- **Writes take effect at the next commit point.** Today that is at once; later it may be the end of the frame. A function that changes game state reports whether the change was accepted, and a mod must not rely on reading its own write back inside the same callback.
-- **A mod's callbacks run one at a time, on a thread the core chooses.** A mod must not keep a game pointer from one callback to the next.
+- **Writes take effect at the next commit point.** Today that means right away, but later it may be the end of the frame. A function that changes game state reports whether the change was accepted. Don't rely on reading your own write back inside the same callback.
+- **A mod's callbacks run one at a time, on a thread that FableExt chooses.** Don't keep a game pointer from one callback to the next.
 
-## C ABI Header (`fablex_sdk.h`)
+## C ABI header (`fablex_sdk.h`)
 
 - **Artifact:** `sdk-types/fablex_sdk.h` (generated from `crates/fablex-abi` via `cbindgen = "0.29"` with LF line endings and verified against C11 `-std=c11` and C++17 `-std=c++17` in CI).
 - **ABI Constants:** `FABLEX_ABI_MAJOR = 0`, `FABLEX_ABI_MINOR = 3`, and the oldest ABI the host still loads, `FABLEX_ABI_MIN_MAJOR`.`FABLEX_ABI_MIN_MINOR` (today also `0.3`, so before 1.0 a plugin must match the host minor; a plugin outside the range fails with `FX-E108`, which says whether to update the mod or FableExt; see the [stability policy](/reference/stability/)), `FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1 = 1`, domain IDs `1..=6`, and required DLL export `fablex_plugin_entry`.
-- **Core Structs:**
+- **Core structs:**
   - `FablexStr { ptr: *const u8, len: usize }` and `FablexBytes { ptr: *const u8, len: usize }`
   - `FablexVec3 { x: f32, y: f32, z: f32 }`
   - `FablexStatus` (`FablexStatus_Ok = 0`, negative error codes)
-  - `FablexHostApi`: `struct_size`, `abi_major`, `abi_minor`, `host_ctx`, `log`, `emit_event`, `subscribe_event`, `cosave_get`, `cosave_set`, `cosave_delete`, `get_config_toml`, `query_domain(host_ctx, domain_id, min_version)`, `resolve_id`, `get_build_info`, `hook_install`, `hook_remove` (see [Address Library](/reference/address-library/)), and (new in 0.2, appended at the end) `provide_interface`, `query_interface`, `call_interface`, `has_capability`, `cosave_actor_get`, `cosave_actor_set`, `cosave_actor_delete`, then (appended, no version bump: check `struct_size`) `resolve_field(host_ctx, mod_id, id, out_offset, out_value_type)` with `FABLEX_VALUE_*` type codes, then `lease_acquire`, `lease_release`, `lease_check` ([actor control leases](/reference/leases/)), then `morph_set`, `morph_get`, `morph_value`, `morph_clear` ([smooth body morphing](/cookbook/smooth-body-morphing/)), then (new in 0.3, appended at the end) `pipeline_register`, `pipeline_remove`, `pipeline_constant` ([value pipelines](/reference/lua/pipeline/)), and (appended, no version bump: check `struct_size`) `actuate(host_ctx, mod_id, name, args_json, out_buf, buf_cap, out_len)` ([Shared Contracts & Actuators](/reference/contracts/)), `run_on_frame_thread(host_ctx, mod_id, callback, user_data)`, `unsubscribe_event(host_ctx, mod_id, handle)`, `content_get`, `content_list`, `contract_ask`, `contract_list`, `input_state(host_ctx, mod_id, out_state)`, `input_events(host_ctx, mod_id, out_events, cap, out_count)`, and `input_capture(host_ctx, mod_id, devices)` ([Input for native plugins](/reference/plugin-input/))
+  - `FablexHostApi`: `struct_size`, `abi_major`, `abi_minor`, `host_ctx`, `log`, `emit_event`, `subscribe_event`, `cosave_get`, `cosave_set`, `cosave_delete`, `get_config_toml`, `query_domain(host_ctx, domain_id, min_version)`, `resolve_id`, `get_build_info`, `hook_install`, `hook_remove` (see [Address Library](/reference/address-library/)), and (new in 0.2, appended at the end) `provide_interface`, `query_interface`, `call_interface`, `has_capability`, `cosave_actor_get`, `cosave_actor_set`, `cosave_actor_delete`, then (appended, no version bump: check `struct_size`) `resolve_field(host_ctx, mod_id, id, out_offset, out_value_type)` with `FABLEX_VALUE_*` type codes, then `lease_acquire`, `lease_release`, `lease_check` ([actor control leases](/reference/leases/)), then `morph_set`, `morph_get`, `morph_value`, `morph_clear` ([smooth body morphing](/cookbook/smooth-body-morphing/)), then (new in 0.3, appended at the end) `pipeline_register`, `pipeline_remove`, `pipeline_constant` ([value pipelines](/reference/lua/pipeline/)), and (appended, no version bump: check `struct_size`) `actuate(host_ctx, mod_id, name, args_json, out_buf, buf_cap, out_len)` ([Shared contracts & actuators](/reference/contracts/)), `run_on_frame_thread(host_ctx, mod_id, callback, user_data)`, `unsubscribe_event(host_ctx, mod_id, handle)`, `content_get`, `content_list`, `contract_ask`, `contract_list`, `input_state(host_ctx, mod_id, out_state)`, `input_events(host_ctx, mod_id, out_events, cap, out_count)`, and `input_capture(host_ctx, mod_id, devices)` ([Input for native plugins](/reference/plugin-input/))
   - `FablexPluginVTable`: `struct_size`, `abi_major`, `abi_minor`, `plugin_ctx`, `mod_id`, `on_register`, `on_world_pre_init`, `on_world_ready`, `on_tick`, `on_unload`
 
 ## C++ wrapper (`fablex.hpp`)
@@ -31,8 +31,8 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
 
 ## Safe Rust SDK (`fablex-sdk`)
 
-- **`FablexPlugin` & `export_fablex_plugin!`:** Safe trait wrapper around `FablexPluginVTable` with an automatic `std::panic::catch_unwind` FFI barrier. The text of a panic goes to the log.
-- **`HostApi::keep()` → `KeptHost`:** only `on_register` receives the host; keep a `KeptHost` there to log, marshal detour/worker callbacks via `run_on_frame_thread`, send events, or use the co-save and config from `on_world_ready`, `on_tick` and the other callbacks. The host keeps its API table valid until `on_unload` returns (the same rule holds for C and C++ plugins that store the `FablexHostApi` pointer).
+- **`FablexPlugin` & `export_fablex_plugin!`:** a safe trait around `FablexPluginVTable`. Panics are caught with `std::panic::catch_unwind` before they reach FableExt, and their text goes to the log.
+- **`HostApi::keep()` → `KeptHost`:** only `on_register` receives the host. Keep a `KeptHost` there, and you can log, send events, use the co-save and config, or pass work from a detour or worker thread to `run_on_frame_thread` in `on_world_ready`, `on_tick` and the other callbacks. The host keeps its API table valid until `on_unload` returns (the same rule holds for C and C++ plugins that store the `FablexHostApi` pointer).
 - **Dependency:** `fablex new <id> --lang rust` writes `fablex-sdk = { git = "https://github.com/fallenclocks/fable-ext", tag = "<release tag>" }` into `Cargo.toml` when `fablex` is a release build, pinned to that release, or `branch = "main"` from a development build (with a comment to pin a tag before you release), or a `path` entry with `--sdk-path`. The SDK is not on crates.io, so a crate there with a `fablex` name is not ours. It also writes `.cargo/config.toml` with `+crt-static`, so the plugin DLL does not need the Visual C++ Redistributable (`fablex check` warns with `FX-W406` when a plugin imports it). Domain clients (`try_query_*`, `DomainQueries`) need the `experimental-domains` feature and are parked: the host returns `NULL` for every domain (see [RPG domains](/reference/rpg-domains/)).
 - **Other `HostApi` methods:**
   - `provide_interface`, `call_interface`, `query_interface` ([Expose a framework API](/cookbook/expose-a-framework-api/))
@@ -42,24 +42,24 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
   - `morph_set` with `MorphOptions` ([smooth body morphing](/cookbook/smooth-body-morphing/))
   - `pipeline_register` / `pipeline_register_scoped`, `pipeline_constant_*` / `pipeline_constant_*_scoped` (returns an RAII `NativePipelineGuard`), `pipeline_remove` (value pipelines, ABI 0.3)
   - `subscribe_event` / `subscribe_event_scoped` (returns an RAII `EventSubscriptionGuard`), `unsubscribe_event`, and thread-safe `run_on_frame_thread`
-  - `actuate(name, args_json)`, `world_flag(flag)`, `content_get_json`, `content_list_ids`, `contract_ask_json`, `contract_list_json` ([Shared Contracts & Actuators](/reference/contracts/))
+  - `actuate(name, args_json)`, `world_flag(flag)`, `content_get_json`, `content_list_ids`, `contract_ask_json`, `contract_list_json` ([Shared contracts & actuators](/reference/contracts/))
   - `input()` (returns an `InputFrame`), `capture_input(devices)` and `release_input()` ([Input for native plugins](/reference/plugin-input/)), with key codes in `fablex_sdk::vk`
   - `cosave()` and per-actor `cosave().actor(id)`
-- **Layered TOML Config:** Reads immutable `<mod_id>/config.defaults.toml` merged with mutable `FableExtMods/_config/<mod_id>.toml` (atomic temp-file write + rename for MO2 Overwrite safety).
+- **Layered TOML config:** reads `<mod_id>/config.defaults.toml`, which never changes, merged with the player's `FableExtMods/_config/<mod_id>.toml` (written to a temp file and renamed, so it is safe in MO2's Overwrite).
 - **Keybinds:** `KeybindDescriptor` matching `manifest.schema.json` keybind definitions.
-- **Co-Save Persistence (`CoSaveStore`):** `.fablex` file format (`FXCS` magic, format v3 with a 160-byte header, SHA-256 save-bytes pairing, per-actor entries, and per-mod schema ledger; v1 and v2 still load and upgrade to v3; CRC32 integrity, atomic temp+rename) storing namespaced `<mod_id>:<slug>` binary entries without touching vanilla save files.
+- **Co-save persistence (`CoSaveStore`):** the `.fablex` file format (`FXCS` magic, format v3 with a 160-byte header, SHA-256 save-bytes pairing, per-actor entries, and per-mod schema ledger; v1 and v2 still load and upgrade to v3; CRC32 integrity, atomic temp+rename). It stores binary entries named `<mod_id>:<slug>` and never touches the game's save files.
 
-## LuaLS Stubs (`fablex_api.lua`)
+## LuaLS stubs (`fablex_api.lua`)
 
 - **Artifact:** `sdk-types/fablex_api.lua` (generated by `fablex-script` and referenced via `.luarc.json`).
 - Every function is documented with its arguments, errors and an example in the [Lua API reference](/reference/lua/), generated from these stubs.
-- Exposes typed LuaCATS annotations for:
+- It has LuaCATS type annotations for:
   - `fablex.log.{trace,debug,info,warn,error}`
   - `fablex.config.{get,get_all,set,reload,on_change}` (dotted keys; see [Mod settings menu](/reference/settings-menu/#for-mod-authors))
   - `fablex.cosave.{get,set,delete,list_keys,pairing}` and `fablex.cosave.actor(id)`
   - `fablex.pipeline(seam)` (phase-ordered value pipelines: `validate`, `override`, `add`, `multiply`, `clamp`, `post_commit`)
   - `fablex.hooks.{on,off}` and `fablex.mod.{active_mods,is_mod_loaded,plugin_state,has_domain}`
-  - `fablex.interop.{provide,call,get,version}`, `fablex.contracts.{provide,ask,list}`, `fablex.act.*` ([Shared Contracts & Actuators](/reference/contracts/)), and `fablex.has(capability)`
+  - `fablex.interop.{provide,call,get,version}`, `fablex.contracts.{provide,ask,list}`, `fablex.act.*` ([Shared contracts & actuators](/reference/contracts/)), and `fablex.has(capability)`
   - `fablex.events.{on,off,emit}`, with an optional actor filter for `actor.*` topics
   - `fablex.actors.{get,player,loaded}`, `fablex.tags.{of,has,item,defined}` and `fablex.bodies.{list,get,assign,clear}` (see [Character data](/reference/character-data/#lua-api))
   - `fablex.addr` (game functions and fields by ID; see [Address Library](/reference/address-library/#lua-fablexaddr)), `fablex.leases` ([Actor control leases](/reference/leases/)), `fablex.morphs` ([Smooth body morphing](/cookbook/smooth-body-morphing/)), `fablex.content` ([New items and files](/reference/new-content/)) and `fablex.input` (keybinds from the manifest)
@@ -70,7 +70,7 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
   - Frame scheduling: `fablex.after`, `fablex.every`, `fablex.task`, `fablex.wait`, `fablex.yield`, `fablex.cancel`, `fablex.now` (see [Keep frames smooth](/cookbook/tier2-lua-scripting/#keep-frames-smooth))
   - Lifecycle globals a script may define: `on_init`, `on_world_pre_init`, `on_world_ready`, `on_tick(dt)`, `on_reload`, `on_save`, `on_load`, `on_shutdown`. After a hot reload the new scripts get `on_init`, `on_world_pre_init` and `on_world_ready` again (only those already reached), then `on_reload`.
 - The game-independent Lua API (`fablex` lifecycle/timers/tasks, `log`, `config`, `events`, `cosave`, `interop`, `mod`, `hooks`, `pipeline`, `contracts`) is stable from launch; game-facing namespaces (`player`, `inventory`, `stats`, `world`, `actors`, `morphs`, `bodies`, `leases`, `tags`, `content`, `addr`, `act`, `ui`) are **Preview until verified in game** and marked in the stubs and reference. Deprecated functions are tagged `---@deprecated` in the stubs and warn with `FX-E404` (see the [stability policy](/reference/stability/)).
-- Every function on the `fablex` table has a stub: `cargo test -p fablex-script --test luals_coverage` walks the live table in a VM and fails on any binding without a stub, or any stub without a binding.
+- Every function on the `fablex` table has a stub. `cargo test -p fablex-script --test luals_coverage` goes through the live table in a VM and fails if a binding has no stub, or a stub has no binding.
 
 ### Using the stubs in VS Code (LuaLS)
 
@@ -91,7 +91,7 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
 
 ## Events FableExt sends
 
-Lua mods subscribe with `fablex.events.on`, native plugins with `subscribe_event` (`subscribe` in `fablex.hpp`). Mods can send any other topic, but not these, so a handler can trust them.
+Lua mods subscribe with `fablex.events.on`, native plugins with `subscribe_event` (`subscribe` in `fablex.hpp`). Mods can't send these topics themselves, so a handler can trust that they come from FableExt.
 
 | Topic | Payload | When |
 | :--- | :--- | :--- |
@@ -115,7 +115,7 @@ All other `fablex.*` topics are reserved too, except `fablex.quest.event`, which
 
 ## Framework interop
 
-Mods publish versioned interfaces named `<mod id>/<name>` and call each other's with JSON arguments and results. Declare them in the manifest (`provides`, `requires_interfaces`); a missing or too-old provider is `FX-E110`. See [Expose a framework API](/cookbook/expose-a-framework-api/) for Lua, Rust and C examples.
+Mods publish versioned interfaces named `<mod id>/<name>` and call each other's with JSON arguments and results. Declare them in the manifest (`provides`, `requires_interfaces`). If a provider is missing or too old, you get `FX-E110`. See [Expose a framework API](/cookbook/expose-a-framework-api/) for Lua, Rust and C examples.
 
 | Lua | Rust (`HostApi`) | C (`FablexHostApi`) |
 | :--- | :--- | :--- |
@@ -125,7 +125,7 @@ Mods publish versioned interfaces named `<mod id>/<name>` and call each other's 
 
 ## Capability flags
 
-Capabilities say what the engine bridge can do in the running game. Require one with `required_capabilities` in the manifest (`FX-E111` if absent), or test it with `fablex.has(name)` / `host.has_capability(name)`.
+Capabilities say what FableExt can do in the running game. Require one with `required_capabilities` in the manifest (`FX-E111` if absent), or test it with `fablex.has(name)` / `host.has_capability(name)`.
 
 | Capability | Meaning |
 | :--- | :--- |
@@ -157,7 +157,7 @@ Capabilities say what the engine bridge can do in the running game. Require one 
 | `actuator.set_world_flag` | The `SetWorldFlag` actuator stores mod-owned `<mod_id>:<flag>` flags in the co-save. Always on. |
 | `actuator.register_interact_prompt` | The `RegisterInteractPrompt` actuator is wired on this build. |
 
-Today `core.interop`, `core.leases`, `cosave.actor`, `cosave.pairing`, `patch.set_if_default`, `pipeline.v1`, `actuator.show_toast` and `actuator.set_world_flag` are always on; the remaining engine-backed capabilities turn on as the game is mapped. The mock game (`fablex run`) also turns on `pipeline.economy.price`, `pipeline.combat.damage`, `content.items`, `cosave.isolation`, the two `leases.*` effects, and, with one player actor, `actors.*`, `bodies.assign`, and `morphs.apply`. `fablex check --capabilities actors.identity,actors.enumerate` checks mods as if those were present.
+Today `core.interop`, `core.leases`, `cosave.actor`, `cosave.pairing`, `patch.set_if_default`, `pipeline.v1`, `actuator.show_toast` and `actuator.set_world_flag` are always on. The others depend on the game and turn on as we map it. The mock game (`fablex run`) also turns on `pipeline.economy.price`, `pipeline.combat.damage`, `content.items`, `cosave.isolation`, the two `leases.*` effects, and, with one player actor, `actors.*`, `bodies.assign`, and `morphs.apply`. `fablex check --capabilities actors.identity,actors.enumerate` checks mods as if those were present.
 
 ## Per-actor co-saves
 
@@ -176,7 +176,7 @@ actor.set("mood", b"grateful")?;
 
 ## Keeping generated files in sync
 
-Both artifacts are generated from Rust and checked by tests, so they cannot silently drift:
+Both files are generated from Rust, and tests fail if they are out of date:
 
 ```bash
 cargo test -p fablex-script luals   # fablex_api.lua matches the generator

@@ -5,9 +5,9 @@ description: "Lua API reference for fablex.addr."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
-**Stability:** Preview until verified in game — names, arguments, or return shapes may adjust once mapped to Fable, with release notes naming every replacement (see the [stability policy](/reference/stability/)).
+**Stability:** Preview until verified in game. Names, arguments and return values may still change once we have checked them in Fable, and the release notes will list every replacement (see the [stability policy](/reference/stability/)).
 
-Stable address IDs and hooks on game functions. A script may only use IDs listed in its manifest's `requires_ids`. See [Address Library & Hooks](/reference/address-library/).
+Stable address IDs and hooks on game functions. A script may only use IDs listed in its manifest's `requires_ids`. See [Address library & hooks](/reference/address-library/).
 
 ## `fablex.addr.resolve_id`
 
@@ -53,7 +53,7 @@ fablex.log.info("game build " .. info.steam_build_id)
 fablex.addr.hook(id, callback) -> handle: integer
 ```
 
-Hooks the function behind `id` using the `prototype` declared on that ID in `fablex-ids.json` (up to 8 arguments of `ptr`, `int`, `f32`, `f64`, or `bool`, and a matching return type or `void`). IDs without a prototype are refused so registers are never silently corrupted; use a native plugin for wider signatures. Multiple Lua mods may hook the same ID and chain in load order (with one overlap warning). Callbacks run on the thread that called the function, which is often not the frame thread. In such a callback, use its arguments and `fablex.addr`, and pass everything else to `fablex.after(0, fn)`. One thread runs Lua at a time: a call that would have to wait too long goes on without the callback (`FX-W414`). The console's `hooks` command shows how often that happened.
+Hooks the function behind `id` using the `prototype` declared on that ID in `fablex-ids.json` (up to 8 arguments of `ptr`, `int`, `f32`, `f64`, or `bool`, and a matching return type or `void`). An ID without a prototype is refused, because the hook could corrupt registers. Use a native plugin for other signatures. Multiple Lua mods may hook the same ID and chain in load order (with one overlap warning). Callbacks run on the thread that called the function, which is often not the frame thread. In such a callback, use its arguments and `fablex.addr`, and pass everything else to `fablex.after(0, fn)`. One thread runs Lua at a time: a call that would have to wait too long goes on without the callback (`FX-W414`). The console's `hooks` command shows how often that happened.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -95,7 +95,7 @@ fablex.addr.unhook(handle)
 fablex.addr.call(id, ...) -> ok: boolean, result_or_error: any
 ```
 
-Calls the game function behind `id` with arguments that match its `prototype` (at most 8). Returns true and the result (nil for a `void` function), or false and an error when the call was not made. Arguments are checked and never rounded; a `ptr` takes an address or nil. Hooks on the function run too. An `int` result is the full 64-bit register, so a 32-bit -1 arrives as 4294967295. The game runs whatever it is given: a stale address or a call at the wrong moment crashes it. Call from a frame or event callback, and read addresses again each time.
+Calls the game function behind `id` with arguments that match its `prototype` (at most 8). Returns true and the result (nil for a `void` function), or false and an error when the call was not made. Arguments are checked, and numbers are not rounded to fit. A `ptr` takes an address or nil. Hooks on the function run too. An `int` result is the full 64-bit register, so a 32-bit -1 arrives as 4294967295. The game runs whatever it is given: a stale address or a call at the wrong moment crashes it. Call from a frame or event callback, and read addresses again each time.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -120,7 +120,7 @@ end
 fablex.addr.field(id) -> offset: integer?, value_type: string?, error: string?
 ```
 
-Resolves a `field_offset` ID (e.g. `character.health`) to its byte offset on this game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches: never hard-code them.
+Resolves a `field_offset` ID (e.g. `character.health`) to its byte offset on this game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches, so don't hard-code them.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |

@@ -37,7 +37,7 @@ A few files need unpacking first, for example with 7-Zip. The app tells you when
 
 ### Check what a mod can do
 
-The preview shows what a mod has access to. A mod with **Full access** contains a DLL that FableExt loads, and it can do anything on your PC that the game can. Install those only from authors you trust. The preview also names other program files in a mod. The [player FAQ](/getting-started/faq/) explains the kinds of mods.
+The preview shows what a mod has access to. A mod with **Full access** contains a DLL that FableExt loads, and it can do anything on your PC that the game can, so only install those from authors you trust. The preview also names other program files in a mod. The [player FAQ](/getting-started/faq/) explains the kinds of mods.
 
 ## Switch, order and change mods
 

@@ -3,12 +3,12 @@ title: Mod settings menu
 description: The optional in-game settings menu that turns each mod's config.ui.toml into a page, and how mods react to changes with fablex.config.on_change.
 ---
 
-FableExt ships an optional in-game **Mod Settings** menu, in the spirit of Skyrim's MCM. Every installed mod that has a [`config.ui.toml`](/reference/settings-schema/) gets a page with the toggles, sliders, drop-downs, text fields and key bindings it describes. Players change values in game; the mod is told right away and can apply them without a restart.
+FableExt has an optional in-game **Mod Settings** menu, similar to Skyrim's MCM. Every installed mod with a [`config.ui.toml`](/reference/settings-schema/) gets a page with the toggles, sliders, drop-downs, text fields and key bindings that file describes. When a player changes a value, the mod is told right away and can apply it without a restart.
 
 :::note[What exists today]
 - The menu is an **overlay window**, opened with **F10**. It is part of the overlay, so it is not there with `[ui] overlay_enabled = false` in `fablex.toml`, and it draws through the same interactive window system as the [console](/reference/console/).
-- An entry inside the game's **own pause menu** cannot be built until the game is out, because it needs the game's menu functions in the address library. The plan and the interface it will use are in [Pause menu integration](/architecture/pause-menu-integration/). Until then the hotkey is the way in.
-- Native (C ABI) plugins are not listed yet: the menu covers mods whose config is loaded by the script runtime. Native plugins read their values at load time, so a change made by hand applies on the next start.
+- An entry inside the game's **own pause menu** has to wait until the game is out, because it needs the game's menu functions in the address library. The plan and the interface it will use are in [Pause menu integration](/architecture/pause-menu-integration/). Until then, use the hotkey.
+- Native (C ABI) plugins are not listed yet. The menu covers mods whose config is loaded by the script runtime. Native plugins read their values when they load, so a change made by hand applies on the next start.
 :::
 
 ## For players
@@ -19,7 +19,7 @@ FableExt ships an optional in-game **Mod Settings** menu, in the spirit of Skyri
 - **Reset** next to a setting restores the mod's default. **Reset page to defaults** does the whole page.
 - Settings marked **(restart)** are saved straight away but only take effect after you restart the game.
 - To rebind a key, click the binding, then press the new key with any modifiers (Ctrl, Shift, Alt).
-- If the key is already used by another mod's setting, the FableExt console (`Grave`), the object explorer (`F9`) or this menu (`F10`), the menu says who else uses it, and the binding shows **Also used by ...** until you pick a different key. Both actions would react to the key, so pick another one.
+- If the key is already used by another mod's setting, the FableExt console (`Grave`), the object explorer (`F9`) or this menu (`F10`), the menu says who else uses it, and the binding shows **Also used by ...** until you pick a different key. Until then, the key triggers both actions.
 - Your values are saved to `FableExtMods/_config/<mod_id>.toml`. Only values you changed are written, so when a mod update changes a default you have not touched, you get the new default. Under MO2 this file lands in the Overwrite folder.
 
 ### Options
@@ -39,7 +39,7 @@ If another window already uses the hotkey, the menu keeps working without one an
 
 ## For mod authors
 
-Ship a `config.ui.toml` next to `config.defaults.toml` ([format](/reference/settings-schema/)); `fablex check` validates both. Nothing else is needed for the page to appear.
+Ship a `config.ui.toml` next to `config.defaults.toml` ([format](/reference/settings-schema/)), and the page appears. `fablex check` validates both files.
 
 Values the menu writes go through the same path as `fablex.config.set`:
 
@@ -61,7 +61,7 @@ The optional first argument filters by key: `"cheats"` matches `cheats` and ever
 
 Every change is also emitted on the event bus as **`config.changed`** with the payload `{ mod_id, key, value, old_value, source }`, so one mod can follow another's settings with `fablex.events.on("config.changed", ...)`. `fablex.config.reload()` (after the file was edited outside the game) emits one event per value that changed.
 
-Event handlers run on the game's frame thread right after the change; keep them short (the usual [frame budget](/cookbook/tier2-lua-scripting/#keep-frames-smooth) applies).
+Event handlers run on the game's frame thread right after the change, so keep them short (the usual [frame budget](/cookbook/tier2-lua-scripting/#keep-frames-smooth) applies).
 
 ## How it is built
 

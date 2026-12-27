@@ -1,20 +1,20 @@
 ---
-title: Release-Day Runbook
-description: The Fable Early Access day as a sequence of timed steps, from the unlock to a published ID table, and the Cyberpunk 2077 drill that rehearses it.
+title: Release-day runbook
+description: The Fable Early Access day step by step, from the unlock to a published ID table, and the Cyberpunk 2077 drill that rehearses it.
 ---
 
-Fable's Early Access unlocks on **Feb 18, 2027**. This page turns that day into steps that are already scripted and rehearsed, so the first hours go to the few decisions only a person can make: which function is the save function, and whether the results look right.
+Fable's Early Access unlocks on **Feb 18, 2027**. Most of the steps on this page are scripted and rehearsed, which leaves the first hours for the decisions a person has to make, such as which function is the save function and whether the results look right.
 
-**This is the page to follow, from top to bottom.** The other pages hold details, and the steps below link to them when you need one.
+**Follow this page from top to bottom.** The other pages hold details, and the steps below link to them when you need one.
 
 | Page | What it is for |
 | :-- | :-- |
-| [Fable Day-One Checklist](/architecture/fable-day-one/) | The setup before the day, the profile values to fill in, and tick boxes for the steps on this page |
-| [Day-1 Recon Triage Playbook](/architecture/day1-recon-playbook/) | How to read the recon results, and what to do when a file or DLL does not load |
-| [In-Game Self-Test](/architecture/in-game-self-test/) and [Gameplay Tests](/architecture/gameplay-tests/) | What each check means |
-| [Address Library & Hooks](/reference/address-library/) | The ID table, and the evidence a release needs |
+| [Fable day-one checklist](/architecture/fable-day-one/) | The setup before the day, the profile values to fill in, and tick boxes for the steps on this page |
+| [Day-1 recon triage playbook](/architecture/day1-recon-playbook/) | How to read the recon results, and what to do when a file or DLL does not load |
+| [In-game self-test](/architecture/in-game-self-test/) and [Gameplay tests](/architecture/gameplay-tests/) | What each check means |
+| [Address library & hooks](/reference/address-library/) | The ID table, and the evidence a release needs |
 | [Nexus page kit](https://github.com/fallenclocks/fable-ext/blob/main/release/nexus/README.md) | Texts and files for the Nexus page |
-| [Patch-Day Runbook](/architecture/patch-day-runbook/) | Every game update after launch |
+| [Patch-day runbook](/architecture/patch-day-runbook/) | Every game update after launch |
 
 The tracking issue is [#238](https://github.com/fallenclocks/fable-ext/issues/238).
 
@@ -40,7 +40,7 @@ All of them are in the self-test bundle: `fable-ext-selftest-win64.zip` from the
 
 ## Before the day
 
-- Everything under *Before Feb 18* in the [Day-One Checklist](/architecture/fable-day-one/), including the self-hosted runner.
+- Everything under *Before Feb 18* in the [Day-one checklist](/architecture/fable-day-one/), including the self-hosted runner.
 - **Run the drill** (below) at least once on the newest bundle, and once more in the week before release. Note the times.
 - Preload Fable. The evening before, download the newest bundle and the newest release candidate's `win64-runtime.zip`, and extract the bundle.
 - After the last release candidate, merge nothing into `main` that is not for the launch. The final tag has to be on `main`, so whatever is merged ships.
@@ -135,7 +135,7 @@ About 20 minutes.
 3. **Read the `integrity.*` results first.** If either says `reads seen from`, or the game closes during one, Fable checks its own code. Then prefer data changes over hooks, and if the game closes, tell players to set `[safety] block_game_hooks = true`.
 4. Paste the copied comment into the tracking issue.
 
-`world.hook` and `domains.contract` are always `SKIP` here, because the self-test makes its own stand-in ID table. The real table is checked in steps 8 and 10. For anything else, see the [In-Game Self-Test](/architecture/in-game-self-test/) page.
+`world.hook` and `domains.contract` are always `SKIP` here, because the self-test makes its own stand-in ID table. The real table is checked in steps 8 and 10. For anything else, see the [In-game self-test](/architecture/in-game-self-test/) page.
 
 **Do not go on to publishing unless boot, hooks, Lua, native mods and crash capture pass.**
 
@@ -212,7 +212,7 @@ A lifecycle function must take only integer or pointer arguments and return noth
 
 Step 8 shows whether it is the right one. If no function passes, publish the table without `game.update`. Mods then tick from `Present`, and the ID can follow in a later table.
 
-IDs that Lua mods will hook (`fablex.addr.hook`) also need a `prototype` (argument and return types), or the hook is refused; see [Address Library & Hooks](/reference/address-library/).
+IDs that Lua mods will hook (`fablex.addr.hook`) also need a `prototype` (argument and return types), or the hook is refused; see [Address library & hooks](/reference/address-library/).
 
 ### Step 7: map health and gold
 
@@ -360,7 +360,7 @@ The standalone `fablex-ids-<build>.zip` from the `ids-v<n>` release is optional 
 
 1. In an up-to-date checkout, run `scripts\patchday\Run-PatchDay.cmd` once. It finds the build already in the table and saves its EXE locally as the baseline for the first patch.
 2. Finish [Commit what was learned](/architecture/fable-day-one/#commit-what-was-learned) and tick off the tracking issue.
-3. After each game update, follow the [Patch-Day Runbook](/architecture/patch-day-runbook/). The public release on Feb 23 may bring one. If the update looks large, run `Run-Recon-Fable.cmd -SkipSelfTest` first, to see whether the build changed shape.
+3. After each game update, follow the [Patch-day runbook](/architecture/patch-day-runbook/). The public release on Feb 23 may bring one. If the update looks large, run `Run-Recon-Fable.cmd -SkipSelfTest` first, to see whether the build changed shape.
 
 ## The drill
 

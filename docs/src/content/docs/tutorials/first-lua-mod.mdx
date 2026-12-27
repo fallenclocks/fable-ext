@@ -7,10 +7,10 @@ import { Code, Steps, Aside } from '@astrojs/starlight/components';
 import initLua from '../../../../../examples/first-lua-mod/scripts/init.lua?raw';
 import configToml from '../../../../../examples/first-lua-mod/config.defaults.toml?raw';
 
-You will make **Hero Boost**: a mod that turns on god mode, doubles the hero's damage and
-hands over a few health potions when the world loads, with every value set in a config file
-that players can change. It takes about ten minutes: you check it in a mock game without a window
-first, then try it in Fable.
+You will make **Hero Boost**, a mod that turns on god mode, doubles the hero's damage and hands over
+a few health potions when the world loads. Every value comes from a config file that players can
+change. It takes about ten minutes. You first check it in a mock game that has no window, then try
+it in Fable.
 
 **You need:** the [FableExt tools](/tutorials/#the-tools) and a text editor. VS Code with
 the **Lua** extension (by sumneko) gives you autocomplete for the whole API.
@@ -55,17 +55,17 @@ fablex mock game: 120 frame(s), 2 log line(s), 0 error(s)
   PASS
 ```
 
-`fablex run` is a mock game: it loads your mod against a stand-in engine, plays two seconds
-of frames, fires `on_world_ready` on the first one, and prints everything your mod logs.
-It ends with `PASS`, or with `FAIL` and the first error if a script stopped on one.
-The player, inventory and stats functions work there too, backed by in-memory values.
+`fablex run` is a mock game. It loads your mod against a stand-in engine, plays two seconds of
+frames, fires `on_world_ready` on the first one, and prints everything your mod logs. It ends with
+`PASS`, or with `FAIL` and the first error if a script stopped on one. The player, inventory and
+stats functions work there too, on made-up values.
 
 ## 3. Turn on autocomplete
 
-Open the `first-lua-mod` folder in VS Code and install the recommended **Lua** extension
-when it asks. Type `fablex.` in `scripts/init.lua`: every function is listed with its
-parameters and a short description. A typo such as `fablex.player.set_godmode` is
-underlined before you ever run it.
+Open the `first-lua-mod` folder in VS Code and install the recommended **Lua** extension when it
+asks. When you type `fablex.` in `scripts/init.lua`, you get a list of every function with its
+parameters and a short description. A typo such as `fablex.player.set_godmode` is underlined before
+you run anything.
 
 ## 4. Edit it live
 
@@ -99,13 +99,13 @@ The starter test in `tests/smoke.test.lua` looks for the greeting you just repla
 <Aside type="tip" title="Typos don't break anything">
   If you save a file with a syntax error, the watch window prints the file and line, and
   the previous version of your mod keeps running. Fix it, save again, and it reloads.
-  A script that loads and then stops on an error is different: the old version is already
-  gone, so nothing from your mod runs until you save a fix. The `reload` line says which.
+  A script that loads and then stops on an error is different. By then the old version is gone, so
+  nothing from your mod runs until you save a fix. The `reload` line says which of the two happened.
   The same hot reload works in the game with `[dev] hot_reload = true` in
   `FableExtMods/_config/fablex.toml`.
 </Aside>
 
-A few things worth noticing in the code:
+A few notes on the code:
 
 - **`fablex.config.get(key, default)`** reads `config.defaults.toml`, overridden by the
   player's `FableExtMods/_config/first-lua-mod.toml`. Change `potions = 3` to `5` and save.
@@ -114,9 +114,9 @@ A few things worth noticing in the code:
   It runs again after every save the player loads, and after each hot reload. So Hero Boost
   gives its potions every time. To give something once per save, remember that you did:
   `if not fablex.cosave.get("gave_potions") then ... fablex.cosave.set("gave_potions", true) end`.
-- **`fablex.player.is_available()`** is false until FableExt has mapped the gameplay
-  functions for the game build that is running. Checking it means a game update makes your
-  mod log a warning instead of failing.
+- **`fablex.player.is_available()`** is false until FableExt knows where the gameplay functions are
+  in the running game build. If you check it, your mod logs a warning after a game update instead of
+  failing.
 - **`fablex.every(5, fn)`** runs `fn` every five seconds of game time. There are also
   `fablex.after` and `fablex.task`; see the [timers example](/examples/gallery/#timers-and-saves).
 
@@ -137,11 +137,10 @@ off. (Using Mod Organizer 2 for the game? Install the mod there instead; MO2 kee
 out of the real `FableExtMods/`.)
 
 <Aside type="caution" title="The mock game is where this tutorial works today">
-  The player, inventory and stats calls need engine functions that are mapped only after
-  the game is out. On the real game `fablex.player.is_available()` returns false, so Hero
-  Boost logs a warning and changes nothing. Everything else (config, events, timers,
-  logging) works there now. Use `fablex run` to see the full effect, and
-  `fablex run . --no-gameplay` to see the warning.
+  The player, inventory and stats calls need engine functions that we can only map once the game is
+  out. On the real game `fablex.player.is_available()` returns false for now, so Hero Boost logs a
+  warning and changes nothing. Everything else (config, events, timers, logging) works there. Use
+  `fablex run` to see the full effect, and `fablex run . --no-gameplay` to see the warning.
 </Aside>
 
 ## 6. Check and package it

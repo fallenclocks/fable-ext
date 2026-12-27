@@ -1,5 +1,5 @@
 ---
-title: JSON Schemas
+title: JSON schemas
 description: The JSON Schemas for every file a mod ships or FableExt writes, with where each file lives and what it holds.
 ---
 
@@ -11,31 +11,31 @@ Every path a mod names (patch `target`, `exclusive_paths`, `tiers` entries, load
 
 When FableExt reads a mod's folder it never follows links or junctions, and a script listed in the manifest must be inside the mod's own folder.
 
-## 1. Mod Manifest (`manifest.schema.json`)
+## 1. Mod manifest (`manifest.schema.json`)
 
 - **Schema file:** [`manifest.schema.json`](/schemas/manifest.schema.json)
 - **Location in mod:** `<mod_id>/manifest.json`
 - **Required fields:** `schema_version` (`1`), `mod_id` (`^[a-z0-9][a-z0-9_-]{1,63}$`), `name`, `version` (strict SemVer 2.0.0).
 - **Optional fields:** `abi_version` (required only for mods shipping native plugins in `tiers.plugins`; checked against the host's supported ABI range with `FX-E108`), `requires_fablex` (SemVer range matched against the running FableExt version in a lenient pre-pass before strict validation; emits `FX-E116` "update FableExt" if too old, while unrecognized fields at runtime emit `FX-E117`), `author`, `description`, `license`, `homepage`, `nexus_mod_id` (your Nexus page's number; mod managers use it for [update alerts](/getting-started/mo2-and-nexus/#update-alerts-set-nexus_mod_id)), `game_build_range`, `dependencies`, `optional_dependencies`, `conflicts` (mod ID to SemVer range; if both are enabled, the one that loads first stays on and the other is switched off with `FX-E209`), `load_after`, `load_before`, `required_domains` (`character`, `ui`, `economy`, `npc_social`, `combat`, `world`), `requires_ids` (address-library IDs, see [Address Library](/reference/address-library/)), `exclusive_paths`, `tiers` (`assets`, `patches`, `scripts`, `plugins`), `lua_limits` (`max_memory_bytes`, `max_instructions_per_call`, `max_instructions_per_tick`, `max_run_ms`), `keybinds`, `content_rating` (`general` or `mature`, see below), `provides` and `requires_interfaces` (see [Expose an API from your framework](/cookbook/expose-a-framework-api/)), `required_capabilities` (see [capability flags](/reference/abi-sdk-lua/#capability-flags)), `pipeline_overrides` (value pipeline seams where the mod may set a base value, see [`fablex.pipeline`](/reference/lua/pipeline/)), `contracts` (`provides` and `uses`, see [Shared contracts](/reference/contracts/)), and `cosave` (`schema`: the version of the mod's co-save data, see [Co-saves](/reference/runtime-config/#co-saves), and `migrations`, below).
 - **`cosave.migrations`:** steps that upgrade data saved by an older version of your mod, each `{ from, to, ops }` with an optional `description`. The operations are `rename_key`, `copy_key`, `delete_key`, `set_default`, `set_value` and `transform_number`, plus field edits; the schema lists them all. They run when an older save loads. Try them first with [`fablex save migrate --dry-run`](/reference/cli/#fablex-save).
-- **`content_rating`:** `"general"` (the default when absent) or `"mature"`. It is information only: mod managers show it so a collection or profile can see which mods are mature-rated, and `fablex check` reports it. FableExt makes no decision from it and does not filter, hide or block anything, and it does not replace the adult-content tag a mod page needs on its host.
+- **`content_rating`:** `"general"` (the default when absent) or `"mature"`. Mod managers show it, so players can see which mods in a collection or profile are mature-rated, and `fablex check` reports it. FableExt does not filter, hide or block anything because of it. It does not replace the adult-content tag that a mod page needs on its host.
 
-## 2. Declarative Data Patch (`patch.schema.json`)
+## 2. Declarative data patch (`patch.schema.json`)
 
 - **Schema file:** [`patch.schema.json`](/schemas/patch.schema.json)
 - **Location in mod:** `<mod_id>/patches/*.patch.json`
 - **Required fields:** `schema_version` (`1`), `target` (normalized relative VPath), `operations` (non-empty array).
-- **Keyed-path invariant:** Every `path` must use attribute-keyed predicates (`Items/Weapon[@id='sword_iron']/@base_damage`) and **strictly rejects positional `[N]` indexing** (`FX-E201`).
+- **Paths use IDs:** every `path` must pick entries by an attribute (`Items/Weapon[@id='sword_iron']/@base_damage`). Positions such as `[N]` are **always rejected** (`FX-E201`).
 - **Operations:** `set`, `set_if_default`, `add`, `multiply`, `clamp`, `append`, `prepend`, `insert_before`, `insert_after`, `upsert`, `merge_attrs`, `remove`, with `value_type` (`i32`, `f32`, `bool`, `vec3`, `string`, `hash`), `expect_matches`, `allow_multi_match`, `on_missing`, `exclusive`, `value_from_config`, and `when` guards that can be nested (`mod_loaded`, `mod_not_loaded`, `build_gte`, `config`, `attr_equals`, `all`, `any`, `not`).
 
-## 3. Load Order IPC (`load_order.schema.json`)
+## 3. Load order IPC (`load_order.schema.json`)
 
 - **Schema file:** [`load_order.schema.json`](/schemas/load_order.schema.json)
 - **Location at runtime:** `FableExtMods/fablex_load_order.json` (written into MO2 Overwrite by `mo2-plugin/fablex_mo2_sync.py` or generated by `fablex-cli`).
 - **Required fields:** `schema_version` (`1`), `generated_by` (`"mo2" | "cli" | "standalone"`), `generated_at` (RFC 3339 timestamp), `mods` array (`mod_id`, `enabled`, `priority`, optional `staging_dir`, `real_path`, `source_mod_name`).
 - **Optional fields:** `profile`, `game_root`. Violations emit `FX-E112`.
 
-## 4. Settings Description (`config_ui.schema.json`)
+## 4. Settings description (`config_ui.schema.json`)
 
 - **Schema file:** [`config_ui.schema.json`](/schemas/config_ui.schema.json)
 - **Location in mod:** `<mod_id>/config.ui.toml` (optional; TOML validated as JSON)
@@ -76,7 +76,7 @@ When FableExt reads a mod's folder it never follows links or junctions, and a sc
 
 - **Schema file:** [`patch_report.schema.json`](/schemas/patch_report.schema.json)
 - **Produced by:** `fablex addrlib patch --report-json <file>`
-- **Fields:** `schema` (`fablex.patch-report/1`), `new_build`, optional `baseline` (with `exe_available`), table versions, `counts` per status, `needs_attention`, and `ids`: per ID its `kind`, `status` (`unchanged`, `moved`, `added`, `repaired`, `suspect`, `needs_review`, `unresolved`), RVAs, failed `checks`, scrubbed `attempts`, and `repair` candidates with scores, evidence in words and proposed signatures. Safe to paste. See the [Patch-Day Runbook](/architecture/patch-day-runbook/).
+- **Fields:** `schema` (`fablex.patch-report/1`), `new_build`, optional `baseline` (with `exe_available`), table versions, `counts` per status, `needs_attention`, and `ids`: per ID its `kind`, `status` (`unchanged`, `moved`, `added`, `repaired`, `suspect`, `needs_review`, `unresolved`), RVAs, failed `checks`, scrubbed `attempts`, and `repair` candidates with scores, evidence in words and proposed signatures. Safe to paste. See the [Patch-day runbook](/architecture/patch-day-runbook/).
 
 ## 11. Mesh sidecar (`mesh_sidecar.schema.json`)
 
@@ -107,12 +107,12 @@ When FableExt reads a mod's folder it never follows links or junctions, and a sc
 - **Schema file:** [`spatial_delta.schema.json`](/schemas/spatial_delta.schema.json)
 - **Location in mod:** `<mod_id>/world/*.json`
 - **Status:** Draft (`fablex.spatial-delta/1`). Files are checked, loaded and combined, but not applied to the game world yet.
-- **Fields:** `schema`, `region`, `add`, `hide`, `move`. Adds combine, hides are idempotent, and two moves of the same object are settled by priority, then load order. See [Spatial Deltas (Draft)](/reference/spatial-deltas/).
+- **Fields:** `schema`, `region`, `add`, `hide`, `move`. Adds combine, hiding something twice is the same as hiding it once, and two moves of the same object are settled by priority, then load order. See [Spatial deltas (draft)](/reference/spatial-deltas/).
 
 ## 16. Quest graphs, draft (`quest_graph.schema.json`)
 
 - **Schema file:** [`quest_graph.schema.json`](/schemas/quest_graph.schema.json)
 - **Location in mod:** `<mod_id>/quests/*.json`
 - **Status:** Draft (`fablex.quest-graph/1`). Graphs run when a mod sends them events. Attachments to the game's own quests do nothing yet.
-- **Fields:** `schema`, `id`, `initial_state`, `attach`, `states`. Attachments compose additively, state lives in the co-save, and effects are the same actions as `fablex.act`. See [Quest Graphs (Draft)](/reference/quest-graphs/).
+- **Fields:** `schema`, `id`, `initial_state`, `attach`, `states`. Several graphs can attach to the same quest, state lives in the co-save, and effects are the same actions as `fablex.act`. See [Quest graphs (draft)](/reference/quest-graphs/).
 

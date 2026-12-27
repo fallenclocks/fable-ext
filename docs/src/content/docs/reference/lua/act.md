@@ -5,9 +5,9 @@ description: "Lua API reference for fablex.act."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
-**Stability:** Preview until verified in game — names, arguments, or return shapes may adjust once mapped to Fable, with release notes naming every replacement (see the [stability policy](/reference/stability/)).
+**Stability:** Preview until verified in game. Names, arguments and return values may still change once we have checked them in Fable, and the release notes will list every replacement (see the [stability policy](/reference/stability/)).
 
-Single validated, capability-gated, save-state-classified actuator door for mutating world state. See [Shared Contracts & Actuators](/reference/contracts/).
+Functions that change the game world, such as adding gold or spawning an item. Each call checks its arguments and returns whether the change was accepted. `persistence` in the result says where the change is kept: in the game's save (`vanilla_state`), in the mod's co-save (`mod_state`) or nowhere (`ephemeral`). See [Shared contracts & actuators](/reference/contracts/).
 
 ## `fablex.act.call`
 
@@ -15,7 +15,7 @@ Single validated, capability-gated, save-state-classified actuator door for muta
 fablex.act.call(name, args?) -> FablexActuatorOutcome
 ```
 
-Invokes any named actuator through the validated, capability-gated actuator door.
+Calls an actuator by name. The arguments are checked first.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -25,7 +25,7 @@ Invokes any named actuator through the validated, capability-gated actuator door
 **Returns:** `FablexActuatorOutcome`
 
 ```lua
-local out = fablex.act.call("ShowToast", { message = "Hello from actuator door" })
+local out = fablex.act.call("ShowToast", { message = "Hello from my mod" })
 fablex.log.info("status: " .. out.status .. " (" .. out.persistence .. ")")
 ```
 
@@ -35,7 +35,7 @@ fablex.log.info("status: " .. out.status .. " (" .. out.persistence .. ")")
 fablex.act.adjust_gold(amount, reason?) -> FablexActuatorOutcome
 ```
 
-Adjusts player gold by a non-zero integer delta (`vanilla_state`).
+Adds gold to the player, or takes it away with a negative amount. The amount can't be 0 (`vanilla_state`).
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -55,7 +55,7 @@ fablex.log.info("adjust_gold: " .. out.status)
 fablex.act.spawn_item(item_id, count?) -> FablexActuatorOutcome
 ```
 
-Spawns an item into inventory (`vanilla_state` for `fable:*`, `mod_state` for mod items).
+Adds an item to the player's inventory (`vanilla_state` for `fable:*`, `mod_state` for mod items).
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -115,7 +115,7 @@ fablex.log.info("set_npc_attitude: " .. out.status)
 fablex.act.show_toast(message, title?) -> FablexActuatorOutcome
 ```
 
-Displays a short core runtime toast notification (`ephemeral`, always available).
+Shows a short notification (`ephemeral`, always available).
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -135,7 +135,7 @@ fablex.log.info("show_toast: " .. out.status)
 fablex.act.play_stock_emote(actor, emote_id) -> FablexActuatorOutcome
 ```
 
-Plays a stock animation/emote by ID on an actor (`ephemeral`).
+Plays one of the game's own animations or emotes on an actor, by ID (`ephemeral`).
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -155,7 +155,7 @@ fablex.log.info("play_stock_emote: " .. out.status)
 fablex.act.set_world_flag(flag, value) -> FablexActuatorOutcome
 ```
 
-Sets a world flag (`mod_state` in co-save for `<mod_id>:<flag>`, `vanilla_state` for `fable:<flag>`).
+Sets a world flag. `<mod_id>:<flag>` is kept in the co-save (`mod_state`), and `fable:<flag>` in the game's save (`vanilla_state`).
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -197,7 +197,7 @@ end
 fablex.act.register_interact_prompt(target_id, label) -> FablexActuatorOutcome
 ```
 
-Registers a transient interaction prompt on a target (`ephemeral`).
+Shows an interaction prompt on a target. It isn't saved (`ephemeral`).
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |

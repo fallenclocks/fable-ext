@@ -3,9 +3,9 @@ title: Expose a framework API to other mods
 description: Publish a versioned interface from a Lua or native framework mod, call it from other mods, and check engine capabilities.
 ---
 
-A framework mod (a body framework, a quest library, a settings hub) usually wants other mods to call it directly instead of copying its code. FableExt gives every mod a small, versioned interop layer for that. It works the same from Lua, C/C++ and Rust, and a Lua mod can call a native provider or the other way round.
+If you write a framework mod (a body framework, a quest library, a settings hub), other mods will want to call it directly instead of copying its code. FableExt has a small, versioned way for mods to call each other. It works the same from Lua, C/C++ and Rust, and a Lua mod can call a native one or the other way round.
 
-Only JSON crosses between mods. Each mod keeps its own Lua VM and its own memory, so a crash or a slow handler in one framework never corrupts another.
+Mods only pass JSON to each other. Each one keeps its own Lua VM and its own memory, so a script error in one framework doesn't corrupt another.
 
 ## Before you build a loader
 
@@ -43,13 +43,13 @@ An interface is named `<provider mod id>/<name>`, for example `body_core/bodies`
 }
 ```
 
-`fablex check` and the boot check report `FX-E110` when no active mod provides `body_core/bodies` at a version matching `^1.1`, and the consumer is disabled instead of failing later. The provider always loads before its consumers.
+If no active mod provides `body_core/bodies` at a version matching `^1.1`, `fablex check` and the check at game start report `FX-E110` and disable the consumer, so it doesn't fail later. The provider always loads before its consumers.
 
-Bump the interface version the way you would a library: a new method is a minor bump, removing or changing a method is a major bump. Keep the interface version separate from the mod version so a bug-fix release of the mod does not look like an API change.
+Version the interface the way you would a library. A new method is a minor bump, and removing or changing a method is a major bump. Keep the interface version separate from the mod version, so that a bug-fix release of the mod doesn't look like an API change.
 
 ### Changing a major version
 
-A mod cannot provide the same name at two versions: a second `provide` of a name it already provides fails with `AlreadyProvided`. So when a method must change incompatibly, publish the new interface beside the old one under a new name, for example `body_core/bodies2` next to `body_core/bodies`, and keep both working for a while. Consumers move to `bodies2` when they are ready; `fablex.interop.version` tells you which names are installed.
+A mod can't provide the same name at two versions. A second `provide` of a name it already provides fails with `AlreadyProvided`. When a method has to change incompatibly, publish the new interface beside the old one under a new name, for example `body_core/bodies2` next to `body_core/bodies`, and keep both working for a while. Other mods can then move to `bodies2` when they are ready. `fablex.interop.version` tells you which names are installed.
 
 To deprecate the old name, say so in your docs and changelog, log a warning from its handlers (once per caller is enough), and remove it in a later release. Removing it is a major change of your mod, and consumers that still require it get `FX-E110` at boot instead of a failure at call time.
 
@@ -78,7 +78,7 @@ fablex.interop.provide("bodies", "1.2.0", {
 })
 ```
 
-A handler that raises an error returns that error to the caller (logged as `FX-W111` against the provider); the provider keeps running. A handler that runs too long is stopped by the usual Lua limits and quarantines the provider, not the caller.
+If a handler raises an error, the caller gets that error (logged as `FX-W111` against the provider) and the provider keeps running. If a handler runs too long, the usual Lua limits stop it, and the provider is quarantined. The caller is not.
 
 ## Call it from Lua
 
@@ -97,7 +97,7 @@ if preset == nil and why then fablex.log.warn(why) end
 
 Every call returns the result, or `nil` and an error string. `fablex.interop.call(name, method, args)` does the same without a proxy, and `fablex.interop.version(name)` tells you which version is installed, for optional features.
 
-A provider cannot call back into a mod that is calling it (A calls B, B calls A): that call fails with a re-entry error instead of deadlocking. A script may call its own mod's plugin, and the plugin may call the scripts ([example](/cookbook/combine-patches-lua-and-rust/)), but not in a circle: when Lua calls the plugin, the plugin can't call back into Lua before it returns. Chains of different mods are limited to 16 levels, shared with event dispatch.
+A provider can't call back into a mod that is calling it (A calls B, B calls A). That call fails with a re-entry error, because otherwise both would wait forever. A script may call its own mod's plugin, and the plugin may call the scripts ([example](/cookbook/combine-patches-lua-and-rust/)), but not in a circle: when Lua calls the plugin, the plugin can't call back into Lua before it returns. Chains of different mods are limited to 16 levels, shared with event dispatch.
 
 ## Provide and call from Rust
 
@@ -129,7 +129,7 @@ fn list_bodies(host: &HostApi<'_>) -> Result<Value, SdkError> {
 
 Native mods may only provide interfaces during `on_register`. Interfaces are removed when the mod unloads.
 
-If you need raw speed between two native frameworks, `provide_interface_with_vtable` also publishes a pointer to your own C vtable, and consumers fetch it with `query_interface(name, requirement)`. You own that struct's layout and its compatibility; the JSON path stays available for Lua callers.
+If JSON is too slow between two native frameworks, `provide_interface_with_vtable` also publishes a pointer to your own C vtable, and consumers fetch it with `query_interface(name, requirement)`. You are then responsible for that struct's layout and compatibility. Lua callers can still use the JSON path.
 
 ## Provide and call from C or C++
 
@@ -163,7 +163,7 @@ Callers use `host->call_interface(...)` with the same two-call buffer convention
 
 ## Capability flags
 
-Some features depend on what the engine bridge can do in the running game, which changes as the game gets mapped. Mods ask for them by name instead of guessing from version numbers:
+Some features depend on what FableExt can do in the running game, and that grows as the game gets mapped. Mods ask for a feature by name, so they don't have to guess from version numbers:
 
 ```json
 { "required_capabilities": ["actors.identity"] }
@@ -182,4 +182,4 @@ From Rust use `host.has_capability("actors.events")`. The full list is in the [c
 
 ## Content rating
 
-If your mod contains mature content, say so in the manifest with `"content_rating": "mature"`. FableExt does not filter on it: `fablex check` lists mature mods, and MO2 and Vortex show the label so players know what they installed. Leave it out for everything else (the default is `general`).
+If your mod contains mature content, say so in the manifest with `"content_rating": "mature"`. FableExt doesn't filter on it. `fablex check` lists mature mods, and MO2 and Vortex show the label so players know what they installed. Otherwise leave it out (the default is `general`).

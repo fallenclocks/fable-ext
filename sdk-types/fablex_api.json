@@ -342,7 +342,7 @@
     {
       "path": "fablex.cosave.pairing",
       "signature": "fablex.cosave.pairing()",
-      "description": "How sure the core is that the loaded co-save belongs to the active game save: `\"paired\"`, `\"repaired\"`, `\"adopted\"`, `\"stale\"`, or `\"fresh\"`.",
+      "description": "How sure FableExt is that the loaded co-save belongs to the active game save: `\"paired\"`, `\"repaired\"`, `\"adopted\"`, `\"stale\"`, or `\"fresh\"`.",
       "stability": "stable",
       "params": [],
       "returns": [
@@ -1588,7 +1588,7 @@
     {
       "path": "fablex.addr.hook",
       "signature": "fablex.addr.hook(id, callback)",
-      "description": "Hooks the function behind `id` using the `prototype` declared on that ID in `fablex-ids.json` (up to 8 arguments of `ptr`, `int`, `f32`, `f64`, or `bool`, and a matching return type or `void`). IDs without a prototype are refused so registers are never silently corrupted; use a native plugin for wider signatures. Multiple Lua mods may hook the same ID and chain in load order (with one overlap warning). Callbacks run on the thread that called the function, which is often not the frame thread. In such a callback, use its arguments and `fablex.addr`, and pass everything else to `fablex.after(0, fn)`. One thread runs Lua at a time: a call that would have to wait too long goes on without the callback (`FX-W414`). The console's `hooks` command shows how often that happened.",
+      "description": "Hooks the function behind `id` using the `prototype` declared on that ID in `fablex-ids.json` (up to 8 arguments of `ptr`, `int`, `f32`, `f64`, or `bool`, and a matching return type or `void`). An ID without a prototype is refused, because the hook could corrupt registers. Use a native plugin for other signatures. Multiple Lua mods may hook the same ID and chain in load order (with one overlap warning). Callbacks run on the thread that called the function, which is often not the frame thread. In such a callback, use its arguments and `fablex.addr`, and pass everything else to `fablex.after(0, fn)`. One thread runs Lua at a time: a call that would have to wait too long goes on without the callback (`FX-W414`). The console's `hooks` command shows how often that happened.",
       "stability": "preview",
       "params": [
         {
@@ -1636,7 +1636,7 @@
     {
       "path": "fablex.addr.call",
       "signature": "fablex.addr.call(id, ...)",
-      "description": "Calls the game function behind `id` with arguments that match its `prototype` (at most 8). Returns true and the result (nil for a `void` function), or false and an error when the call was not made. Arguments are checked and never rounded; a `ptr` takes an address or nil. Hooks on the function run too. An `int` result is the full 64-bit register, so a 32-bit -1 arrives as 4294967295. The game runs whatever it is given: a stale address or a call at the wrong moment crashes it. Call from a frame or event callback, and read addresses again each time.",
+      "description": "Calls the game function behind `id` with arguments that match its `prototype` (at most 8). Returns true and the result (nil for a `void` function), or false and an error when the call was not made. Arguments are checked, and numbers are not rounded to fit. A `ptr` takes an address or nil. Hooks on the function run too. An `int` result is the full 64-bit register, so a 32-bit -1 arrives as 4294967295. The game runs whatever it is given: a stale address or a call at the wrong moment crashes it. Call from a frame or event callback, and read addresses again each time.",
       "stability": "preview",
       "params": [
         {
@@ -1668,7 +1668,7 @@
     {
       "path": "fablex.addr.field",
       "signature": "fablex.addr.field(id)",
-      "description": "Resolves a `field_offset` ID (e.g. `character.health`) to its byte offset on this game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches: never hard-code them.",
+      "description": "Resolves a `field_offset` ID (e.g. `character.health`) to its byte offset on this game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches, so don't hard-code them.",
       "stability": "preview",
       "params": [
         {
@@ -2055,7 +2055,7 @@
     {
       "path": "fablex.input.on_keybind",
       "signature": "fablex.input.on_keybind(id, fn)",
-      "description": "Subscribes `fn` to a keybind declared in this mod's `manifest.json` `keybinds` array. Fires on the frame thread whenever the player presses the bound chord while the overlay is not capturing keyboard input, respecting overrides in `keybinds.<id>`.",
+      "description": "Calls `fn` for a keybind declared in this mod's `manifest.json` `keybinds` array. Runs on the frame thread when the player presses the key, unless the overlay has the keyboard. The player can choose another key in `keybinds.<id>`.",
       "stability": "preview",
       "params": [
         {
@@ -2103,7 +2103,7 @@
     {
       "path": "fablex.input.keybind_label",
       "signature": "fablex.input.keybind_label(id)",
-      "description": "Returns the active chord label (for example `\"Ctrl+F6\"`) for one of this mod's keybinds, or `nil` if the keybind is unbound or undeclared.",
+      "description": "The key now set for one of this mod's keybinds (for example `\"Ctrl+F6\"`), or `nil` if it has no key or isn't declared.",
       "stability": "preview",
       "params": [
         {
@@ -2124,7 +2124,7 @@
     {
       "path": "fablex.input.list_keybinds",
       "signature": "fablex.input.list_keybinds()",
-      "description": "Lists every keybind declared in this mod's `manifest.json`, with its active chord.",
+      "description": "Lists every keybind declared in this mod's `manifest.json`, with the key now set for it.",
       "stability": "preview",
       "params": [],
       "returns": [
@@ -2159,7 +2159,7 @@
     {
       "path": "fablex.pipeline",
       "signature": "fablex.pipeline(seam)",
-      "description": "Returns a phase-ordered value pipeline handle for `seam` (for example `\"economy.price\"` or `\"combat.damage\"`). Additive, Multiplicative, and Clamp handlers compose in canonical phase order independently of load order. Handlers run when the game works the value out, if `fablex.has(\"pipeline.\" .. seam)` is true on this build. The game can do that on any of its threads and waits for the answer, so only work with `ev` and with values you already have, and leave the rest to `fablex.after(0, fn)`. A field of `ev` that this build does not know is nil. `economy.price`: `base_price`, `shop_id`, `item_id`, `is_buying`, `reputation_modifier`. `economy.property_income`: `base_amount`, `property_id`, `settlement_id`, `is_wage`. `economy.job_reward`: `base_gold`, `job_id`, `quality_tier`. `combat.damage`: `base_damage`, `attacker`, `attacker_is_player`, `defender`, `defender_is_player`, `damage_kind`, `is_critical`.",
+      "description": "Returns the pipeline for a value of the game, named by `seam` (for example `\"economy.price\"` or `\"combat.damage\"`). The load order makes no difference to `add`, `multiply` and `clamp` handlers. Handlers run when the game works the value out, if `fablex.has(\"pipeline.\" .. seam)` is true on this build. The game can do that on any of its threads and waits for the answer, so only work with `ev` and with values you already have, and leave the rest to `fablex.after(0, fn)`. A field of `ev` that this build does not know is nil. `economy.price`: `base_price`, `shop_id`, `item_id`, `is_buying`, `reputation_modifier`. `economy.property_income`: `base_amount`, `property_id`, `settlement_id`, `is_wage`. `economy.job_reward`: `base_gold`, `job_id`, `quality_tier`. `combat.damage`: `base_damage`, `attacker`, `attacker_is_player`, `defender`, `defender_is_player`, `damage_kind`, `is_critical`.",
       "stability": "stable",
       "params": [
         {
@@ -2906,7 +2906,7 @@
     {
       "path": "fablex.ui.create_window",
       "signature": "fablex.ui.create_window(spec)",
-      "description": "Creates a window drawn by core from the widget list you give it with set_widgets.",
+      "description": "Creates a window. FableExt draws it from the widget list you give it with set_widgets.",
       "stability": "preview",
       "params": [
         {
@@ -3010,7 +3010,7 @@
     {
       "path": "fablex.contracts.provide",
       "signature": "fablex.contracts.provide(name, handler)",
-      "description": "Registers a pure handler answering a shared contract (`contract.<name>` or `<mod_id>:<name>`). For custom contracts, pass the gather rule as the second argument.",
+      "description": "Registers a handler that answers a shared contract (`contract.<name>` or `<mod_id>:<name>`). It must not change anything. For custom contracts, pass the gather rule as the second argument.",
       "stability": "stable",
       "params": [
         {
@@ -3037,7 +3037,7 @@
     {
       "path": "fablex.contracts.ask",
       "signature": "fablex.contracts.ask(name, query, default_gather)",
-      "description": "Asks a shared contract and returns the gathered result. With no providers, returns the rule's neutral value.",
+      "description": "Asks a shared contract and returns the combined answer, or the rule's neutral value when no mod answers.",
       "stability": "stable",
       "params": [
         {
@@ -3070,7 +3070,7 @@
     {
       "path": "fablex.contracts.list",
       "signature": "fablex.contracts.list()",
-      "description": "Lists active shared contracts and their providing mods.",
+      "description": "Lists the shared contracts in use and the mods that answer them.",
       "stability": "stable",
       "params": [],
       "returns": [
@@ -3084,7 +3084,7 @@
     {
       "path": "fablex.act.call",
       "signature": "fablex.act.call(name, args)",
-      "description": "Invokes any named actuator through the validated, capability-gated actuator door.",
+      "description": "Calls an actuator by name. The arguments are checked first.",
       "stability": "preview",
       "params": [
         {
@@ -3111,7 +3111,7 @@
     {
       "path": "fablex.act.adjust_gold",
       "signature": "fablex.act.adjust_gold(amount, reason)",
-      "description": "Adjusts player gold by a non-zero integer delta (`vanilla_state`).",
+      "description": "Adds gold to the player, or takes it away with a negative amount. The amount can't be 0 (`vanilla_state`).",
       "stability": "preview",
       "params": [
         {
@@ -3138,7 +3138,7 @@
     {
       "path": "fablex.act.spawn_item",
       "signature": "fablex.act.spawn_item(item_id, count)",
-      "description": "Spawns an item into inventory (`vanilla_state` for `fable:*`, `mod_state` for mod items).",
+      "description": "Adds an item to the player's inventory (`vanilla_state` for `fable:*`, `mod_state` for mod items).",
       "stability": "preview",
       "params": [
         {
@@ -3219,7 +3219,7 @@
     {
       "path": "fablex.act.show_toast",
       "signature": "fablex.act.show_toast(message, title)",
-      "description": "Displays a short core runtime toast notification (`ephemeral`, always available).",
+      "description": "Shows a short notification (`ephemeral`, always available).",
       "stability": "preview",
       "params": [
         {
@@ -3246,7 +3246,7 @@
     {
       "path": "fablex.act.play_stock_emote",
       "signature": "fablex.act.play_stock_emote(actor, emote_id)",
-      "description": "Plays a stock animation/emote by ID on an actor (`ephemeral`).",
+      "description": "Plays one of the game's own animations or emotes on an actor, by ID (`ephemeral`).",
       "stability": "preview",
       "params": [
         {
@@ -3273,7 +3273,7 @@
     {
       "path": "fablex.act.set_world_flag",
       "signature": "fablex.act.set_world_flag(flag, value)",
-      "description": "Sets a world flag (`mod_state` in co-save for `<mod_id>:<flag>`, `vanilla_state` for `fable:<flag>`).",
+      "description": "Sets a world flag. `<mod_id>:<flag>` is kept in the co-save (`mod_state`), and `fable:<flag>` in the game's save (`vanilla_state`).",
       "stability": "preview",
       "params": [
         {
@@ -3321,7 +3321,7 @@
     {
       "path": "fablex.act.register_interact_prompt",
       "signature": "fablex.act.register_interact_prompt(target_id, label)",
-      "description": "Registers a transient interaction prompt on a target (`ephemeral`).",
+      "description": "Shows an interaction prompt on a target. It isn't saved (`ephemeral`).",
       "stability": "preview",
       "params": [
         {
@@ -4503,7 +4503,7 @@
           "name": "allow_gamepad_chord",
           "type": "boolean",
           "optional": false,
-          "description": "Whether gamepad chords are permitted"
+          "description": "Whether a gamepad button combination is allowed"
         }
       ]
     },
@@ -5432,7 +5432,7 @@
         {
           "path": "FablexPipeline:add",
           "signature": "FablexPipeline:add(fn)",
-          "description": "Registers a pure Additive handler on this seam (`fn(ev) -> number?`).",
+          "description": "Adds the number that `fn(ev)` returns to the value. Return nil to leave it alone.",
           "stability": "stable",
           "params": [
             {
@@ -5453,7 +5453,7 @@
         {
           "path": "FablexPipeline:multiply",
           "signature": "FablexPipeline:multiply(fn)",
-          "description": "Registers a pure Multiplicative handler on this seam (`fn(ev) -> number?`).",
+          "description": "Multiplies the value by the number that `fn(ev)` returns. Return nil to leave it alone.",
           "stability": "stable",
           "params": [
             {
@@ -5474,7 +5474,7 @@
         {
           "path": "FablexPipeline:override",
           "signature": "FablexPipeline:override(fn, opts)",
-          "description": "Registers a pure BaseOverride handler on this seam. Strong overrides require the seam in `manifest.json` `pipeline_overrides`.",
+          "description": "Replaces the base value with the number that `fn(ev)` returns. Unless you pass `weak = true`, list the seam in `manifest.json` `pipeline_overrides`.",
           "stability": "stable",
           "params": [
             {
@@ -5501,7 +5501,7 @@
         {
           "path": "FablexPipeline:clamp",
           "signature": "FablexPipeline:clamp(fn)",
-          "description": "Registers a pure Clamp handler on this seam (`fn(ev) -> { min?: number, max?: number }?`).",
+          "description": "Keeps the value inside the limits that `fn(ev)` returns: `{ min?: number, max?: number }`.",
           "stability": "stable",
           "params": [
             {
@@ -5522,7 +5522,7 @@
         {
           "path": "FablexPipeline:validate",
           "signature": "FablexPipeline:validate(fn)",
-          "description": "Registers a pure Validate handler on a vetoable seam (`fn(ev) -> false, reason` to veto).",
+          "description": "Lets `fn(ev)` stop the change by returning `false, reason`. Only some seams allow this.",
           "stability": "stable",
           "params": [
             {
@@ -5543,7 +5543,7 @@
         {
           "path": "FablexPipeline:after",
           "signature": "FablexPipeline:after(fn)",
-          "description": "Registers a PostCommit observer (`fn(ev, result)`). Side effects are permitted here.",
+          "description": "Calls `fn(ev, result)` once the final value is known. This handler may change other things.",
           "stability": "stable",
           "params": [
             {
@@ -5564,7 +5564,7 @@
         {
           "path": "FablexPipeline:constant",
           "signature": "FablexPipeline:constant(kind, value, opts)",
-          "description": "Registers a standing constant contribution (`\"add\"`, `\"multiply\"`, `\"override\"`, or `\"clamp\"`).",
+          "description": "Applies the same number every time, without a handler (`\"add\"`, `\"multiply\"`, `\"override\"`, or `\"clamp\"`).",
           "stability": "stable",
           "params": [
             {

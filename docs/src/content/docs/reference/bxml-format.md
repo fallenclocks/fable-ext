@@ -1,5 +1,5 @@
 ---
-title: Binary XML (.bxml) Format
+title: Binary XML (.bxml) format
 description: The ForzaTech binary XML layout FableExt reads and writes, and how attribute text maps to typed patch values.
 ---
 

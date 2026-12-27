@@ -16,23 +16,23 @@ description: Where to ask questions and report bugs, how decisions about FableEx
 
 There is no Discord server for now; GitHub Issues and the Nexus **Posts** tab are watched.
 
-## What we will ask you to install
+There is no Discord server for now. We watch GitHub Issues and the Nexus **Posts** tab.
 
-Only a stable release from Nexus Mods or GitHub releases. Nobody helping you should ask you to install a development build. If a fix exists only there, we owe you a release. See [Release channels](/getting-started/release-channels/).
+Only a stable release from Nexus Mods or GitHub releases. Nobody helping you should ask you to install a development build. If the fix only exists in one, then we need to make a release. See [Release channels](/getting-started/release-channels/).
 
 ## How decisions are made
 
 - Every change goes through a pull request on GitHub. Anyone can open one.
-- A maintainer reviews it and merges it once the checks pass. A change to something the [stability policy](/reference/stability/) covers needs a deprecation first.
-- Larger changes (a new public API, a change to the manifest or patch format, a policy change) start as a GitHub issue, so the reasoning is written down before code is.
-- When maintainers disagree, they discuss it on the issue and the maintainers decide together. Nothing is decided in private chats that the issue does not record.
+- A maintainer reviews it and merges it once the checks pass. If the change affects something the [stability policy](/reference/stability/) covers, the old behavior has to be deprecated first.
+- Larger changes (a new public API, a change to the manifest or patch format, a policy change) start as a GitHub issue, so that the reasoning is written down before anyone writes code.
+- When maintainers disagree, they talk it through on the issue and decide together. If something was discussed in private, the result still goes on the issue.
 
 ## Becoming a maintainer
 
-FableExt has one maintainer today and wants more. A contributor who has had several pull requests merged, reviews other people's changes, and helps in issues or on Nexus can be invited by the existing maintainers. You can also ask. Maintainers get write access to the repository and the Nexus page.
+FableExt has one maintainer today and would like more. If you have had several pull requests merged, review other people's changes and help out in issues or on Nexus, the existing maintainers may invite you. You can also just ask. Maintainers get write access to the repository and the Nexus page.
 
 ## Who owns what
 
-FableExt is a community project, not a company product. Its code is open source under the MPL-2.0 and MIT licenses (see [Licensing](/reference/licensing/)), so anyone can fork it.
+FableExt is a community project. Its code is open source under the MPL-2.0 and MIT licenses (see [Licensing](/reference/licensing/)), so anyone can fork it.
 
-The project's name, the GitHub repository, the docs domain and the Nexus Mods page are held on the project's behalf. They can and will be handed to co-maintainers, so the project does not depend on one person staying active. If the maintainers stop answering for a long time, active contributors should open an issue asking for a handover; if nobody answers, they are free to fork under a new name, and the licenses allow it.
+The project's name, the GitHub repository, the docs domain and the Nexus Mods page are held on the project's behalf and will be handed to co-maintainers, so that the project doesn't depend on one person staying active. If the maintainers stop answering for a long time, active contributors should open an issue asking for a handover. If nobody answers that either, they are free to fork the project under a new name.
