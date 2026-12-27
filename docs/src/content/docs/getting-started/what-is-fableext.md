@@ -45,9 +45,11 @@ No. FableExt is an unofficial fan project, not affiliated with, endorsed by or s
 
 Usually not. Mods ask for game functions by name (an ID), and FableExt's ID table maps each name to its place in the current game version. After a game patch a new ID table is published, and most mods keep working without an update. See [When Fable updates](/getting-started/game-updates/) and [Address Library & Hooks](/reference/address-library/).
 
-## Does it work with Mod Organizer 2 and Vortex?
+## Which mod manager should I use?
 
-Yes. FableExt ships a Mod Organizer 2 plugin, and it can also be installed by hand. Vortex needs a Fable game extension before it can manage the game; FableExt doesn't ship one, so if Vortex doesn't list Fable yet, use Mod Organizer 2 or install by hand. See [Install FableExt](/getting-started/install-for-players/).
+[Fable Mod Manager](/mod-manager/), once it is released: it is made for FableExt and installs it for you. There is no download yet.
+
+FableExt also works with Mod Organizer 2, through a plugin it ships, and it can be installed by hand. Vortex needs a Fable game extension before it can manage the game; FableExt doesn't ship one, so if Vortex doesn't list Fable yet, use Mod Organizer 2 or install by hand. See [Install FableExt](/getting-started/install-for-players/).
 
 ## Does FableExt contain game code?
 

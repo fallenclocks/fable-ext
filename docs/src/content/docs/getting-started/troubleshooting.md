@@ -9,6 +9,7 @@ Something not working? Run the **doctor** first. It checks your install and tell
 
 - **No extra download (browser):** drop `FableExtMods/_runtime/logs/fablex.jsonl` or a `crash_report_*.zip` onto [Read a log](/getting-started/read-a-log/) to see the same findings in your browser.
 - **Double-click (optional Diagnostics add-on):** install `fable-ext-<tag>-win64-diagnostics.zip` from [GitHub Releases](https://github.com/fallenclocks/fable-ext/releases), open `FableExtMods`, and double-click **`Run-FableExt-Doctor.cmd`**. A window opens with the report. With Mod Organizer 2 the `FableExtMods` folder is inside the FableExt Diagnostics mod's folder in MO2 (right-click the mod, **Open in Explorer**).
+- **Fable Mod Manager** (not released yet): open **Fix a problem** and choose **Check my setup**.
 - **Vortex:** double-click the `.cmd` file as above. The optional [Vortex diagnostics extension](/getting-started/vortex/) (not part of the launch download) adds a **Run FableExt doctor** button to the Mods toolbar.
 - **Mod Organizer 2:** problems appear in MO2's **Problems** list (the warning triangle). MO2 runs the doctor for you.
 - **Command line:** `fablex doctor`, from the game folder or with `--game-dir "<game folder>"`.
@@ -72,7 +73,7 @@ Every FableExt message carries a code such as `FX-E304`. Run `fablex explain FX-
 FableExt could not read one mod's manifest.json, the folder name does not match the mod's id, or the mod is installed more than once. A mod with a broken manifest is not loaded. Of several copies, the newest is loaded.
 
 1. Make sure the mod is installed as FableExtMods/<mod_id>/manifest.json, not one folder deeper (a common unzip mistake), and that there is only one folder for it. If the message says the mod is installed more than once, delete the folder it says is ignored.
-2. Reinstall the mod with Vortex or MO2 instead of copying files by hand.
+2. Reinstall the mod with your mod manager instead of copying files by hand.
 3. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
 
 *For the mod's author:* Validate with `fablex check`; keep `mod_id` equal to the folder name and `schema_version` at 1.
