@@ -24,6 +24,8 @@ If you don't have the game yet, choose **Open practice library** to try the app 
 2. Choose **Add mod**, or drop the file onto the window.
 3. Read the preview, then choose **Install**.
 
+For a mod on GitHub, you can use **Add mod > Downloads** instead and paste the link of the release. The app shows the same preview before it installs the mod.
+
 The app opens `.zip`, `.7z` and `.rar` files, and folders you have already unpacked.
 
 A few files need unpacking first, for example with 7-Zip. The app tells you when that happens. Unpack the file, then add the folder. This applies to:

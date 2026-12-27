@@ -14,7 +14,7 @@ If you have modded Skyrim or Cyberpunk 2077, most of FableExt will feel familiar
 | MCM (SkyUI) / Native Settings UI | The [mod settings menu](/reference/settings-menu/) (F10). It is built into FableExt. |
 | Cyber Engine Tweaks' console and overlay | The [in-game console](/reference/console/) and [overlay windows](/reference/overlay-windows/). |
 | BodySlide build, Nemesis or FNIS run | Nothing to run. FableExt loads replacement files and bodies while the game runs, so there is no rebuild step after you add or remove a mod. |
-| Mod Organizer 2 and Vortex | The same managers. FableExt adds conflict checks and the [doctor](/getting-started/troubleshooting/). |
+| Mod Organizer 2 and Vortex | [Fable Mod Manager](/mod-manager/) is recommended once it is released. Mod Organizer 2 works too, and so will Vortex once it supports Fable. FableExt adds conflict checks and the [doctor](/getting-started/troubleshooting/). |
 
 ## For mod authors
 

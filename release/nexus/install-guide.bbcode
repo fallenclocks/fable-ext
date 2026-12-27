@@ -1,9 +1,11 @@
 [size=5][b]Install FableExt[/b][/size]
 FableExt is a requirement for other mods. Install it once, then install the mods that need it. The same guide, kept up to date, is at [url=https://fablex.dev/getting-started/install-for-players/]fablex.dev[/url].
 
-You need one download from the Files tab: the [b]FableExt runtime[/b] ([font=Courier New]fable-ext-<version>-win64-runtime.zip[/font]). It includes the ID table, the small data file that tells FableExt where things are in your version of the game. With Mod Organizer 2 you also need the [b]MO2 plugin[/b], a second small download.
+The recommended way is [url=https://fablex.dev/mod-manager/]Fable Mod Manager[/url], an app that downloads and installs FableExt for you (Option A). It isn't released yet; the other options work without it.
 
-After a game update, a new [b]ID table[/b] ([font=Courier New]fablex-ids-<game build>.zip[/font]) may be posted here. It's optional: install it the same way as FableExt and it overrides the included table. You don't need to remove anything; FableExt always uses the newer table.
+For the other options you need one download from the Files tab: the [b]FableExt runtime[/b] ([font=Courier New]fable-ext-<version>-win64-runtime.zip[/font]). It includes the ID table, the small data file that tells FableExt where things are in your version of the game. With Mod Organizer 2 you also need the [b]MO2 plugin[/b], a second small download.
+
+After a game update, a new [b]ID table[/b] ([font=Courier New]fablex-ids-<game build>.zip[/font]) may be posted here. It's optional: install it as described under your option below and it overrides the included table. You don't need to remove anything; FableExt always uses the newer table.
 
 [size=4][b]Before you start[/b][/size]
 [list]
@@ -11,10 +13,21 @@ After a game update, a new [b]ID table[/b] ([font=Courier New]fablex-ids-<game b
 [*]FableExt is for single player only. It can't detect online sessions yet, so don't use it online.
 [*]Find your game folder: in Steam, right-click Fable, then [b]Manage > Browse local files[/b]. It's the folder with the game's EXE in it.
 [*]On Windows 11, check [b]Windows Security > App & browser control > Smart App Control settings[/b]. When Smart App Control is on, Windows can block FableExt, and there is no way to allow a single app. Read [url=https://fablex.dev/getting-started/verifying-downloads/#smart-app-control-windows-11]Smart App Control[/url] before you install.
-[*]Check for [font=Courier New]version.dll[/font] and [font=Courier New]winhttp.dll[/font] next to the EXE first. For updates, compare the installed proxy's SHA-256 against [font=Courier New]FableExtMods/SHA256SUMS.txt[/font] inside your verified [b]previous[/b] runtime ZIP. Leave unfamiliar or modified DLLs in place and resolve conflicts before continuing.
+[*]Before installing with Mod Organizer 2, Vortex or by hand, check for [font=Courier New]version.dll[/font] and [font=Courier New]winhttp.dll[/font] next to the EXE. For updates, compare the installed proxy's SHA-256 against [font=Courier New]FableExtMods/SHA256SUMS.txt[/font] inside your verified [b]previous[/b] runtime ZIP. Leave unfamiliar or modified DLLs in place and resolve conflicts before continuing.
 [/list]
 
-[size=4][b]Option A: Mod Organizer 2 (recommended)[/b][/size]
+[size=4][b]Option A: Fable Mod Manager (recommended)[/b][/size]
+[b]Not released yet.[/b] The download will be on [url=https://fablex.dev/mod-manager/]fablex.dev[/url] when it is ready. Until then, use one of the other options.
+[list=1]
+[*]Close the game and open the app. On [b]Home[/b], pick the copy of the game it found, or choose the folder with [font=Courier New]Fable.exe[/font] in it.
+[*]Choose [b]Install FableExt[/b]. The app downloads FableExt from GitHub, checks it, and shows which files it will add or replace before you confirm.
+[*]Add your mods with [b]Add mod[/b], then choose [b]Play with mods[/b].
+[/list]
+[b]Updating FableExt (Fable Mod Manager):[/b] close the game and open [b]Settings > Updates[/b]. Your mods, settings and saves are kept. After a game update, add the new ID table zip with [b]Add mod[/b].
+
+Already using Mod Organizer 2 or Vortex for Fable? Keep using it. Two managers should not manage the same game folder.
+
+[size=4][b]Option B: Mod Organizer 2[/b][/size]
 [list=1]
 [*]Extract the [b]MO2 plugin[/b] zip into MO2's [font=Courier New]plugins[/font] folder and restart MO2. MO2 doesn't know Fable without it, so you can't do step 2.
 [*]Create a Fable instance in MO2.
@@ -26,15 +39,15 @@ After a game update, install the new ID table zip the same way and enable it. It
 
 [b]Updating FableExt (MO2):[/b] close the game, move the old proxy to a backup folder only after verifying it belongs to FableExt, replace the runtime mod in MO2, and repeat steps 4 and 5 with the new ZIP. Your settings and mods are kept.
 
-[size=4][b]Option B: Vortex[/b][/size]
-Vortex needs a Fable game extension first; FableExt doesn't ship it. If Vortex doesn't list Fable yet, use Mod Organizer 2 or install by hand.
+[size=4][b]Option C: Vortex[/b][/size]
+Vortex needs a Fable game extension first; FableExt doesn't ship it. If Vortex doesn't list Fable yet, use one of the other options.
 [list=1]
 [*]Download the runtime with [b]Mod Manager Download[/b], and enable it. (After a game update, do the same with the new ID table.)
 [*]Deploy. If Vortex doesn't put [font=Courier New]version.dll[/font] in the game folder, copy it there by hand.
 [*]Launch Fable from Steam or Vortex.
 [/list]
 
-[size=4][b]Option C: by hand[/b][/size]
+[size=4][b]Option D: by hand[/b][/size]
 [list=1]
 [*]Extract the runtime zip into the game folder. [font=Courier New]version.dll[/font] must sit next to the game's EXE, and a [font=Courier New]FableExtMods[/font] folder appears beside it.
 [*]Launch Fable.
