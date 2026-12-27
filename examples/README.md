@@ -1,4 +1,4 @@
-# FableExt Example Mods (`examples/`)
+# FableExt example mods (`examples/`)
 
 Small, complete mods in Lua, Rust, C++ and plain patches. Every one is listed in
 [`gallery.toml`](./gallery.toml), and CI builds each one and runs it in the mock game:
@@ -15,21 +15,21 @@ lines that prove it works, and run `check_examples.py --write-docs`.
 
 ## The original starter mods
 
-| Starter Mod | Authoring Tier | Summary |
+| Starter mod | Tier | Summary |
 | :--- | :--- | :--- |
-| [`bxml-economy-rebalance`](./bxml-economy-rebalance/) | **Tier 1** (Assets & Composable Patches) | Ships a canonical binary `Media/Data/Economy.bxml` sample plus a composable `.patch.json` (`multiply`, `add`, `set`, `upsert`) with provenance comments. |
-| [`lua-npc-inspector`](./lua-npc-inspector/) | **Tier 2** (Sandboxed Lua 5.4) | Subscribes to `fablex.events`, hooks `world_ready`, and safely gates `fablex.domains.npc_social` and `fablex.domains.ui` availability. |
-| [`hero-morph-unlocker`](./hero-morph-unlocker/) | **Tier 3** (Native Rust C ABI) | Standalone Rust `cdylib` implementing `FablexPlugin` + `export_fablex_plugin!` with `MockEngineBridge` Character domain unit tests. |
+| [`bxml-economy-rebalance`](./bxml-economy-rebalance/) | **Tier 1** (data and patches) | A hand-made binary `Media/Data/Economy.bxml` and a `.patch.json` that changes it with `multiply`, `add`, `set` and `upsert`. |
+| [`lua-npc-inspector`](./lua-npc-inspector/) | **Tier 2** (Lua 5.4) | Subscribes to `fablex.events`, waits for `world_ready`, and checks that `fablex.domains.npc_social` and `fablex.domains.ui` are available before using them. |
+| [`hero-morph-unlocker`](./hero-morph-unlocker/) | **Tier 3** (native Rust) | A Rust `cdylib` that implements `FablexPlugin`, uses `export_fablex_plugin!`, and has unit tests for the Character domain with `MockEngineBridge`. |
 
-## Quick Verification Commands
+## Commands to try
 
-Validate every example together (manifests, `.patch.json` schemas, Lua 5.4 syntax, and ForzaTech binary asset headers):
+Check every example at once (manifests, `.patch.json` schemas, Lua 5.4 syntax and game file headers):
 
 ```bash
 cargo run -p fablex-cli -- check examples
 ```
 
-Preview and diff the Tier 1 `.bxml` patch provenance chain against the bundled `Economy.bxml`:
+See what the Tier 1 patch changes in the bundled `Economy.bxml`, and which mod changed it:
 
 ```bash
 cargo run -p fablex-cli -- inspect examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml \
@@ -38,7 +38,7 @@ cargo run -p fablex-cli -- inspect examples/bxml-economy-rebalance/assets/Media/
   --diff
 ```
 
-Package any starter mod as a Nexus/MO2-ready FOMOD archive:
+Package a starter mod for Nexus and MO2 (FOMOD):
 
 ```bash
 cargo run -p fablex-cli -- pack examples/bxml-economy-rebalance --fomod --out bxml-economy-rebalance.zip
@@ -46,7 +46,7 @@ cargo run -p fablex-cli -- pack examples/lua-npc-inspector --fomod --out lua-npc
 cargo run -p fablex-cli -- pack examples/hero-morph-unlocker --fomod --out hero-morph-unlocker.zip
 ```
 
-Run the standalone Tier 3 Rust plugin unit tests against `MockEngineBridge`:
+Run the Rust plugin's unit tests:
 
 ```bash
 cargo test --manifest-path examples/hero-morph-unlocker/Cargo.toml

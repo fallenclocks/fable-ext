@@ -6,7 +6,7 @@ description: Make a Lua cheat mod for Fable with god mode, a damage slider, a se
 You will make `friendly_hero`, a Lua mod that can give the player god mode and change the damage they deal. It has a page in the settings menu (F10) with a checkbox and a slider. If you have not made a Lua mod before, do [Your first Lua mod](/tutorials/first-lua-mod/) first.
 
 :::caution[Item and stat IDs are placeholders]
-The ID tables behind `fablex.inventory` and `fablex.stats` are **placeholders** until the real game build has been mapped. Names such as `fable:gold`, `fable:health_potion` or `fable:strength` are generic stand-ins that exist so scripts and tests have something to refer to. A name only survives if the real game has a matching concept; others will be dropped and raise an unknown-ID error. Do not hard-code an ID and assume it exists. Ask the running build what it knows with `fablex.inventory.known_items()` and `fablex.stats.known_stats()`.
+The item and stat IDs behind `fablex.inventory` and `fablex.stats` are **placeholders** until we have mapped the real game. Names such as `fable:gold`, `fable:health_potion` or `fable:strength` are generic stand-ins, so that scripts and tests have something to refer to. A name stays only if the real game has something that matches it. The others will be dropped and raise an unknown-ID error. Don't hard-code an ID and assume it exists. Ask the running build what it knows with `fablex.inventory.known_items()` and `fablex.stats.known_stats()`.
 
 **These functions don't work in the real game yet.** `is_available()` returns `false` there, and every other call stops with an error. They start to work once the ID table says [where to find them](/reference/address-library/#gameplay-recipes) in the game. Until then you can write and test your mod in the mock game, where they all work on made-up values.
 :::
@@ -163,17 +163,17 @@ Items and stats are named by `<namespace>:<name>` strings (lowercase letters, di
 
 ### When two cheat mods change the same thing
 
-Damage multiplier and god mode are standing settings, so FableExt keeps each mod's request separately instead of letting the last call win:
+Damage multiplier and god mode are settings that stay on, so FableExt keeps each mod's request separately. The last call doesn't simply win:
 
 - **Damage multiplier:** each mod's multiplier is multiplied together. If two mods each set `2`, the player deals 4x damage, whichever loaded first. The result is capped at 1000. Setting `1` withdraws your mod's share, and `get_damage_multiplier()` returns the combined value.
 - **God mode:** it stays on while any mod has it on. `set_god_mode(false)` withdraws only your mod's request.
 - **Unload, reload or quarantine:** your mod's share is dropped and the value goes back to what the other mods asked for. A broken cheat mod can't leave the player stuck in god mode.
 
-Health, max health, items and stats are one-off actions, not standing settings: each call changes the game directly, and the last call wins.
+Health, max health, items and stats work differently. Each call changes the game directly, and the last call wins.
 
 ### A cheat menu window
 
-The settings menu (F10) already lists your `config.ui.toml` options. For a menu of its own, with buttons that do something right away, create an overlay window. You describe the widgets once; FableExt draws them every frame and calls your functions on your next tick.
+The settings menu (F10) already lists your `config.ui.toml` options. If you want your own menu, with buttons that do something right away, create an overlay window. You describe the widgets once. FableExt draws them every frame and calls your functions on your next tick.
 
 ```lua
 local win = fablex.ui.create_window{ id = "cheats", title = "Cheats", hotkey = "F7" }
@@ -216,7 +216,7 @@ Widgets that keep their `id` keep their value when you call `set_widgets` again,
 
 ### Gold
 
-Gold is an item, `fable:gold`, so `fablex.inventory` counts and adds it like any other. To give or take gold, prefer `fablex.act.adjust_gold(amount)`: it allows up to 999,999 at a time instead of 9,999, takes negative amounts, and returns what happened instead of stopping your script with an error. `fablex.act.spawn_item` does the same for items.
+Gold is an item, `fable:gold`, so `fablex.inventory` counts and adds it like any other. To give or take gold, `fablex.act.adjust_gold(amount)` is the better choice. It allows up to 999,999 at a time instead of 9,999, takes negative amounts, and returns what happened instead of stopping your script with an error. `fablex.act.spawn_item` does the same for items.
 
 ## 5. Test in the console
 
@@ -231,13 +231,13 @@ false
 > fablex.inventory.known_items()
 ```
 
-Where the functions are not available, the last line gives the error `fablex.inventory.known_items: unavailable: gameplay functions are not mapped for this game build yet (check fablex.inventory.is_available() first)`. That message is your cue to add the guard.
+Where the functions are not available, the last line gives the error `fablex.inventory.known_items: unavailable: gameplay functions are not mapped for this game build yet (check fablex.inventory.is_available() first)`. If you see it, add the guard.
 
 ## 6. What happens when something goes wrong
 
 Each mod runs on its own. If one of your functions has an error, FableExt logs it (`FX-E401`) and stops that call. Repeated errors suspend the mod for a while (`FX-W430`) and, if they continue, **quarantine** it: none of its functions are called until it is reloaded. Going over `max_memory_bytes` or `max_instructions_per_call` quarantines it at once (`FX-E402`). Other mods and the game keep running. `mods` in the console shows `active`, `suspended` or `quarantined`, and hot-reloading a fixed script boots a fresh VM with a clean record. See [Strikes, suspension and quarantine](/cookbook/tier2-lua-scripting/#strikes-suspension-and-quarantine).
 
-A cheat mod should therefore never rely on a bare call succeeding: guard with `is_available()`, check `known_items()` before using a name, and wrap optional work in `pcall` if you want the rest of the callback to continue.
+So don't assume that a call will succeed. Guard with `is_available()`, check `known_items()` before using a name, and wrap optional work in `pcall` if you want the rest of the callback to continue.
 
 ```lua
 local ok, err = pcall(fablex.stats.set, "fable:renown", 100)
@@ -250,4 +250,4 @@ if not ok then fablex.log.warn("could not set renown: " .. tostring(err)) end
 fablex check ./FableExtMods --strict
 ```
 
-Then follow [Publish your mod on Nexus](/getting-started/mo2-and-nexus/). Cheat mods are a normal Nexus category; describe clearly what your mod changes.
+Then follow [Publish your mod on Nexus](/getting-started/mo2-and-nexus/). Nexus has a category for cheat mods. In the description, say clearly what your mod changes.

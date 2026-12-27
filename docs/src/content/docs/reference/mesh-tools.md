@@ -3,10 +3,10 @@ title: Mesh tools (fablex mesh)
 description: Inspect .modelbin files, survey a game folder safely, compare surveys across patches, lint meshes, and compile glTF into .modelbin.
 ---
 
-`fablex mesh` is the command-line side of the mesh authoring pipeline. It answers "what is in this `.modelbin`" without Blender, gathers format statistics from a game install without copying anything out of it, checks meshes for the mistakes that usually only show up in game, and compiles glTF into `.modelbin` and back. The [Blender add-on](/reference/blender-addon/) runs these same commands.
+`fablex mesh` has the command-line tools for meshes. They show what is in a `.modelbin` without Blender, count which formats a game install uses without copying anything out of it, find mesh mistakes that you would otherwise only see in the game, and convert glTF to `.modelbin` and back. The [Blender add-on](/reference/blender-addon/) runs these same commands.
 
 :::note[Decoders come later]
-Today the tools read the `'Grub'` bundle that wraps every `.modelbin`: its version, the blob table, blob versions and the metadata on each blob. Meshes, skeletons and morph targets are read by per-version decoders, which are added once the format is confirmed on real files. Until a decoder exists for a file's version, `mesh info` says `not_decoded` and the mesh lint rules have nothing to check. Nothing is guessed. The one decoder and writer that exist are for `synthetic-v1`, a test layout the game cannot load, so the whole pipeline can be tested now.
+Today the tools read the `'Grub'` bundle that wraps every `.modelbin`: its version, the blob table, blob versions and the metadata on each blob. Reading meshes, skeletons and morph targets takes a decoder for each format version, and we can only add those once we have seen real files. If a file's version has no decoder, `mesh info` says `not_decoded` and the mesh lint rules have nothing to check. The only decoder and writer so far are for `synthetic-v1`, a test layout that the game can't load. It lets us test the whole process now.
 :::
 
 ## `fablex mesh info`
@@ -36,13 +36,13 @@ Walks a folder and the `.zip` archives in it, reads every `.modelbin` (add `--al
 - read and parse failures by error code (`truncated`, `encrypted`, `bounds_overflow` and so on);
 - decoder coverage, and once decoders exist, vertex layouts, bone counts and influences.
 
-**What the report never holds:** file contents, names stored inside files, vertex data, or file paths. Paths appear only if you pass `--paths`, which makes the report specific to your install. Every key in the report is limited by [`mesh_survey.schema.json`](/schemas/mesh_survey.schema.json) to tags, version numbers, bucket names and error codes, and each list is capped at 257 entries, so even a crafted file cannot push data into it. Encrypted archive members are counted, never decrypted.
+**What the report never holds:** file contents, names stored inside files, vertex data, or file paths. Paths appear only if you pass `--paths`, which makes the report specific to your install. [`mesh_survey.schema.json`](/schemas/mesh_survey.schema.json) limits every key in the report to tags, version numbers, bucket names and error codes, and each list to 257 entries, so even a crafted file can't push data into it. Encrypted archive members are counted, never decrypted.
 
-The report is deterministic: surveying the same folder twice gives the same bytes.
+If you survey the same folder twice, you get the same report, byte for byte.
 
 ### Share a survey from your own install
 
-This is how a tester helps add a decoder or confirms a game patch did not change the format:
+If you own the game, you can help us add a decoder or check whether a patch changed the format:
 
 1. Run the survey on your local install. The game files stay on your machine.
 
@@ -50,7 +50,7 @@ This is how a tester helps add a decoder or confirms a game patch did not change
    fablex mesh survey "<game folder>" --label "<game> <version>" --out survey.json
    ```
 
-2. Open `survey.json` and check it: it is plain JSON with counts only.
+2. Open `survey.json` and check it. It is a JSON file that contains only counts.
 3. Paste it into the issue or thread that asked for it.
 
 Do not attach game files, extracted assets, or `--paths` output to public issues.
@@ -107,7 +107,7 @@ For glTF files, `--sidecar`, `--skeleton` and `--mod` say where the sidecar, the
 }
 ```
 
-The rules are written against an engine-neutral mesh model, so each one is tested on synthetic meshes today and starts working on real files as soon as a decoder for their version lands.
+The rules work on a general mesh model that doesn't depend on the engine. We test each one on made-up meshes today, and it will work on real files once there is a decoder for their version.
 
 ## `fablex mesh build`
 
@@ -144,7 +144,7 @@ fablex mesh export body.modelbin -o body.glb
 fablex mesh export body.modelbin -o skeleton.glb --skeleton-only
 ```
 
-Writes a decodable `.modelbin` as glTF (`.glb`, or text `.gltf` with the data embedded), following the same conventions `build` reads, so `export` then `build` gives the same values back. `--skeleton-only` writes just the bones and their rest pose: the target skeleton to rig a new mesh to. Files exported from the game stay on your machine; never ship or share them.
+Writes a decodable `.modelbin` as glTF (`.glb`, or text `.gltf` with the data embedded). It follows the same conventions that `build` reads, so `export` then `build` gives the same values back. `--skeleton-only` writes just the bones and their rest pose, which is the target skeleton to rig a new mesh to. Keep files exported from the game on your own machine and never ship or share them.
 
 ## `fablex mesh sample`
 

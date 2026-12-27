@@ -7,18 +7,17 @@ import { Code, Aside } from '@astrojs/starlight/components';
 import libRs from '../../../../../examples/first-rust-mod/src/lib.rs?raw';
 import configToml from '../../../../../examples/first-rust-mod/config.defaults.toml?raw';
 
-You will make **Playtime Tracker**: a native plugin that counts play time, keeps the total
-in the save's co-save (a file next to the game save, for mod data) so it carries over between sessions, and tells other mods (Lua or
-native) each time a milestone passes.
+You will make **Playtime Tracker**, a native plugin that counts play time and tells other mods (Lua
+or native) each time a milestone passes. It keeps the total in the co-save, a file next to the game
+save for mod data, so the count carries over between sessions.
 
 **You need:** the [FableExt tools](/tutorials/#the-tools), Rust from
 [rustup.rs](https://rustup.rs) (stable), and git (Cargo fetches the SDK from the FableExt
 repository). On Windows, rustup also asks for the Visual Studio C++ build tools.
 
 <Aside>
-  Most mods are quicker to write in [Lua](/tutorials/first-lua-mod/). Reach for a native
-  plugin when you need to hook game functions, do heavy work every frame, or reuse a
-  native library.
+  Most mods are quicker to write in [Lua](/tutorials/first-lua-mod/). Choose a native plugin when
+  you need to hook game functions, do heavy work every frame, or reuse a native library.
 </Aside>
 
 ## 1. Create and build the plugin
@@ -59,8 +58,8 @@ fablex run .
 ```
 
 `fablex run` found the library Cargo just built in `target/debug` (on Windows it is
-`first_rust_mod.dll`), loaded it into a mock game, and called your plugin's callbacks
-the same way the game does. There is nothing to copy while you develop.
+`first_rust_mod.dll`), loaded it into a mock game, and called your plugin's callbacks the same way
+the game does. You don't have to copy anything while you develop.
 
 ## 3. Write the plugin
 
@@ -90,7 +89,7 @@ cargo build && fablex run .
   PASS
 ```
 
-How it fits together:
+Here is what each part does:
 
 - **`FablexPlugin`** is the trait FableExt calls: `on_register` once at load, then
   `on_world_pre_init`, `on_world_ready` after each save the player loads, and `on_tick` every
@@ -102,18 +101,18 @@ How it fits together:
   host, so keep it there to log, send events or write the co-save from later callbacks.
 - **`host.config::<Settings>()`** reads `config.defaults.toml` merged with the player's
   `FableExtMods/_config/first-rust-mod.toml` into your struct.
-- **`cosave()`** stores bytes next to the game's save file, under your mod's name only. Read it
-  in `on_world_ready`: during `on_register` the player is still in the main menu, no save is
-  loaded, and every value is missing.
+- **`cosave()`** stores bytes next to the game's save file, under your mod's name only. Read it in
+  `on_world_ready`. During `on_register` the player is still in the main menu with no save loaded,
+  so every value is missing.
 - **`emit_event`** sends JSON to every subscriber. A Lua mod can listen with
   `fablex.events.on("first-rust-mod.milestone", function(p) ... end)`.
 
 <Aside type="caution" title="A panic or crash stays in your mod">
-  A Rust panic in a callback is caught at the boundary and written to the log with its message
-  and source line, as an error of your mod only. The plugin keeps running, but repeated errors
-  suspend it for a while. A native crash (access violation) is attributed to your mod in the
-  crash report. Neither is a reason to skip tests: run `cargo test` for the logic that doesn't
-  need the game, like `milestones_fire_once_per_interval` above.
+  A Rust panic in a callback is caught before it reaches the game, and is logged as an error of your
+  mod with its message and source line. The plugin keeps running, but repeated errors suspend it for
+  a while. A native crash (access violation) does crash the game, and the crash report names your
+  mod. So test the logic that doesn't need the game with `cargo test`, like
+  `milestones_fire_once_per_interval` above.
 </Aside>
 
 ## 4. Test it
@@ -123,8 +122,8 @@ cargo test
 fablex run . --expect "Milestone: 1 s played"
 ```
 
-`--expect` makes `fablex run` fail unless that line is logged, which turns it into a
-one-line integration test for CI.
+With `--expect`, `fablex run` fails unless that line is logged, so you can use it as an integration
+test in CI.
 
 ## 5. Try it in the game
 
@@ -146,9 +145,9 @@ after a rebuild restart the game. `fablex dev --stop --game "..."` removes the c
   and tests, but the game cannot load it, so build the release on Windows.
 </Aside>
 
-Your plugin keeps working across game patches as long as it reaches the game through
-address IDs. It needs a rebuild against the new SDK only when a FableExt release stops
-accepting the ABI version it was built for (`FX-E108`).
+Your plugin keeps working across game patches as long as it reaches the game through address IDs.
+You only need to rebuild it against a new SDK when a FableExt release stops accepting the ABI
+version it was built for (`FX-E108`).
 
 ## 6. Package it
 

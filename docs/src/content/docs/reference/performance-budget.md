@@ -20,7 +20,7 @@ The measured numbers come from one run of 3,000 frames per row on a 2.1 GHz Linu
 ## What is not measured
 
 - **The game.** The numbers cover one runtime tick. The hook that calls it, the overlay and the game's own reaction are not included.
-- **What mods do.** Lua mods share a separate limit, `[lua] frame_budget_ms`. See [Runtime Boot & Config](/reference/runtime-config/).
+- **What mods do.** Lua mods share a separate limit, `[lua] frame_budget_ms`. See [Runtime boot & config](/reference/runtime-config/).
 
 ## Run it yourself
 

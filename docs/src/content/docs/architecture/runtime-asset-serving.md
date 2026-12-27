@@ -1,17 +1,18 @@
 ---
-title: Runtime Asset Serving
+title: Runtime asset serving
 description: How FableExt serves replacement meshes, textures and data to the game at runtime, with no archive rebuilds and no decryption keys.
 ---
 
-Body, outfit and mesh mods must work the way OBody-style mods do: drop files in, launch, done.
-There is no BodySlide- or Nemesis-style rebuild step, and FableExt never repacks game archives.
+Installing a body, outfit or mesh mod should only take copying files and starting the game, as with
+OBody-style mods. There is no BodySlide- or Nemesis-style rebuild step, and FableExt never repacks
+game archives.
 
 ## Why runtime serving
 
-Forza Horizon 5, the closest public relative of Fable's engine, encrypts its archives and
-database with TransformIT. Public tools can decrypt them but cannot re-encrypt, because the
-signing keys are private. FableExt ships no keys at all. So instead of editing archives,
-FableExt intercepts the game's file requests and answers them with the mod's file.
+Forza Horizon 5, the closest public relative of Fable's engine, encrypts its archives and database
+with TransformIT. Public tools can decrypt them but cannot encrypt them again, because the signing
+keys are private. FableExt ships no keys at all. Instead of editing archives, it intercepts the
+game's file requests and answers them with the mod's file.
 
 ## Two layers
 
@@ -20,16 +21,16 @@ FableExt intercepts the game's file requests and answers them with the mod's fil
 | 1. Engine mount layer | ForzaTech's logical asset lookup, where `Media\...` paths resolve to archive offsets, after decryption | Hook point must be found on the real build (Day-1 recon) |
 | 2. Loose-file fallback | `CreateFileW` and `IDStorageFactory::OpenFile`, above MO2's USVFS | Implemented in `forzatech-bridge` |
 
-Layer 1 is preferred: it sees the logical asset path for every read, including files packed in
+We prefer layer 1. It sees the logical asset path for every read, including files packed in
 archives, and serves bytes in place of the decrypted payload. Layer 2 covers any asset the game
-opens as a loose file, and it works on day one without any engine knowledge.
+opens as a loose file, and works on day one without knowing the engine.
 
 Both layers share one override table (`VfsOverrideTable`), so a mod mounts a path once and
 whichever layer the game uses picks it up.
 
-### Choosing on Day 1
+### Choosing on day 1
 
-Run Recon Mode (see the [Day-1 Recon Triage Playbook](/architecture/day1-recon-playbook/)) and
+Run Recon Mode (see the [Day-1 recon triage playbook](/architecture/day1-recon-playbook/)) and
 check the `CreateFileW` and DirectStorage logs:
 
 1. **The game opens loose `Media\...` files.** Layer 2 is enough for those assets. Ship it.
@@ -104,7 +105,7 @@ File hooks run on the game's streaming threads, so they must be cheap and must n
 - **One rebuild at boot.** Boot mounts every mod's files in a single batch
   (`EngineBridge::mount_virtual_overrides` / `VfsOverrideTable::mount_many`), so the index is
   built once and boot time grows linearly with the number of replaced files. Mounting files one
-  at a time rebuilds the index each time; that took about 8 minutes for 20,000 files, against
+  at a time rebuilds the index each time. For 20,000 files that took about 8 minutes, against
   about 35 ms for the batch (release build). Lookups cost about 0.2 µs per file open at any size.
   `cargo test -p forzatech-bridge --release --test vfs_scale -- --ignored --nocapture` prints
   the benchmark.
@@ -121,12 +122,12 @@ File hooks run on the game's streaming threads, so they must be cheap and must n
 - **Pre-materialized data.** Patched `.bxml`, binary `.xml` and `.str` files are written to `_runtime/cache/` at boot, as
   real `.bxml`, before streaming starts. Nothing is merged inside a hook.
 
-## Proving a replacement was served
+## How we know a replacement was used
 
-Every redirect bumps a per-path counter: `VfsOverrideTable::hit_count(&VPath)`, or
-`hit_counts()` for all of them. Counters survive unmount and remount. The engine contract suite
-uses them to prove the game actually loaded a replacement mesh, rather than relying on a
-screenshot alone.
+Every redirect raises a counter for its path: `VfsOverrideTable::hit_count(&VPath)`, or
+`hit_counts()` for all of them. Counters survive unmount and remount. The engine contract suite uses
+them to check that the game really loaded a replacement mesh, because a screenshot alone doesn't
+show that.
 
 ## Whole-file replacement (body and outfit mods)
 

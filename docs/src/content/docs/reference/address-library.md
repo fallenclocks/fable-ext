@@ -1,15 +1,15 @@
 ---
-title: Address Library & Hooks
-description: Stable named IDs instead of raw addresses, the versioned ID table, host-owned hooks, and how mods fail narrowly after a game patch.
+title: Address library & hooks
+description: How mods name game functions by ID, how FableExt finds them in each game version, how hooks work, and what happens after a game patch.
 ---
 
-Mods never ship raw addresses or their own signature scanner or hook library. They name a **stable ID** such as `player.apply_damage`, and FableExt turns it into an address on whatever game build is running. When a patch moves code, only the ID table changes; mods keep working.
+Mods never contain raw addresses, and they don't need their own signature scanner or hook library. They name a **stable ID** such as `player.apply_damage`, and FableExt turns it into an address in whatever game build is running. When a patch moves code, we update the ID table and mods keep working.
 
 :::caution[Pre-release]
 Fable is not out yet. The resolver, hook registry and regeneration pipeline are tested against made-up game files, a small DirectX 12 test program and Cyberpunk 2077. The real ID table is built after the game ships.
 :::
 
-The scanning, resolution, discovery and patch-day repair underneath come from [Sledgehammer](https://github.com/fallenclocks/sledgehammer) (`sledgehammer-scan` and `sledgehammer-discover`), which can be tried on any game today. The ID table, its format and the FX codes below are FableExt's.
+The scanning, resolution, discovery and patch-day repair come from [Sledgehammer](https://github.com/fallenclocks/sledgehammer) (`sledgehammer-scan` and `sledgehammer-discover`), which you can already try on any game. The ID table, its format and the FX codes below belong to FableExt.
 
 ## Using IDs from a mod
 
@@ -22,7 +22,7 @@ Declare every ID your mod needs in `manifest.json`:
 }
 ```
 
-If any listed ID fails to resolve on the running build, **only your mod** (and mods that hard-depend on it) is disabled, with an `FX-E304` warning naming the ID and the build. Every other mod keeps loading.
+If a listed ID can't be found on the running build, FableExt disables **your mod** and any mod that depends on it, and logs an `FX-E304` warning with the ID and the build. All other mods still load.
 
 ### Lua (`fablex.addr`)
 
@@ -47,9 +47,9 @@ end)
 fablex.addr.unhook(handle)
 ```
 
-Script hooks require the function ID to declare a `prototype` in `fablex-ids.json` (up to 8 arguments from `ptr`, `int`, `f32`, `f64`, `bool`, and a return type from that set or `void`). An ID without a `prototype` — or with more than 8 arguments — is refused by `fablex.addr.hook` so registers are never silently corrupted; use a Tier 3 native plugin for wider or custom calling conventions.
+To hook a function from a script, its ID needs a `prototype` in `fablex-ids.json` (up to 8 arguments from `ptr`, `int`, `f32`, `f64`, `bool`, and a return type from that set or `void`). `fablex.addr.hook` refuses an ID without a `prototype` or with more than 8 arguments, because the hook could corrupt registers. For those, or for custom calling conventions, write a native plugin.
 
-On Windows x64, script hooks run through a dynamic W^X stub pool (no fixed 32-hook limit) and a register- and stack-preserving trampoline that carries integer registers, `xmm0`–`xmm3` floating-point registers, stack arguments 5–8, and integer/float return values according to `prototype`. Multiple Lua mods may hook the same function: callbacks chain in load order (with one overlap warning naming the mods), callback time is always counted toward each mod's frame cost, and the callback runs on whichever game thread called the function. One thread runs Lua at a time, so a call that would have to wait too long goes on without the callback (`FX-W414`). If a hook callback errors, the mod's fault supervisor suspends or quarantines it (`FX-E401`), its hooks are removed, and the game's original function runs.
+On Windows x64, each script hook gets a small piece of generated code (a W^X stub from a pool with no fixed limit) that preserves registers and the stack. It carries integer registers, the floating-point registers `xmm0`–`xmm3`, stack arguments 5–8, and integer or float return values according to `prototype`. Several Lua mods may hook the same function. Their callbacks run in load order, and one overlap warning names the mods. Callback time always counts toward each mod's frame cost, and the callback runs on whichever game thread called the function. Only one thread runs Lua at a time, so a call that would have to wait too long goes on without the callback (`FX-W414`). If a callback raises errors, the mod is suspended or quarantined (`FX-E401`), its hooks are removed, and the game's original function runs.
 
 #### Call a game function
 
@@ -65,8 +65,8 @@ end
 
 It returns `true` and the function's result (`nil` for `void`), or `false` and the reason when the call was not made. The number and types of the arguments must match the prototype exactly: `2.5` for an `int` is refused, not rounded. A `ptr` takes an address or `nil`. Hooks on the function run, your own included, and at most 16 calls can run inside each other. An `int` result is the whole 64-bit register, so a function that returns a 32-bit `-1` gives `4294967295`.
 
-:::caution[The game trusts you]
-FableExt checks the types, not the meaning. A stale address, or a call at a moment the game does not expect, crashes the game. Read addresses again each time instead of keeping them, check them for `0`, and call from a tick or an event. The functions behind the [lifecycle IDs](#lifecycle-ids) cannot be called.
+:::caution[FableExt can't check what a call means]
+FableExt checks the types of the arguments, but it can't know whether the call makes sense. A stale address, or a call at a moment the game does not expect, crashes the game. Read addresses again each time instead of keeping them, check them for `0`, and call from a tick or an event. The functions behind the [lifecycle IDs](#lifecycle-ids) cannot be called.
 :::
 
 ### Native plugins (C ABI / Rust SDK)
@@ -99,9 +99,9 @@ Your detour must have exactly the target's signature. Call `original` (cast to t
 
 ### Fields (`field_offset` IDs)
 
-Function IDs keep hooks alive across patches, but a plugin still breaks when a struct layout changes. A **field ID** names one field of one type, such as `character.health`, and resolves to its byte offset on the running build. Read and write through it; never hard-code an offset. Raw offsets are unsupported: they are the classic way a plugin "loads fine" after a patch and then corrupts memory.
+Function IDs keep hooks working across patches, but a plugin still breaks when a struct layout changes. A **field ID** names one field of one type, such as `character.health`, and gives you its byte offset in the running build. Always read and write through field IDs. Raw offsets are unsupported, because a plugin that uses them can load without errors after a patch and then corrupt memory.
 
-Declare field IDs in `requires_ids` like any other ID, so a build where one does not resolve disables only your mod (`FX-E304`).
+Declare field IDs in `requires_ids` like any other ID. If one can't be found on a build, only your mod is disabled (`FX-E304`).
 
 ```lua
 -- requires_ids: ["world.player_singleton", "character.health", "player.gold"]
@@ -111,7 +111,7 @@ fablex.addr.write_field(player, "player.gold", 9999)
 local offset, value_type = fablex.addr.field("character.health")    -- 0x130, "f32" (for display)
 ```
 
-`read_field` and `write_field` return `nil, error` instead of crashing when the object pointer is bad: memory is read through a checked reader, and writes go only to writable data pages, never to code or read-only data. A value that does not fit the field's type (`1.5` into an `i32`, `300` into a `u8`) is refused.
+If the object pointer is bad, `read_field` and `write_field` return `nil, error` and the game doesn't crash. FableExt checks memory before it reads, and only writes to writable data pages, never to code or read-only data. A value that does not fit the field's type (`1.5` into an `i32`, `300` into a `u8`) is refused.
 
 Native plugins call `resolve_field` (appended after `cosave_actor_delete`; check `struct_size`), which returns the offset and a `FABLEX_VALUE_*` type code. With the Rust SDK:
 
@@ -121,11 +121,11 @@ let hp: f32 = unsafe { health.read(player_ptr)? };          // checks the type m
 unsafe { health.write(player_ptr, hp.max(50.0))? };
 ```
 
-`fablex check` warns (`FX-E305`) when a mod with native plugins uses IDs in an area where the table has field IDs (for example `character.apply_damage` while `character.health` exists) but declares no field IDs: that plugin most likely reads fields at fixed offsets.
+`fablex check` warns (`FX-E305`) when a mod with native plugins uses IDs in an area where the table has field IDs (for example `character.apply_damage` while `character.health` exists) but declares no field IDs. Such a plugin most likely reads fields at fixed offsets.
 
 ### Conflicts and chaining
 
-Native plugins own a target exclusively: a second native hook on the same function (or a script hook colliding with a native hook or core pipeline seam) fails with `ErrConflict` naming the owning mod. Multiple Lua mods **may** hook the same function through `fablex.addr.hook`: their callbacks chain in load order, each receives the arguments passed on by the previous mod, and FableExt logs one overlap warning naming the mods. Unhooking one mod leaves the remaining mods active.
+Only one native plugin can hook a given function. A second native hook on it (or a script hook that collides with a native hook or one of FableExt's own pipeline hooks) fails with `ErrConflict`, which names the owning mod. Several Lua mods **may** hook the same function through `fablex.addr.hook`. Their callbacks run in load order, each one gets the arguments passed on by the previous mod, and FableExt logs one overlap warning that names the mods. When one mod removes its hook, the others stay.
 
 ### Hook as little code as you can
 
@@ -146,14 +146,14 @@ The table is a separate, versioned data file in `FableExtMods/_bin/`. It holds o
 
 ### Bundled and standalone copies
 
-Players need one download, and a game patch still needs no new FableExt build:
+Players only need one download, and a game patch still doesn't need a new FableExt build. That is why there are two files:
 
 | File | Comes from | Purpose |
 | :-- | :-- | :-- |
 | `_bin/fablex-ids.bundled.json` | The FableExt runtime zip (`release.yml` copies `data/addrlib/fablex-ids.json` at the tagged commit) | A fresh install works with one download. |
 | `_bin/fablex-ids.json` | The standalone ID table (`fablex-ids-<build>.zip`, released as `ids-v<n>` by `addrlib-publish.yml`) | Published after a game patch, before the next FableExt release. |
 
-At startup FableExt uses the **readable table with the highest `table_version`**; on a tie, the standalone `fablex-ids.json` wins. A damaged copy is skipped and logged, so a bad download never hides a good table. Every regeneration keeps earlier builds and bumps the version, so the newer table always knows every build the older one does. The two files have different names, so Mod Organizer 2 and Vortex never report a file conflict and install order doesn't matter. The log's first address-library line names the table in use, and `fablex doctor` shows it, flags an older standalone table that is being ignored, and says when neither table knows the running game build. `fablex check` reads the same table. The code is `crates/fablex-addrlib/src/installed.rs`.
+At startup FableExt uses the **readable table with the highest `table_version`**. If both have the same version, the standalone `fablex-ids.json` wins. A damaged copy is skipped and logged, so a bad download can't hide a good table. Every regeneration keeps earlier builds and raises the version, so the newer table always knows every build the older one does. The two files have different names, so Mod Organizer 2 and Vortex never report a file conflict and install order doesn't matter. The log's first address-library line names the table in use. `fablex doctor` shows it too, points out an older standalone table that is being ignored, and says when neither table knows the running game build. `fablex check` reads the same table. The code is `crates/fablex-addrlib/src/installed.rs`.
 
 ```json
 {
@@ -212,12 +212,12 @@ Some games have their code in DLLs, and an EXE that only starts them. An ID of s
 
 ### How an ID is found
 
-Resolution order at startup, per ID (policy `VerifiedOnce`):
+At startup, FableExt looks for each ID in this order (policy `VerifiedOnce`):
 
-1. **Verified snapshot fast path (repeat launches):** Once a full verification pass has succeeded for the exact `(exe_sha256, table_fingerprint)` pair, its verified RVAs, and the first bytes of each function, are saved in `_runtime/addrlib/<sha256>.verified.json`. Subsequent launches perform **zero full code sweeps**: each ID only runs its constant-time target-kind check (including `.pdata` function-start validation) and, for functions, verifies that the first bytes still match. Vtables and data are not compared, because their bytes change with the load address or while the game runs. A function whose bytes changed is searched for again, and is used only if a signature still finds it. A new game build, a new table fingerprint, or `ignore_cache` (used by `fablex doctor` and the self-test) triggers a fresh full verification pass.
-2. **Known build (EXE hash listed):** The stored RVA is checked against the target kind (for `function` IDs, executable section plus `.pdata` function-start verification — mid-function addresses are refused, while leaf functions with no unwind entry remain accepted) and, on the first launch for that `(exe_sha256, table_fingerprint)`, cross-checked against all signatures in a single batched pass. If a listed build omits an offset for a newly added ID (or its stored offset fails validation), FableExt falls back to scanning its signatures once and caches the result.
+1. **Checked on an earlier start:** once every ID has been verified for this exact `(exe_sha256, table_fingerprint)` pair, the RVAs and the first bytes of each function are saved in `_runtime/addrlib/<sha256>.verified.json`. Later starts **don't scan the code at all**. Each ID only gets a quick check of its target kind (including `.pdata` function-start validation) and, for functions, a check that the first bytes still match. Vtables and data are not compared, because their bytes change with the load address or while the game runs. A function whose bytes changed is searched for again, and is used only if a signature still finds it. A new game build, a new table fingerprint, or `ignore_cache` (used by `fablex doctor` and the self-test) starts the full verification again.
+2. **Known build (EXE hash listed):** FableExt checks that the stored RVA fits the kind of ID. A `function` ID must be in an executable section and at a function start listed in `.pdata`, so an address in the middle of a function is refused. Leaf functions without an unwind entry are accepted. On the first launch for that `(exe_sha256, table_fingerprint)`, the RVA is also compared with all signatures in one pass. If a listed build omits an offset for a newly added ID (or its stored offset fails validation), FableExt falls back to scanning its signatures once and caches the result.
 3. **Cached build (seen before on this machine):** `_runtime/addrlib/<sha256>.json` stores the RVAs of an earlier scan. IDs that failed are listed there for reports, and every start searches for them again in one shared pass. A start that found nothing, or could not read the code, saves nothing. Cached addresses still go through the target-kind and `.pdata` function-start check, so a stale mid-function address written by an older version is refused.
-4. **Batched scan (unknown build or unverified first launch):** All needed patterns, C-strings, RIP-relative `lea` references, and RTTI vtables are swept in **one pass per section** using SIMD rare-byte scanning (`memchr`) across a capped number of scoped threads (no global thread pool). Every signature must match **exactly once** and land on a valid target start; a pattern that matches twice is rejected (`FX-E303`), never guessed. Startup logs one summary line with resolve time (`ms`), full passes, and table/cache/scan counts.
+4. **Batched scan (unknown build or unverified first launch):** All needed patterns, C-strings, RIP-relative `lea` references, and RTTI vtables are searched for in **one pass per section**, with a fast byte search (`memchr`) on a limited number of threads. Every signature must match **exactly once** and point to a valid target start. A pattern that matches twice is rejected (`FX-E303`). Startup logs one summary line with resolve time (`ms`), full passes, and table/cache/scan counts.
 
 Before any of this, FableExt checks a sample of function starts to see whether the game's code can be read. A protected game may decrypt it while it starts. If the code does not look like x64 code, FableExt looks again up to five times, 100 ms apart. If that does not help, it logs `FX-E302`, leaves every ID unresolved for this start and hooks nothing.
 
@@ -235,11 +235,22 @@ fablex addrlib validate candidate.json --exe "<game>/Fable.exe"
 fablex addrlib readiness --table candidate.json --exe "<game>/Fable.exe" --json
 ```
 
-The three required lifecycle functions must have distinct recorded offsets and matching `.pdata` function starts. A leaf function with no unwind entry can pass `validate --exe` but remains `unconfirmed_start` in `readiness`. Review such bindings manually.
+The three required lifecycle functions must have distinct recorded offsets and matching `.pdata` function starts. A leaf function with no unwind entry can pass `validate --exe`, but `readiness` still reports it as `unconfirmed_start`. Review such an ID by hand.
 
-Readiness compares every signature that resolves on this executable with the recorded offset. Even one disagreement yields `signature_mismatch`, including when another signature matches. Only a genuine no-match can be ignored for a historical signature. Multiple matches yield `signature_ambiguous`. An out-of-bounds calculation yields `signature_invalid`. Either blocks a required ID even if another signature agrees. If no signature matches, the ID is `structural_only`. A required ID in this state fails readiness with exit 2, even when `validate --exe` accepts the recorded start. Obtain a unique matching signature for this exact build. An unmatched historical signature is harmless when another signature confirms the recorded start and none conflict or fail. Confirm the function's purpose manually before hooking it. Even matching signatures cannot establish runtime behavior.
+`readiness` compares every signature that resolves on this executable with the recorded offset:
 
-For example, after a patch, `sync-preview` updates recorded offsets for known IDs while retaining their existing signatures. If `game.save_game` becomes `structural_only`, review the new function in Sledgehammer and use `fablex addrlib find --exe <exe> --rva <hex> --json` to propose a signature. Verify it uniquely resolves to the reviewed start. Append it to the ID in a copy of the candidate, preserve the older signatures, and rerun readiness on both builds. Generate a fresh canary report for the revised table and rerun readiness with that report. The previous report covers only the original table digest.
+- If even one signature disagrees, the result is `signature_mismatch`, also when another signature
+  matches. A signature with several matches gives `signature_ambiguous`, and one that points outside
+  the file gives `signature_invalid`. Each of these blocks a required ID.
+- An old signature that finds nothing is harmless, as long as another signature confirms the
+  recorded start and none conflict or fail.
+- If no signature matches, the ID is `structural_only`. For a required ID, `readiness` then fails
+  with exit 2, even when `validate --exe` accepts the recorded start. Find a unique matching
+  signature for this exact build.
+
+Matching signatures still don't tell you what the function does. Confirm that by hand before you hook it.
+
+For example, after a patch, `sync-preview` updates the recorded offsets of known IDs but keeps their existing signatures. If `game.save_game` becomes `structural_only`, review the new function in Sledgehammer and use `fablex addrlib find --exe <exe> --rva <hex> --json` to propose a signature. Check that it finds only the function you reviewed. Append it to the ID in a copy of the candidate, keep the older signatures, and rerun readiness on both builds. Then make a new canary report for the changed table and rerun readiness with that report, because the previous report covers only the original table digest.
 
 Resolve any blockers before the in-game self-test. Review save success and path warnings even on success. Add `--report canary.json` to verify the mock canary against the exact executable hash and table. Without that option, a successful check covers the lifecycle addresses alone.
 
@@ -270,7 +281,7 @@ fablex addrlib verify-release --table $table --canaries data/addrlib/canary --ev
 
 `verify-release` checks the exact table and report bytes against each record. It rejects missing, extra or duplicate records. Both standalone publication and runtime packaging check staged tables. A tagged release with supported builds must come from a commit on main so its verifier and records went through the normal merge process. An empty bootstrap table remains preview only.
 
-The checks establish consistency. They cannot authenticate a declared origin, establish trial independence or prove runtime semantics. The maintainer reviewing the pull request must compare the evidence with the actual in-game results before approving it.
+These checks show that the files belong together. They can't prove where a report came from, that the trials were independent, or what a function does at runtime. The maintainer who reviews the pull request must compare the evidence with the actual in-game results before approving it.
 
 Signature kinds:
 
@@ -359,7 +370,7 @@ The same recipes turn on three [game actions](/reference/contracts/#actuators-fa
 
 What these recipes cannot do yet: need more than one call. To change a value while the game works it out, such as damage or a price, use a [value recipe](#prices-damage-and-other-values). A setting such as god mode is written once, so a game that builds a new player object after a load may forget it.
 
-:::caution[Nobody checks a recipe's meaning]
+:::caution[Nothing checks what a recipe means]
 A recipe with the right types and the wrong function passes every check here. Try each one in the game before it ships, as you would a [prototype](#lua-fablexaddr).
 :::
 
@@ -490,7 +501,7 @@ Three reserved IDs connect FableExt's own events to the game. When the ID table 
 | `game.save_game` | writes a save file | `on_save` and `fablex.game.saving`, then writes the co-save |
 | `game.load_game` | reads a save file | loads the co-save, then `on_load` and `fablex.game.loaded` |
 
-The hooks only queue the event; it runs at the start of the next frame, on the frame thread, like all other mod code. Mods subscribe to the events rather than hooking these functions: a mod that hooks one of them gets a conflict naming `fablex.lifecycle`.
+The hooks only queue the event. It runs at the start of the next frame, on the frame thread, like all other mod code. Mods should subscribe to the events instead of hooking these functions. A mod that hooks one of them gets a conflict naming `fablex.lifecycle`.
 
 Save and load need the save file's path. `path_arg` on the ID says which argument holds it:
 
@@ -525,7 +536,7 @@ After a save, FableExt takes the newest matching file. For a load, it takes the 
 
 A player can replace the path with [`[lifecycle] save_dir`](/reference/runtime-config/#keys). Older FableExt builds ignore the key.
 
-A lifecycle function must take only integer or pointer arguments (at most eight) and return nothing or an integer: the hook forwards exactly that. The IDs are found on release day with [`fablex addrlib find`](/reference/cli/#fablex-addrlib), as described in the [Release-Day Runbook](/architecture/release-day-runbook/).
+A lifecycle function must take only integer or pointer arguments (at most eight) and return nothing or an integer: the hook forwards exactly that. The IDs are found on release day with [`fablex addrlib find`](/reference/cli/#fablex-addrlib), as described in the [Release-day runbook](/architecture/release-day-runbook/).
 
 ## Regenerating after a game patch
 
@@ -540,24 +551,24 @@ fablex addrlib regen --table fablex-ids.json --exe "<game>/Fable.exe" \
 
 `regen` rescans every ID, diffs against the last known build and reports each ID as unchanged, moved, added or **broken** (exit code 2 when any ID is broken). The `Address library regeneration` workflow runs this only on a self-hosted runner that has the game installed. It reads the local Steam app manifest (no Steam credentials), reads the EXE in place, and opens a pull request that changes only the ID table (or updates the one already open for that build). Set the `ADDRLIB_PR_TOKEN` secret to a token with contents and pull-request write access so CI runs on those pull requests; with the default token GitHub does not start other workflows. A GitHub-hosted dry run exercises the same pipeline on a synthetic sample game.
 
-On the self-hosted runner, the workflow runs `scripts/patchday/patch-day.ps1`, which uses `fablex addrlib patch`: `regen` plus checks and repairs. It marks IDs whose signatures still match but now land somewhere suspicious, re-finds broken IDs by comparing the new build with the previous one, and applies the repairs it is sure about. Publishing also requires [review evidence for every supported build](#review-every-supported-build). The whole flow, from the Steam update to a released table, is in the [Patch-Day Runbook](/architecture/patch-day-runbook/).
+On the self-hosted runner, the workflow runs `scripts/patchday/patch-day.ps1`, which uses `fablex addrlib patch`: `regen` plus checks and repairs. It marks IDs whose signatures still match but now land somewhere suspicious, re-finds broken IDs by comparing the new build with the previous one, and applies the repairs it is sure about. Publishing also requires [review evidence for every supported build](#review-every-supported-build). The whole flow, from the Steam update to a released table, is in the [Patch-day runbook](/architecture/patch-day-runbook/).
 
 ## One build of your plugin, many game builds
 
-A native plugin that reaches the game only through IDs (`resolve_id`, `resolve_field`, hooks by ID) does not need a rebuild when the game updates. (A FableExt release whose supported ABI range no longer includes your plugin's version is different: the host refuses the plugin with `FX-E108`, so you rebuild against the new SDK. Each host accepts `FABLEX_ABI_MIN_*` up to its own version, currently `0.3..=0.3`.) After a patch, FableExt ships a new ID table; your same DLL resolves the same IDs to the new addresses and offsets. Two tests in `crates/fablex-stage/src/addressing.rs` hold this in CI: one loads one plugin against two game builds (code moved, a struct grew) with two table versions and checks it finds the right function and field on each; the other drops an ID from the newer table and checks that only the mods requiring it are disabled (`FX-E304`).
+A native plugin that reaches the game only through IDs (`resolve_id`, `resolve_field`, hooks by ID) does not need a rebuild when the game updates. After a patch, FableExt ships a new ID table, and your same DLL gets the new addresses and offsets for the same IDs. (A FableExt release that no longer supports your plugin's ABI version is different. The host refuses the plugin with `FX-E108`, and you rebuild against the new SDK. Each host accepts `FABLEX_ABI_MIN_*` up to its own version, currently `0.3..=0.3`.) Two tests in `crates/fablex-stage/src/addressing.rs` check this in CI. One loads one plugin against two game builds (code moved, a struct grew) with two table versions and checks that it finds the right function and field on each. The other drops an ID from the newer table and checks that only the mods requiring it are disabled (`FX-E304`).
 
-What breaks this: hard-coded addresses or offsets, byte patterns you scan for yourself, and struct layouts you copy into your code. Use IDs and `field_offset` IDs instead, and list every ID you need in `requires_ids` so FableExt disables your mod cleanly instead of letting it run with a missing piece.
+Hard-coded addresses or offsets, your own byte patterns, and struct layouts copied into your code all break this. Use IDs and `field_offset` IDs instead, and list every ID you need in `requires_ids`. FableExt then disables your mod when one is missing, and it never runs with a missing piece.
 
 ### Era breaks
 
-An **era break** is a game update that changes the engine or the compiler so much that many IDs cannot be found again on the new build: functions get inlined or split, structs are reorganized, signatures stop matching. Skyrim's 1.6 (Anniversary Edition) update was one: nearly every address moved, the community Address Library needed a new ID database, and native plugins split into separate SE and AE builds until a shared library let one build cover both.
+An **era break** is a game update that changes the engine or the compiler so much that many IDs can't be found again. Functions get inlined or split, structs are reorganized, and signatures stop matching. Skyrim's 1.6 (Anniversary Edition) update was one. Nearly every address moved, the community Address Library needed a new ID database, and native plugins split into separate SE and AE builds until a shared library let one build cover both.
 
-FableExt's plan for one:
+If that happens to Fable:
 
-- **FableExt moves forward with the new game version.** The ID table for the new era starts fresh; mods keep using ID names, so most of them only need IDs that still exist.
-- **IDs that no longer make sense are retired, not reused.** A retired ID's name never points at something different later. The release notes list retired IDs and their replacements.
-- **What authors do:** check the release notes for IDs you use, switch to replacements, and publish an update. A mod whose `requires_ids` are all still there needs nothing. A plugin that relied on a struct layout through `field_offset` IDs keeps working as long as those fields still exist.
-- **What FableExt does not do:** keep the old era working side by side. Players on an old game version keep the old FableExt release; see [Stability](/reference/stability/#when-the-game-updates).
+- **FableExt moves on to the new game version.** We start a new ID table for it. Mods keep using ID names, so most of them only need IDs that still exist.
+- **IDs that no longer make sense are retired.** We never reuse a retired name for something else. The release notes list retired IDs and their replacements.
+- **Authors** check the release notes for IDs they use, switch to the replacements, and publish an update. A mod whose `requires_ids` are all still there needs nothing. A plugin that relied on a struct layout through `field_offset` IDs keeps working as long as those fields still exist.
+- **We don't support both eras side by side.** Players on an old game version keep the old FableExt release. See [Stability](/reference/stability/#when-the-game-updates).
 
 ## Stand-in tables for testing
 
@@ -571,7 +582,7 @@ Use the original selection and decision files byte for byte. The command checks 
 
 Only the main EXE is supported. Keep aliases, evidence, contracts, dispatch selectors and content keys in the local review files. The function previews are limited to the synthetic instance getter with an explicit float output and the unsigned 32-bit setter used as a comparison. Neither is installed or callable through this command. The reserved world-load, save and load IDs require independent lifecycle and path evidence outside this format. They remain unavailable.
 
-Hashes check consistency within the provided files. They cannot authenticate a reviewer, reproduce the original project audit or prove a function safe to call. Use trusted local exports and keep candidate tables out of the runtime and release directories.
+The hashes only show that the files you provided belong together. They can't tell you who the reviewer was, repeat the original audit, or prove that a function is safe to call. Use local exports you trust, and keep candidate tables out of the runtime and release directories.
 
 ## Sync from Sledgehammer Desktop (`package-sync-v1`)
 

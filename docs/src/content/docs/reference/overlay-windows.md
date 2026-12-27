@@ -3,16 +3,16 @@ title: Overlay windows
 description: How interactive windows (the in-game console, a settings menu) register with the FableExt overlay, draw through WidgetUi, and take game input while open.
 ---
 
-The FableExt overlay can show interactive windows that you click and type into while the game runs. The [in-game console](/reference/console/) is one. The [settings menu](/reference/settings-menu/) is another.
+The FableExt overlay can show interactive windows that you click and type into while the game runs, such as the [in-game console](/reference/console/) and the [settings menu](/reference/settings-menu/).
 
-Writing a Lua mod? Skip to [Lua mod windows](#lua-mod-windows). The rest of this page covers the Rust window API and shared behavior.
+If you write Lua mods, skip to [Lua mod windows](#lua-mod-windows). The rest of this page covers the Rust window API and shared behavior.
 
 Every window uses the same pieces, all `0.x-experimental`:
 
 - `WindowSpec` describes the window: a global id (`fablex.console`), a title, an optional toggle key, which input it takes while open, and its first-use size and position.
 - `OverlayUiRegistry::register_window(mod_id, spec, draw)` registers it. `set_window_open`, `toggle_window` and `is_window_open` open and close it from code.
 - `draw` is a `WindowDrawCallback`: `Fn(&mut dyn WidgetUi)`, called once per frame while the window is open.
-- `WidgetUi` is the widget surface: text, buttons, checkboxes, sliders, combos, text fields with history, tabs, collapsing headers, child regions, tooltips, disabled sections, and a "press a key to bind it" call. Containers take a closure, so a window can never leave the UI half-built.
+- `WidgetUi` has the widgets: text, buttons, checkboxes, sliders, combos, text fields with history, tabs, collapsing headers, child regions, tooltips, disabled sections, and a "press a key to bind it" call. Containers take a closure, so a window can't leave the UI half-built.
 
 These live in `fablex-bridge-api` (`widgets.rs`, `overlay_ui.rs`) and do not expose Dear ImGui, so a window crate does not depend on it. `RecordingUi` draws headlessly for unit tests and can script clicks, typing, slider moves and key presses.
 
@@ -39,7 +39,7 @@ registry.register_window("mytool", spec, Arc::new(move |ui: &mut dyn WidgetUi| {
 
 ## Lua mod windows
 
-A Lua mod hands core a list of widgets. Core keeps the list and draws it every frame with `WidgetUi`, so no Lua runs on the render thread. Clicks and value changes are queued and reach the mod's callbacks at the start of its next tick, inside the normal Lua frame budget.
+A Lua mod gives FableExt a list of widgets. FableExt keeps the list and draws it every frame with `WidgetUi`, so no Lua runs on the render thread. Clicks and value changes are queued and reach the mod's callbacks at the start of its next tick, inside the normal Lua frame budget.
 
 ```lua
 local win = fablex.ui.create_window{
@@ -64,11 +64,11 @@ win:set_widgets{
 ```
 
 - **Widgets.** `label` (`text`), `button` (`on_click()`), `checkbox` (`on_change(boolean)`), `slider` (`min`, `max`, optional `integer`; `on_change(number)` once, when the slider is released), `combo` (`items`, `value` is the item number from 1; `on_change(index, item)`), `separator`. Also `selectable`, `input_text`, and the layout widgets `same_line`, `collapsing_header`, `tab_bar` and `child`; a `label` can have a `color`. The [`fablex.ui` reference](/reference/lua/ui/) lists every field. Every widget may have `id`, `tooltip` and `disabled`.
-- **Values live in core.** A change shows at once and `win:get(id)` returns it before the callback runs. `win:set(id, value)` changes a value (or a label's text) without calling `on_change`. When `set_widgets` is called again, a widget that keeps its `id` and type and leaves out `value` keeps its current value.
+- **FableExt keeps the values.** A change shows at once and `win:get(id)` returns it before the callback runs. `win:set(id, value)` changes a value (or a label's text) without calling `on_change`. When `set_widgets` is called again, a widget that keeps its `id` and type and leaves out `value` keeps its current value.
 - **Methods.** `set_widgets`, `get`, `set`, `open`, `close`, `toggle`, `is_open`, `is_shown` (registered with the overlay) and `destroy`.
 - **Limits.** 16 windows per mod, 256 widgets per window, 256 combo items, 1024 bytes per text. Widget ids must be unique in a window. A bad list raises an error naming the widget and leaves the previous list in place.
 - **Hotkeys.** A hotkey another window already owns is dropped with a warning in the mod's log; the window still opens with `win:open()`.
-- **Lifetime.** Windows are removed when the mod is unloaded, hot-reloaded or quarantined. With the overlay off, `fablex.ui.is_available()` is `false` and windows are inert objects: the calls work, nothing is drawn.
+- **Lifetime.** Windows are removed when the mod is unloaded, hot-reloaded or quarantined. With the overlay off, `fablex.ui.is_available()` is `false`. Calls on a window still work then, but nothing is drawn.
 - **Mock game.** `fablex run` registers windows and lists them with their hotkeys, but draws nothing. Tests in Rust can draw them with `RecordingUi`.
 
 ## Keys

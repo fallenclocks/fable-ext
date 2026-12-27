@@ -5,7 +5,7 @@ description: "Lua API reference for fablex.config."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
-**Stability:** Stable from launch (game-independent surface; see the [stability policy](/reference/stability/)).
+**Stability:** Stable from launch, because it doesn't depend on the game (see the [stability policy](/reference/stability/)).
 
 This mod's settings: `config.defaults.toml` shipped in the mod, merged with the player's overrides in `FableExtMods/_config/<mod_id>.toml`. See [Mod settings menu](/reference/settings-menu/).
 
@@ -59,7 +59,7 @@ Stores a value (dotted keys allowed) and saves it to the player's override file 
 
 **Returns:** `FablexJsonValue` stored
 
-**Errors:** Raises an error when the value has the wrong type for a key declared in `config.ui.toml`. Saving happens shortly after the call, and a failed save is logged, not raised.
+**Errors:** Raises an error when the value has the wrong type for a key declared in `config.ui.toml`. Saving happens shortly after the call, and a failed save is logged without raising an error.
 
 ```lua
 fablex.config.set("cheats.god_mode", true)

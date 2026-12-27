@@ -1,9 +1,9 @@
 ---
-title: Gameplay Tests
+title: Gameplay tests
 description: Test mods that check what FableExt knows about the game, before release and again after every game patch.
 ---
 
-The [in-game self-test](/architecture/in-game-self-test/) shows that FableExt works inside a game. The gameplay tests show that what FableExt knows *about* the game is right: that health reads as health, that adding one gold adds one gold, that a replaced file reaches the game. Run them when new functions are found, and again after every game patch.
+The [in-game self-test](/architecture/in-game-self-test/) checks that FableExt works inside a game. The gameplay tests check that what FableExt knows *about* the game is right: that the health it reads is the hero's health, that adding one gold adds one gold, that the game opens a replaced file. Run them when new functions are found, and again after every game patch.
 
 They are for maintainers and testers. Players never get them: `scripts/release/verify_release.py` fails a release that holds one.
 
@@ -29,7 +29,7 @@ If the ID table does not list the installed build, a local stand-in table is use
 | `MANUAL` | A person has to look. | No |
 | `SKIP` | Did not run, for example because no throwaway save was given. | No |
 
-A game is never in exactly the same state twice, so checks compare against what they read first, trigger things directly instead of waiting for them, and put every value back before they judge.
+A game is never in exactly the same state twice. The checks therefore compare against what they read first, trigger things themselves instead of waiting for them, and put every value back before they judge.
 
 Each check also has a level, which says what a pass proves: `read` (the value makes sense), `round_trip` (a write reads back), `effect` (the game acts on it), `lasting` (it survives a reload) or `together` (two mods work side by side).
 
@@ -70,7 +70,7 @@ FableExt has no function yet for combat events, magic, people, reputation, crime
 | `bench_story`, `bench_looks`, `bench_companion` | Quest stages, looks and control over the companion last as long as they should, and no longer. |
 | `bench_scenarios` | Cases where several systems meet, such as the death of a tenant who is also an employee and a parent. Two of them need a restart of the game, so a person does them. |
 
-Nothing in that world comes from Fable. Its names, numbers and rules are guesses, so a pass there shows that a test mod works, not that the game does. In a real game the `bench.` IDs do not exist: FableExt turns these mods off (`FX-E304`) and their checks report `NOT_MAPPED`. The world is test code and is never part of a release.
+Nothing in that world comes from Fable. Its names, numbers and rules are guesses, so a pass there only shows that the test mod works. In a real game the `bench.` IDs do not exist: FableExt turns these mods off (`FX-E304`) and their checks report `NOT_MAPPED`. The world is test code and is not part of a release.
 
 To use a check in the real game, find the functions in its `needs_ids`, add them to the ID table under their own names, and use those names in the test mod, its manifest and the catalogue. Where the game's rules differ from the made-up ones, record what the game does without mods first, and change the check to match.
 
@@ -86,7 +86,7 @@ To use a check in the real game, find the functions in its `needs_ids`, add them
    ```
 
 2. List it in `tests/bench-mods/catalogue.toml`. `needs` names the gameplay functions it calls. Set `changes_save = true` if it writes anything, even if it puts it back, and `needs_world = false` if it also works at the main menu. `with_mods` names other test mods it works with.
-3. Name at least one broken mock game that must fail it in `caught_by`. A check that cannot fail proves nothing. The broken games are in `crates/fablex-stage/tests/bench_mods.rs`, and the broken versions of the made-up world in `crates/fablex-stage/tests/mock_world/broken.rs`.
+3. Name at least one broken mock game that must fail it in `caught_by`, so we know the check can fail. The broken games are in `crates/fablex-stage/tests/bench_mods.rs`, and the broken versions of the made-up world in `crates/fablex-stage/tests/mock_world/broken.rs`.
 4. Run `cargo test -p fablex-stage --test bench_mods`.
 
 Use only the public Lua API. Put no game values in failure messages, because reports are shared.

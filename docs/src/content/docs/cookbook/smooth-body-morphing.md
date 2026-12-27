@@ -4,17 +4,17 @@ description: Make a character's body change gradually, the way the classic Fable
 ---
 
 :::caution[Engine side not live yet]
-Everything on this page works today in the mock game (`fablex run`) and is saved with the game. The step that makes the engine draw the changed body is mapped once the game is out: until then `fablex.morphs.set` returns `"not_applied_yet"` and `fablex.has("morphs.apply")` is false. Write your mod now; it starts working in game when that capability turns on, with no change on your side. Progress: epic #212.
+Everything on this page works today in the mock game (`fablex run`) and is saved with the game. Making the engine draw the changed body has to wait until the game is out. Until then `fablex.morphs.set` returns `"not_applied_yet"` and `fablex.has("morphs.apply")` is false. A mod you write now will start working in the game when that capability turns on, without changes on your side. You can follow the progress in epic #212.
 :::
 
-In the classic Fable games the hero's body followed how you played: more muscular as strength rose, heavier from eating, and so on, shifting a little at a time. FableExt gives every mod the same tool, built so that several mods can shape one body without fighting.
+In the classic Fable games the hero's body followed how you played. It got more muscular as strength rose and heavier from eating, a little at a time. With FableExt a mod can do the same, and several mods can shape one body without fighting over it.
 
 ## How it fits together
 
 1. **A channel** is a named body shape, such as `my_mod:muscle`, declared in a mod's `character/morphs.json` with a range and a default.
 2. **A body mesh** carries a shape key (glTF morph target) with the same name. You make it in Blender like any other shape key.
-3. **Mods write values.** Each mod writes its own value per actor per channel. The core adds the channel default, the body package's `shape_defaults` and every mod's value, then clamps to the range. A strength mod and a weight mod on the same channel add up; clearing one leaves the other.
-4. **Changes take time.** A write can say `over = 30`: the value eases from where it is now to the new target over 30 seconds. A new write midway starts from the current value, so nothing jumps.
+3. **Mods write values.** Each mod writes its own value per actor per channel. FableExt adds the channel default, the body package's `shape_defaults` and every mod's value, then clamps the sum to the range. A strength mod and a weight mod on the same channel add up, and clearing one leaves the other.
+4. **Changes take time.** With `over = 30`, the value eases from where it is now to the new target over 30 seconds. A new write midway starts from the current value, so the body doesn't jump.
 5. **Values are saved** in the writing mod's per-actor save data, so a loaded save shows the right body at once. Pass `save = false` for something temporary, such as a potion that wears off.
 
 ## 1. Declare the channel
@@ -32,7 +32,7 @@ In the classic Fable games the hero's body followed how you played: more muscula
 }
 ```
 
-Channel IDs are in the declaring mod's namespace. Other mods may write to them; nobody may write to a channel no installed mod declares (`FX-E602`). A body framework usually declares the channels and many small mods drive them.
+Channel IDs are in the declaring mod's namespace. Other mods may write to them, but nobody can write to a channel that no installed mod declares (`FX-E602`). Usually a body framework declares the channels and many small mods drive them.
 
 ## 2. Ship a body with matching shape keys
 
@@ -85,7 +85,7 @@ The example mod [`examples/lua-muscle-morph`](https://github.com/fallenclocks/fa
 
 ## From Rust or C
 
-Native plugins write through the same channels, so their values compose with Lua mods'.
+Native plugins write to the same channels, so their values add up with those of Lua mods.
 
 ```rust
 use fablex_sdk::MorphOptions;
@@ -112,7 +112,7 @@ In C the host table has `morph_set` (with `FABLEX_MORPH_LINEAR` and `FABLEX_MORP
 
 ## Outfits
 
-An outfit follows a morph only if its own mesh carries the same shape keys. The game's own outfits will not carry shape keys a mod invents, so under them the body shape does not show. Two ways around it, in order of preference:
+An outfit follows a morph only if its own mesh has the same shape keys. The game's own outfits won't have shape keys that a mod invented, so the body shape doesn't show under them. There are two ways around it, and the first is better where it works:
 
 - Shape through bones (bone offsets, issue #76) where you can, since every skinned outfit follows bones.
 - Ship outfits with matching shape keys and declare the body family they fit (`fits` in `character/bodies.json`).
@@ -123,4 +123,4 @@ An outfit follows a morph only if its own mesh carries the same shape keys. The 
 
 ## Performance
 
-Transitions advance once per frame in native code. Only actors whose values changed are sent to the engine, at most 32 actors per frame with the player first, and steps under 0.001 are folded into the next one, so a crowd of settled actors costs nothing.
+Transitions advance once per frame in native code. Only actors whose values changed are sent to the engine, at most 32 per frame with the player first. Steps under 0.001 are added to the next one. Actors that have settled cost nothing.

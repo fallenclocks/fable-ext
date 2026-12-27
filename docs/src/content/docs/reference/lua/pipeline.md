@@ -5,9 +5,9 @@ description: "Lua API reference for fablex.pipeline."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
-**Stability:** Stable from launch (game-independent surface; see the [stability policy](/reference/stability/)).
+**Stability:** Stable from launch, because it doesn't depend on the game (see the [stability policy](/reference/stability/)).
 
-Phase-ordered value pipelines for composable numbers (`Validate -> BaseOverride -> Additive -> Multiplicative -> Clamp -> PostCommit`). Additive, Multiplicative, and Clamp handlers compose independently of load order. Pure phases (`validate`, `override`, `add`, `multiply`, `clamp`) must not perform side effects; use `after` (`PostCommit`) to act on the final value.
+Lets several mods change the same number, such as a price or the damage of a hit. The changes are applied in a fixed order: `validate`, `override`, `add`, `multiply`, `clamp`, then `after`. The load order makes no difference to `add`, `multiply` and `clamp`. Handlers up to `clamp` may only work out a value and must not change anything else. Use `after` to act on the final value.
 
 ## `fablex.pipeline`
 
@@ -15,7 +15,7 @@ Phase-ordered value pipelines for composable numbers (`Validate -> BaseOverride 
 fablex.pipeline(seam) -> FablexPipeline
 ```
 
-Returns a phase-ordered value pipeline handle for `seam` (for example `"economy.price"` or `"combat.damage"`). Additive, Multiplicative, and Clamp handlers compose in canonical phase order independently of load order. Handlers run when the game works the value out, if `fablex.has("pipeline." .. seam)` is true on this build. The game can do that on any of its threads and waits for the answer, so only work with `ev` and with values you already have, and leave the rest to `fablex.after(0, fn)`. A field of `ev` that this build does not know is nil. `economy.price`: `base_price`, `shop_id`, `item_id`, `is_buying`, `reputation_modifier`. `economy.property_income`: `base_amount`, `property_id`, `settlement_id`, `is_wage`. `economy.job_reward`: `base_gold`, `job_id`, `quality_tier`. `combat.damage`: `base_damage`, `attacker`, `attacker_is_player`, `defender`, `defender_is_player`, `damage_kind`, `is_critical`.
+Returns the pipeline for a value of the game, named by `seam` (for example `"economy.price"` or `"combat.damage"`). The load order makes no difference to `add`, `multiply` and `clamp` handlers. Handlers run when the game works the value out, if `fablex.has("pipeline." .. seam)` is true on this build. The game can do that on any of its threads and waits for the answer, so only work with `ev` and with values you already have, and leave the rest to `fablex.after(0, fn)`. A field of `ev` that this build does not know is nil. `economy.price`: `base_price`, `shop_id`, `item_id`, `is_buying`, `reputation_modifier`. `economy.property_income`: `base_amount`, `property_id`, `settlement_id`, `is_wage`. `economy.job_reward`: `base_gold`, `job_id`, `quality_tier`. `combat.damage`: `base_damage`, `attacker`, `attacker_is_player`, `defender`, `defender_is_player`, `damage_kind`, `is_critical`.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -38,7 +38,7 @@ end)
 FablexPipeline:add(fn) -> FablexPipelineHandle
 ```
 
-Registers a pure Additive handler on this seam (`fn(ev) -> number?`).
+Adds the number that `fn(ev)` returns to the value. Return nil to leave it alone.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -61,7 +61,7 @@ end)
 FablexPipeline:multiply(fn) -> FablexPipelineHandle
 ```
 
-Registers a pure Multiplicative handler on this seam (`fn(ev) -> number?`).
+Multiplies the value by the number that `fn(ev)` returns. Return nil to leave it alone.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -82,7 +82,7 @@ price:multiply(function(ev) return 0.9 end)
 FablexPipeline:override(fn, opts?) -> FablexPipelineHandle
 ```
 
-Registers a pure BaseOverride handler on this seam. Strong overrides require the seam in `manifest.json` `pipeline_overrides`.
+Replaces the base value with the number that `fn(ev)` returns. Unless you pass `weak = true`, list the seam in `manifest.json` `pipeline_overrides`.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -104,7 +104,7 @@ price:override(function(ev) return 40 end, { weak = true })
 FablexPipeline:clamp(fn) -> FablexPipelineHandle
 ```
 
-Registers a pure Clamp handler on this seam (`fn(ev) -> { min?: number, max?: number }?`).
+Keeps the value inside the limits that `fn(ev)` returns: `{ min?: number, max?: number }`.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -125,7 +125,7 @@ price:clamp(function(ev) return { min = 1 } end)
 FablexPipeline:validate(fn) -> FablexPipelineHandle
 ```
 
-Registers a pure Validate handler on a vetoable seam (`fn(ev) -> false, reason` to veto).
+Lets `fn(ev)` stop the change by returning `false, reason`. Only some seams allow this.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -150,7 +150,7 @@ end)
 FablexPipeline:after(fn) -> FablexPipelineHandle
 ```
 
-Registers a PostCommit observer (`fn(ev, result)`). Side effects are permitted here.
+Calls `fn(ev, result)` once the final value is known. This handler may change other things.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -173,7 +173,7 @@ end)
 FablexPipeline:constant(kind, value, opts?) -> FablexPipelineHandle
 ```
 
-Registers a standing constant contribution (`"add"`, `"multiply"`, `"override"`, or `"clamp"`).
+Applies the same number every time, without a handler (`"add"`, `"multiply"`, `"override"`, or `"clamp"`).
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |

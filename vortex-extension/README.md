@@ -11,12 +11,12 @@ GitHub releases ship a ready-to-install `fable-ext-<tag>-vortex-extension.zip` a
 
 ## What it does
 
-- Zero-step archive installer (`lib/installer.js`) normalizing `<mod_id>/manifest.json`,
-  wrapper folders, root `manifest.json` zips, and the FableExt runtime archive (staging
-  `version.dll` and `fallback-winhttp/winhttp.dll` safely without ever placing two proxies
-  at the game root or allowing mod archives to touch framework binaries).
-- Automatic `FableExtMods/fablex_load_order.json` synchronization (`lib/load_order.js`)
-  after every deploy (`did-deploy`) plus an on-demand "Sync FableExt Load Order" button.
+- Installs archives without extra steps (`lib/installer.js`). It handles `<mod_id>/manifest.json`,
+  wrapper folders, zips with `manifest.json` at the root, and the FableExt runtime archive
+  (`version.dll` and `fallback-winhttp/winhttp.dll`). It never puts two proxies in the game root,
+  and mod archives can't touch FableExt's own files.
+- Keeps `FableExtMods/fablex_load_order.json` in sync (`lib/load_order.js`) after every deploy
+  (`did-deploy`), and has a "Sync FableExt Load Order" button.
 - Health check (`registerTest`) when Fable becomes the active game, with a short
   summary and per-mod details in the long description.
 - After every deploy (`did-deploy`), re-runs the check and raises a notification
@@ -26,8 +26,7 @@ GitHub releases ship a ready-to-install `fable-ext-<tag>-vortex-extension.zip` a
   folder and reports install problems (proxy DLL, runtime files, game version vs ID
   table, mod folder layout, deployed files that are gone, last start's log, crash
   reports). Helpers are in `lib/doctor.js`.
-- A "Run FableExt doctor" button and a zero-CLI "View FableExt Log" button in the Mods
-  page toolbar.
+- "Run FableExt doctor" and "View FableExt Log" buttons in the Mods page toolbar.
 
 ## Locating the fablex CLI
 

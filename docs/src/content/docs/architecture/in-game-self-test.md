@@ -1,9 +1,9 @@
 ---
-title: In-Game Self-Test
+title: In-game self-test
 description: How FableExt checks every capability inside a real DX12 game with one double-click, and how to read the report.
 ---
 
-The self-test verifies what FableExt claims inside a real game process: boot, the Present-driven tick, mod isolation, the address library and hooks, co-saves, hot reload, native plugins and crash dumps. Until Fable's Early Access build is out, it runs in **Cyberpunk 2077** (DX12, single player, no anti-cheat) as a stand-in. Nothing from the game leaves the PC.
+The self-test checks FableExt inside a real game: boot, the per-frame tick from `Present`, mod isolation, the address library and hooks, co-saves, hot reload, native plugins and crash dumps. Until Fable's Early Access build is out, it runs in **Cyberpunk 2077** (DX12, single player, no anti-cheat) as a stand-in. Nothing from the game leaves the PC.
 
 ## Pieces
 
@@ -13,13 +13,13 @@ The self-test verifies what FableExt claims inside a real game process: boot, th
 | Test mods | `tests/selftest/mods/` | A Lua mod, a native Tier 3 plugin, a mod that requires a missing address-library ID, and a deliberately broken mod. They report on the `fablex.selftest.result` event topic. |
 | Stand-in ID table | `fablex addrlib standin-table` | Made on the tester's PC from the game EXE: the entry point as one stored-offset ID and one signature-only ID, plus a function that only returns 1 for the Lua call check. When the EXE loads a DLL of the game at start-up, the same two IDs for that DLL's entry point. Never committed. |
 | Orchestrator | `scripts/selftest/selftest.ps1` | Checks the PC, installs a scratch copy next to the game EXE, launches, watches, closes, retries once after a crash, removes everything and writes the report. |
-| Game profiles | `scripts/selftest/games/<game>.psd1` | Everything game-specific: EXE path, Steam app ID, launch arguments, other mod tools to refuse, the Game Pass package, crash reporter behavior and watchdog timeouts. `cyberpunk` is confirmed; `fable` holds `TODO` values for day one (see the [Fable Day-One Checklist](/architecture/fable-day-one/)); `rdr2` and `fh6` are the other Sledgehammer gate games, with `TODO` values for their first run. `tests/selftest/profiles.ps1` checks them in CI. |
+| Game profiles | `scripts/selftest/games/<game>.psd1` | Everything game-specific: EXE path, Steam app ID, launch arguments, other mod tools to refuse, the Game Pass package, crash reporter behavior and watchdog timeouts. `cyberpunk` is confirmed; `fable` holds `TODO` values for day one (see the [Fable day-one checklist](/architecture/fable-day-one/)); `rdr2` and `fh6` are the other Sledgehammer gate games, with `TODO` values for their first run. `tests/selftest/profiles.ps1` checks them in CI. |
 | Screen check | `scripts/selftest/screen-check.cs` | Looks for the overlay in a picture of the game window. The picture stays in memory and is never saved. |
 | Bundle | `Self-test bundle` workflow | Builds the binaries and test mods into a downloadable zip after running the same self-test in the WARP dummy DX12 host. Runs on every push to `main`, on manual runs, and on pull requests that change an in-game test path (`.github/ingame-test/required-paths.txt`) or the bundle's own scripts and test mods; other pull requests skip it. |
 
 ## Results format
 
-The runner appends flushed JSON lines to `FableExtMods/_runtime/selftest/results.jsonl`. Every line carries the run's nonce; lines from an older run are ignored.
+The runner appends JSON lines to `FableExtMods/_runtime/selftest/results.jsonl` and flushes each one. Every line carries a random ID for the run (the nonce), and lines from an older run are ignored.
 
 ```json nocheck
 {"type":"run_start","nonce":"…","scenario":"full","cases":["boot.stage0","…"]}
@@ -31,11 +31,11 @@ The runner appends flushed JSON lines to `FableExtMods/_runtime/selftest/results
 
 * A case is marked `started` only when the runner begins work on it, so if the game dies the last started case without a result names what was running.
 * World-dependent cases wait for `on_world_ready`, otherwise they `SKIP` with "world not loaded". The stand-in has no real world hook yet, so `dev.world_ready_after_frames` fires it.
-* `world.hook` checks where world-ready came from: `PASS` when the `game.world_loaded` lifecycle hook fired it, `SKIP` when the ID table has no `game.world_loaded` for this build. The self-test always makes its own stand-in table, which never has it, so this case is `SKIP` in every game. The [gameplay tests](/architecture/gameplay-tests/) use the real table and start only when the hook fires, `FAIL` when the hook is installed but the frame-count fallback fired first.
+* `world.hook` checks where world-ready came from. It is `PASS` when the `game.world_loaded` lifecycle hook fired it, `FAIL` when the hook is installed but the frame-count fallback fired first, and `SKIP` when the ID table has no `game.world_loaded` for this build. The self-test always makes its own stand-in table without that ID, so this case is `SKIP` in every game. The [gameplay tests](/architecture/gameplay-tests/) use the real table and start only when the hook fires.
 * `explorer.index` builds the Game Object Explorer's type index from the game's own RTTI in the background: `PASS` with the type and ID counts once it is done and a read of the game's image header through checked memory works, `SKIP` when the game has no MSVC RTTI, `FAIL` on an indexing or memory error. Nothing is written to game memory.
 * `integrity.inline_hook` patches one function of the EXE with a hook that only calls the original, then watches the patched bytes for 300 frames. `integrity.vtable_hook` does the same with one vtable entry and changes no code. Both `PASS` when the game keeps running, and the detail answers the question they exist for: `no reads seen`, or `reads seen from` the place that read the code. A game that reads its own code may react to hooks later than the test runs. The watch uses a hardware breakpoint in each thread, so it can't see reads from the Windows kernel or another process. If the game closes, the case that was running is the last one marked `started`. `integrity.vtable_hook` skips when the EXE has no MSVC RTTI, `integrity.inline_hook` when `[safety] block_game_hooks` is on.
 * `frame.cost` runs last. It measures FableExt's own time per frame for 180 frames with the test mods and 180 frames with all mods paused, and fails when the median with mods is above 2 ms. The time between frames is in the detail for comparison only.
-* Each layer (runtime, Lua, native) has a **canary** that must `FAIL`. The report shows a failed canary as "OK (canary)"; a passing canary means the harness is broken.
+* Each layer (runtime, Lua, native) has a **canary** that must `FAIL`. The report shows a failed canary as "OK (canary)". If a canary passes, the test harness itself is broken.
 * A planned case with no result for the run's nonce counts as `FAIL`. The game's exit code is ignored.
 * `addr.dll_offset` and `addr.dll_signature` look up two IDs in a DLL of the game. The script picks a DLL that the EXE imports and that is in the game folder. They `SKIP` when there is none.
 * With `-Save`, the `full` scenario also checks that the game's own log says the save is loaded (`save.loaded`) and that the game then goes on for 20 seconds with all test mods (`save.keeps_running`). The profile names the log and the text (`SaveLoadedLog`, `SaveLoadedPattern`); without them both checks are left out with a `SKIP`. The cases inside the game do not wait for the save.
@@ -66,7 +66,7 @@ The runner appends flushed JSON lines to `FableExtMods/_runtime/selftest/results
 
 ## Checks per game
 
-The Sledgehammer gate runs the self-test and the overlay check in Cyberpunk 2077, Red Dead Redemption 2 and Forza Horizon 6, then Fable from Early Access. Every case runs in every game; what differs is which results are expected. "Expected PASS" for RDR2 and FH6 is what the case should do there, not a result anyone has seen yet.
+The Sledgehammer gate is a set of test runs: the self-test and the overlay check in Cyberpunk 2077, Red Dead Redemption 2 and Forza Horizon 6, then in Fable from Early Access. Every case runs in every game, but the expected results differ. "Expected PASS" for RDR2 and FH6 is what the case should do there. Nobody has seen that result yet.
 
 | Checks | Cyberpunk 2077 | RDR2 | FH6 | Fable |
 | :--- | :--- | :--- | :--- | :--- |
@@ -97,4 +97,6 @@ A gate run passes when every case is PASS, a canary FAILs, or the case is SKIP f
 
 ## Running it
 
-See `README.txt` in the bundle. Pick the game with `-Game` (`Run-SelfTest.cmd` is Cyberpunk 2077, `Run-SelfTest-RDR2.cmd` is RDR2, `Run-SelfTest-FH6.cmd` is Forza Horizon 6, `Run-SelfTest-Fable.cmd` is Fable). A profile that still has `TODO` values lists them before the run starts; when its `ExeRel` is unknown the script tries the profile's candidates, then the only game-like EXE in the install folder, and otherwise asks for `-ExeRel`. In short: download the `fable-ext-selftest-win64` artifact from the **Self-test bundle** workflow run, unblock and extract the zip, switch Steam to offline mode, make sure the game folder has no other mods, and double-click `Run-SelfTest.cmd`.
+In short: download the `fable-ext-selftest-win64` artifact from the **Self-test bundle** workflow run, unblock and extract the zip, switch Steam to offline mode, make sure the game folder has no other mods, and double-click `Run-SelfTest.cmd`. `README.txt` in the bundle has the details.
+
+Pick the game with `-Game`, or use its own file: `Run-SelfTest.cmd` is Cyberpunk 2077, `Run-SelfTest-RDR2.cmd` is RDR2, `Run-SelfTest-FH6.cmd` is Forza Horizon 6 and `Run-SelfTest-Fable.cmd` is Fable. A profile that still has `TODO` values lists them before the run starts. If its `ExeRel` is unknown, the script tries the profile's candidates, then the only game-like EXE in the install folder, and otherwise asks for `-ExeRel`.

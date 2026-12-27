@@ -439,20 +439,20 @@ pub(crate) const CONTRACTS_AND_ACTUATORS_LUALS_STUBS: &str = "\n\
 ---@field providers string[]\n\n\
 ---@class FablexContracts\n\
 local FablexContracts = {}\n\n\
----Registers a pure handler answering a shared contract (`contract.<name>` or `<mod_id>:<name>`).\n\
+---Registers a handler that answers a shared contract (`contract.<name>` or `<mod_id>:<name>`). It must not change anything.\n\
 ---For custom contracts, pass the gather rule as the second argument.\n\
 ---@param name string\n\
 ---@param handler fun(query: FablexJsonValue): FablexJsonValue\n\
 ---@return FablexGatherRule\n\
 ---@overload fun(name: string, gather: FablexGatherRule, handler: fun(query: FablexJsonValue): FablexJsonValue): FablexGatherRule\n\
 function FablexContracts.provide(name, handler) end\n\n\
----Asks a shared contract and returns the gathered result. With no providers, returns the rule's neutral value.\n\
+---Asks a shared contract and returns the combined answer, or the rule's neutral value when no mod answers.\n\
 ---@param name string\n\
 ---@param query? FablexJsonValue\n\
 ---@param default_gather? FablexGatherRule\n\
 ---@return FablexJsonValue\n\
 function FablexContracts.ask(name, query, default_gather) end\n\n\
----Lists active shared contracts and their providing mods.\n\
+---Lists the shared contracts in use and the mods that answer them.\n\
 ---@return FablexContractInfo[]\n\
 function FablexContracts.list() end\n\n\
 fablex.contracts = FablexContracts\n\n\
@@ -464,17 +464,17 @@ fablex.contracts = FablexContracts\n\n\
 ---@field result? FablexJsonValue\n\n\
 ---@class FablexAct\n\
 local FablexAct = {}\n\n\
----Invokes any named actuator through the validated, capability-gated actuator door.\n\
+---Calls an actuator by name. The arguments are checked first.\n\
 ---@param name string\n\
 ---@param args? table<string, FablexJsonValue>\n\
 ---@return FablexActuatorOutcome\n\
 function FablexAct.call(name, args) end\n\n\
----Adjusts player gold by a non-zero integer delta (`vanilla_state`).\n\
+---Adds gold to the player, or takes it away with a negative amount. The amount can't be 0 (`vanilla_state`).\n\
 ---@param amount integer\n\
 ---@param reason? string\n\
 ---@return FablexActuatorOutcome\n\
 function FablexAct.adjust_gold(amount, reason) end\n\n\
----Spawns an item into inventory (`vanilla_state` for `fable:*`, `mod_state` for mod items).\n\
+---Adds an item to the player's inventory (`vanilla_state` for `fable:*`, `mod_state` for mod items).\n\
 ---@param item_id string\n\
 ---@param count? integer\n\
 ---@return FablexActuatorOutcome\n\
@@ -489,17 +489,17 @@ function FablexAct.modify_stat(stat_id, value) end\n\n\
 ---@param attitude number\n\
 ---@return FablexActuatorOutcome\n\
 function FablexAct.set_npc_attitude(npc_id, attitude) end\n\n\
----Displays a short core runtime toast notification (`ephemeral`, always available).\n\
+---Shows a short notification (`ephemeral`, always available).\n\
 ---@param message string\n\
 ---@param title? string\n\
 ---@return FablexActuatorOutcome\n\
 function FablexAct.show_toast(message, title) end\n\n\
----Plays a stock animation/emote by ID on an actor (`ephemeral`).\n\
+---Plays one of the game's own animations or emotes on an actor, by ID (`ephemeral`).\n\
 ---@param actor FablexActorRef\n\
 ---@param emote_id string\n\
 ---@return FablexActuatorOutcome\n\
 function FablexAct.play_stock_emote(actor, emote_id) end\n\n\
----Sets a world flag (`mod_state` in co-save for `<mod_id>:<flag>`, `vanilla_state` for `fable:<flag>`).\n\
+---Sets a world flag. `<mod_id>:<flag>` is kept in the co-save (`mod_state`), and `fable:<flag>` in the game's save (`vanilla_state`).\n\
 ---@param flag string\n\
 ---@param value boolean|integer|string\n\
 ---@return FablexActuatorOutcome\n\
@@ -509,7 +509,7 @@ function FablexAct.set_world_flag(flag, value) end\n\n\
 ---@param flag string `<mod_id>:<flag>`, with the ID of this mod\n\
 ---@return boolean|integer|string|nil\n\
 function FablexAct.get_world_flag(flag) end\n\n\
----Registers a transient interaction prompt on a target (`ephemeral`).\n\
+---Shows an interaction prompt on a target. It isn't saved (`ephemeral`).\n\
 ---@param target_id string\n\
 ---@param label string\n\
 ---@return FablexActuatorOutcome\n\

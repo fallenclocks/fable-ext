@@ -1,9 +1,9 @@
 ---
-title: Verifying Downloads
+title: Verifying downloads
 description: Check FableExt downloads against their SHA-256 hashes, and why the binaries are not code-signed.
 ---
 
-FableExt binaries are **not code-signed**. That is normal for game script extenders: SKSE, RED4ext and Cyber Engine Tweaks ship unsigned too. Instead, every release publishes SHA-256 hashes so you can confirm that what you downloaded is exactly what the release build produced.
+FableExt binaries are **not code-signed**. SKSE, RED4ext and Cyber Engine Tweaks aren't either. Every release publishes SHA-256 hashes instead, so you can check that the file you downloaded is the one the release build produced.
 
 ## Where the hashes are
 
@@ -51,11 +51,11 @@ Get-Content .\FableExtMods\SHA256SUMS.txt | ForEach-Object {
 sha256sum -c FableExtMods/SHA256SUMS.txt
 ```
 
-`fallback-winhttp/winhttp.dll` shows as missing if you moved it to the game root as the fallback proxy. That is expected. Any `MISMATCH` means the file is not the one we released: delete it and download again from the Releases page or the Nexus Mods page.
+`fallback-winhttp/winhttp.dll` shows as missing if you moved it to the game root as the fallback proxy, which is fine. `MISMATCH` means the file is not the one we released. Delete it and download it again from the Releases page or the Nexus Mods page.
 
 ## Windows Defender and antivirus
 
-Because the DLLs are new and unsigned, Windows Defender may hold `version.dll` or `fablex_core.dll` for a few seconds the first time the game starts while it runs a cloud check. The game launches normally once the check finishes. If your antivirus quarantines a file:
+The DLLs are new and unsigned, so Windows Defender may hold `version.dll` or `fablex_core.dll` for a few seconds while it runs a cloud check the first time you start the game. The game launches normally after that. If your antivirus quarantines a file:
 
 1. Check the file's hash as shown above.
 2. If it matches, restore the file and add an exclusion for the game folder, or report a false positive to your antivirus vendor (for Defender, on [Microsoft's file submission page](https://www.microsoft.com/wdsi/filesubmission)).
@@ -74,10 +74,10 @@ Smart App Control is a separate Windows 11 feature. It blocks apps and DLLs that
 **What you can do:** [Microsoft says](https://support.microsoft.com/windows/smart-app-control-faq-285ea03d-fa88-4d56-882e-6698afdb7003) that there is no way to let a single app past Smart App Control. You can:
 
 - leave it on and play without FableExt for now, or
-- turn it off for the whole PC on the same settings page. That removes a protection from everything you run, not only from FableExt. Microsoft's page explains what changes and whether your Windows version lets you turn it back on.
+- turn it off for the whole PC on the same settings page. That removes a protection from everything you run, including things that have nothing to do with FableExt. Microsoft's page explains what changes and whether your Windows version lets you turn it back on.
 
-Only turn it off if you are comfortable with that. An exclusion in Windows Defender doesn't help here, and a newer FableExt release isn't recognized any sooner. Signed releases are the real fix.
+Only turn it off if you are comfortable with that. An exclusion in Windows Defender doesn't help here, and waiting for a newer FableExt release doesn't either. Only signed releases will fix this properly.
 
 ## Code signing later
 
-Code signing is planned after launch through the SignPath Foundation, which signs open-source projects for free. The rules it will sign under are in the [code signing policy](/reference/code-signing-policy/). Until then, the hashes above are the way to check a download.
+We plan to sign releases after launch through the SignPath Foundation, which signs open-source projects for free. The [code signing policy](/reference/code-signing-policy/) has the rules it will sign under. Until then, use the hashes above to check a download.

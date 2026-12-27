@@ -5,8 +5,8 @@ description: Turn your own picture into a game texture and replace one of the ga
 
 import { Aside } from '@astrojs/starlight/components';
 
-You will make **Red Guild Cloak**: a mod that replaces the hero's cloak texture with a red one.
-There is no code. The whole mod is a manifest and one texture, stored under the same path as the
+You will make **Red Guild Cloak**, a mod that replaces the hero's cloak texture with a red one. You
+don't write any code. The mod is a manifest and one texture, stored under the same path as the
 game's own file.
 
 **You need:** the [FableExt tools](/tutorials/#the-tools) and a picture editor that can write
@@ -14,9 +14,9 @@ game's own file.
 
 <Aside type="caution" title="The path is a placeholder until release">
   Nobody knows the names of Fable's texture files yet, so
-  `Media/Characters/Hero/cloak_diffuse.swatchbin` is a stand-in. Making and checking the texture
-  works today. Seeing it on the hero has to wait for the game, and it is not yet known whether
-  Fable accepts replaced textures or which `--container` it uses.
+  `Media/Characters/Hero/cloak_diffuse.swatchbin` is a stand-in. You can make and check the texture
+  today, but you can't see it on the hero until the game is out. We also don't know yet whether
+  Fable accepts replaced textures, or which `--container` it uses.
 </Aside>
 
 ## 1. Create the mod
@@ -57,7 +57,7 @@ Packed 512x512 Bc1UnormSrgb (10 mips, container=grub-pc) -> assets/Media/Charact
 ```
 
 Use `--srgb` for pictures with colors. Use `--linear` for normal maps and masks, which hold
-measurements and not colors. With the wrong one, the texture looks too bright or too dark.
+measurements. If you pick the wrong one, the texture looks too bright or too dark.
 
 The path after `assets/` decides which file you replace. It has to match the game's path exactly.
 
@@ -92,7 +92,7 @@ To paint over the original, take it out of the game's files first:
 fablex texture unpack <archive.zip> --entry <path in the archive> -o original.dds
 ```
 
-Don't publish the original, or put it in a public repository: it belongs to the game's makers.
+Don't publish the original or put it in a public repository. It belongs to the game's makers.
 
 ## Next
 

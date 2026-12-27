@@ -738,38 +738,38 @@ function FablexPipelineHandle:remove() end
 ---@field seam string
 local FablexPipeline = {}
 
----Registers a pure Additive handler on this seam (`fn(ev) -> number?`).
+---Adds the number that `fn(ev)` returns to the value. Return nil to leave it alone.
 ---@param fn fun(ev: table<string, any>): number?
 ---@return FablexPipelineHandle
 function FablexPipeline:add(fn) end
 
----Registers a pure Multiplicative handler on this seam (`fn(ev) -> number?`).
+---Multiplies the value by the number that `fn(ev)` returns. Return nil to leave it alone.
 ---@param fn fun(ev: table<string, any>): number?
 ---@return FablexPipelineHandle
 function FablexPipeline:multiply(fn) end
 
----Registers a pure BaseOverride handler on this seam. Strong overrides require the seam in `manifest.json` `pipeline_overrides`.
+---Replaces the base value with the number that `fn(ev)` returns. Unless you pass `weak = true`, list the seam in `manifest.json` `pipeline_overrides`.
 ---@param fn fun(ev: table<string, any>): number?
 ---@param opts? FablexPipelineOverrideOpts
 ---@return FablexPipelineHandle
 function FablexPipeline:override(fn, opts) end
 
----Registers a pure Clamp handler on this seam (`fn(ev) -> { min?: number, max?: number }?`).
+---Keeps the value inside the limits that `fn(ev)` returns: `{ min?: number, max?: number }`.
 ---@param fn fun(ev: table<string, any>): FablexPipelineClamp?
 ---@return FablexPipelineHandle
 function FablexPipeline:clamp(fn) end
 
----Registers a pure Validate handler on a vetoable seam (`fn(ev) -> false, reason` to veto).
+---Lets `fn(ev)` stop the change by returning `false, reason`. Only some seams allow this.
 ---@param fn fun(ev: table<string, any>): boolean?, string?
 ---@return FablexPipelineHandle
 function FablexPipeline:validate(fn) end
 
----Registers a PostCommit observer (`fn(ev, result)`). Side effects are permitted here.
+---Calls `fn(ev, result)` once the final value is known. This handler may change other things.
 ---@param fn fun(ev: table<string, any>, result: FablexPipelineResult)
 ---@return FablexPipelineHandle
 function FablexPipeline:after(fn) end
 
----Registers a standing constant contribution (`"add"`, `"multiply"`, `"override"`, or `"clamp"`).
+---Applies the same number every time, without a handler (`"add"`, `"multiply"`, `"override"`, or `"clamp"`).
 ---@param kind "add"|"multiply"|"override"|"clamp"
 ---@param value number|FablexPipelineClamp
 ---@param opts? FablexPipelineOverrideOpts

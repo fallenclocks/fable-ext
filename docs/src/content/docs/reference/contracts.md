@@ -1,32 +1,32 @@
 ---
-title: Shared Contracts & Actuators
-description: Multi-provider mod questions (`fablex.contracts.*`) and the single validated world-mutation door (`fablex.act.*`).
+title: Shared contracts & actuators
+description: How a mod asks a question that any other mod can answer (`fablex.contracts.*`), and how mods change the game (`fablex.act.*`).
 ---
 
-FableExt provides two complementary coordination primitives for mods:
+This page covers two ways for mods to work together:
 
-- **Shared contracts (`fablex.contracts.*`)** let a mod ask a question to *whoever is installed* without knowing specific mod IDs.
-- **Actuators (`fablex.act.*` and `FablexHostApi::actuate`)** provide a single validated, capability-gated, save-state-classified door for mutating game state.
+- With **shared contracts (`fablex.contracts.*`)**, a mod can ask a question and get an answer from *whoever is installed*, without knowing any mod IDs.
+- With **actuators (`fablex.act.*` and `FablexHostApi::actuate`)**, mods change the game's state. Every change goes through the same checks, and each actuator says what happens to saves when the mod is removed.
 
-## Shared Contracts (`fablex.contracts`)
+## Shared contracts (`fablex.contracts`)
 
-Unlike direct interfaces (`fablex.interop`, where one named mod owns `<mod_id>/<name>`), a **contract** is an open question answered by zero, one, or many mods. The runtime gathers all answers with a fixed rule and returns a neutral value when no provider is installed, so callers never have to probe who else is loaded.
+With a direct interface (`fablex.interop`), one named mod owns `<mod_id>/<name>`. A **contract** is an open question that no mod, one mod or many mods can answer. FableExt combines the answers with a fixed rule, and returns a neutral value when nobody answers, so the caller doesn't have to check who else is installed.
 
 ### Rules
 
 1. **Gather rules and neutral values:**
-   - `"any"` — returns `true` if any provider returns `true`, neutral `false`.
-   - `"all"` — returns `true` if all providers return `true`, neutral `true`.
-   - `"sum"` — sums finite numeric answers, neutral `0.0`.
-   - `"min"` — smallest finite numeric answer, neutral `nil`.
-   - `"max"` — largest finite numeric answer, neutral `nil`.
-   - `"list"` — concatenates array answers (or appends non-nil scalar answers), neutral `{}`.
-   - `"first"` — first non-nil answer in deterministic load order, neutral `nil`.
+   - `"any"` returns `true` if any provider returns `true`. Neutral: `false`.
+   - `"all"` returns `true` if all providers return `true`. Neutral: `true`.
+   - `"sum"` adds up the finite numeric answers. Neutral: `0.0`.
+   - `"min"` returns the smallest finite numeric answer. Neutral: `nil`.
+   - `"max"` returns the largest finite numeric answer. Neutral: `nil`.
+   - `"list"` joins array answers (or appends non-nil scalar answers). Neutral: `{}`.
+   - `"first"` returns the first non-nil answer in load order. Neutral: `nil`.
 2. **Naming:**
    - Unprefixed names starting with `contract.` (such as `contract.heat_source`) are reserved for specifications shipped under `contracts/` in FableExt.
    - Mod-defined contracts use `<mod_id>:<name>` (for example `campfire:warmth_tier`).
-3. **Pure and budgeted:** Contract handlers run inside a pure phase (no actuators or world writes) and obey the mod's Lua frame budget. A provider that raises an error is skipped for that query and receives a supervisor strike; quarantined mods have their contract providers detached automatically. A provider is also skipped when its own mod asks the question, so add your own answer yourself.
-4. **Contracts vs. Value Pipelines:** Values computed by the game itself (damage, shop prices, carry weight) are [value pipeline seams](/reference/lua/pipeline/). Questions one mod asks other mods are contracts. Nothing is both.
+3. **Limits:** a contract handler can't use actuators or write to the world, and its time counts toward the mod's Lua frame budget. A provider that raises an error is skipped for that query and gets a strike. The providers of a quarantined mod are removed. A provider is also skipped when its own mod asks the question, so add your own answer yourself.
+4. **Contracts or value pipelines:** values that the game itself computes (damage, shop prices, carry weight) are [value pipeline seams](/reference/lua/pipeline/). Questions that one mod asks other mods are contracts.
 
 ### Example
 
@@ -44,9 +44,9 @@ local warm = fablex.contracts.ask("contract.heat_source", {
 -- Returns `false` when zero providers are installed.
 ```
 
-### Built-in Draft Specifications (`contracts/*.json`)
+### Built-in draft specifications (`contracts/*.json`)
 
-These four specifications are experimental drafts until Fable's live systems are mapped:
+These four are drafts and may change once we have mapped the matching systems in Fable:
 
 | Contract | Gather rule | Neutral | Query fields | Answer shape |
 | :--- | :--- | :--- | :--- | :--- |
@@ -59,18 +59,18 @@ Declare provided or used contracts in `manifest.json` under `"contracts": { "pro
 
 ## Actuators (`fablex.act`)
 
-Every world-mutating request passes through one actuator door (`fablex.act.*` in Lua, `HostApi::actuate` / `FablexHostApi::actuate` in native plugins, as well as `fablex.inventory.add_item` and `fablex.stats.set`).
+Every request to change the world goes through an actuator: `fablex.act.*` in Lua, `HostApi::actuate` / `FablexHostApi::actuate` in native plugins, and also `fablex.inventory.add_item` and `fablex.stats.set`.
 
 Each call:
 
-- Validates typed arguments before any bridge sees them.
-- Refuses inside pure pipeline phases or shared contract handlers (`reason = "pure_phase"`), and while the calling mod is suspended (`reason = "suspended"`).
-- Records an `actuator` breadcrumb for crash attribution.
-- Gates engine-backed mutations behind `actuator.<name>` capabilities; calling an unavailable actuator returns `{ status = "unavailable" }` with **no supervisor strike**.
-- Classifies save persistence so players know what happens if a mod is uninstalled mid-playthrough:
-  - **`ephemeral`** — not persisted in any save (gone when removed).
-  - **`vanilla_state`** — writes only base-game IDs/values into vanilla save state (remains safely after removal).
-  - **`mod_state`** — mod content or `<mod_id>:*` flags stored in the co-save under isolation rules (parked cleanly after removal).
+- Checks the types of its arguments before anything reaches the game.
+- Is refused inside pipeline phases and shared contract handlers that must not change anything (`reason = "pure_phase"`), and while the calling mod is suspended (`reason = "suspended"`).
+- Leaves an `actuator` breadcrumb, so a crash report can name the mod.
+- Needs the capability `actuator.<name>` if it depends on the game. Without it the call returns `{ status = "unavailable" }`, and that is **not a strike**.
+- Has a persistence class, which says what happens if the player uninstalls the mod partway through a game:
+  - **`ephemeral`**: not saved anywhere, so it is gone when the mod is removed.
+  - **`vanilla_state`**: writes only base-game IDs and values into the game's own save, where they stay after the mod is removed.
+  - **`mod_state`**: mod content or `<mod_id>:*` flags, stored in the co-save and set aside when the mod is removed.
 
 | Actuator | Capability | Persistence class | Notes |
 | :--- | :--- | :--- | :--- |

@@ -3,9 +3,9 @@ title: "Lua scripting (Tier 2)"
 description: How Lua mods for Fable work with FableExt. Events, saved data, errors, limits, timers and reloading a script while you play.
 ---
 
-A Tier 2 mod is made of **Lua 5.4** scripts in `scripts/`. Each mod runs on its own, so one mod can't read or break another mod's variables. Your editor can complete every function ([how](/reference/abi-sdk-lua/#luals-stubs-fablex_apilua)), and a script reloads when you save it.
+A Tier 2 mod is made of **Lua 5.4** scripts in `scripts/`. Each mod runs on its own, so one mod can't read or break another mod's variables. You can set up autocomplete in your editor ([how](/reference/abi-sdk-lua/#luals-stubs-fablex_apilua)), and a script reloads when you save it.
 
-New to this? Start with [Your first Lua mod](/tutorials/first-lua-mod/). This page explains how things work after that.
+New to this? Start with [Your first Lua mod](/tutorials/first-lua-mod/). This page goes into the details.
 
 ## A small example
 
@@ -61,7 +61,7 @@ fablex.events.on("bounty:claimed", function(payload)
 end)
 ```
 
-Read save data in `on_world_ready` or `on_load`, not at the top of the script: scripts start before the player's save is loaded. `fablex run . --save-reload` saves and loads once, so you can see that your data comes back.
+Read save data in `on_world_ready` or `on_load`. The top of the script is too early, because scripts start before the player's save is loaded. `fablex run . --save-reload` saves and loads once, so you can see that your data comes back.
 
 Add `bounty_bonus = 50` to `config.defaults.toml` so players can change it in the settings menu.
 
@@ -91,7 +91,7 @@ Here `on_world_ready` called `heal(player)` without the second argument. `fablex
 - You see up to three calls, with up to 12 variables each. Long values are cut. Functions are left out.
 - The first line also has the variables from outside the function that it uses, such as a `local config` at the top of the file.
 - An error that your own `pcall` catches, or one in a coroutine that you made with `coroutine.create`, is yours to handle, so its variables are not shown.
-- The values end up in the log, and players share logs. Don't keep anything private in a variable.
+- The values end up in the log, and players share logs, so don't keep anything private in a variable.
 
 ## Strikes, suspension and quarantine
 
@@ -99,14 +99,14 @@ A Lua error (`FX-E401`), a per-frame overrun (`FX-W410`), a host call FableExt r
 
 - **Three strikes within 600 frames** (about 10 seconds at 60 fps) **suspend** the mod for 600 frames (`FX-W430`): its callbacks, timers and pipeline handlers are skipped and its [leases](/reference/leases/) are released, but everything it registered stays in place. It then resumes (`FX-I430`). Each later suspension lasts twice as long.
 - **After two suspensions**, the next three strikes **quarantine** the mod: everything it registered is detached until it is reloaded. Its co-save data is kept.
-- **Going over `max_memory_bytes` or `max_instructions_per_call`** quarantines the mod at once (`FX-E402`), because its VM can no longer be trusted.
+- **Going over `max_memory_bytes` or `max_instructions_per_call`** quarantines the mod at once (`FX-E402`), because after that its Lua state may be broken.
 - 36,000 frames (about 10 minutes) without a strike clear the suspension count, and a reload (hot reload or the console's `reload`) starts the mod with a clean record.
 
 Players can tune these numbers under `[supervisor]` in [`fablex.toml`](/reference/runtime-config/). The console's `mods` command shows each mod as `active`, `suspended` or `quarantined`.
 
 ## Keep frames smooth
 
-Lua runs on the **frame thread** (do not rely on which OS thread that is: ticks come from the game's own update function when the ID table has `game.update`, else from `Present`). Every millisecond your mod spends in a frame is a millisecond the game cannot spend on that frame, so FableExt keeps per-frame Lua cheap:
+Lua runs on the **frame thread**. (Don't rely on which OS thread that is. Ticks come from the game's own update function when the ID table has `game.update`, and from `Present` otherwise.) Every millisecond your mod spends in a frame is one the game can't use, so FableExt limits how much Lua runs per frame:
 
 | Limit | Default | What happens when it is hit |
 | :--- | :--- | :--- |
@@ -157,9 +157,9 @@ end, "world")
 Every load cancels existing world work before load callbacks, even when reloading the same slot or when no path is available. A standalone world-ready transition also starts a new world. The first ready after boot or a load completes that transition, so work created in `on_init` or `on_load` survives the matching ready. A notification that never reaches the world-ready hooks has no effect. Reloading a script replays lifecycle callbacks for that VM without changing worlds for other mods. `fablex.now()` keeps advancing across loads. Cancelling an expired handle returns `false`.
 
 - Nothing you schedule runs in the frame you scheduled it in; the earliest is the next frame.
-- A repeating timer that falls behind (a long frame, or your mod was throttled) fires once, not in a burst.
+- A repeating timer that falls behind (a long frame, or your mod was throttled) fires once when it catches up.
 - `fablex.wait` and `fablex.yield` only work inside `fablex.task`.
-- Each mod can have up to 10,000 pending timers and tasks, and up to 4,096 registered hooks, event subscriptions and other callbacks. Register once, not on every event.
+- Each mod can have up to 10,000 pending timers and tasks, and up to 4,096 registered hooks, event subscriptions and other callbacks. Register a callback once. Don't register it again on every event.
 - A table that you send, save or share can be up to 64 MiB. A table that it refers to in several places counts each time.
 - `__gc` metamethods are refused, because Lua runs them without limits. Use a [`<close>` variable](https://www.lua.org/manual/5.4/manual.html#3.3.8) to clean up.
 - An error inside a timer or task counts as a strike against the mod, like an error in any other callback (`FX-E401`).

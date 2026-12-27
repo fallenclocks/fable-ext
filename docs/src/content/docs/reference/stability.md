@@ -3,16 +3,16 @@ title: Stability and deprecation policy
 description: What FableExt promises not to break from launch, what stays experimental, how deprecated functions are announced, and what happens when the game updates.
 ---
 
-FableExt makes one promise to mod authors: **a mod written against the launch release keeps loading on later FableExt releases.** This page says exactly what that covers, what it does not, and how changes are announced.
+FableExt makes one promise to mod authors: **a mod written against the launch release keeps loading on later FableExt releases.** This page explains what that covers and how we announce changes.
 
-The promise separates two things that are easy to mix up:
+The promise is about the first of these two things, which are easy to mix up:
 
-- **Shape** is what your code sees: function names, arguments, return types and manifest fields. FableExt controls the shape, so FableExt can promise it.
-- **Availability** is whether a feature works on the game build you are running. A game patch can move code, so no loader can promise that.
+- **Shape** is what your code sees: function names, arguments, return types and manifest fields. FableExt controls these, so we can promise to keep them.
+- **Availability** is whether a feature works on the game build you are running. A game patch can move code, so nobody can promise that.
 
 ## Stable from launch
 
-These game-independent surfaces keep their shape from the first public release (0.1.0) on, even though FableExt's version number starts with `0.`:
+These don't depend on the game. They keep their shape from the first public release (0.1.0) on, even though FableExt's version number starts with `0.`:
 
 | Surface | What stays the same |
 | :--- | :--- |
@@ -37,7 +37,7 @@ These Lua namespaces touch the game and were designed against a mock before laun
 | Surface | Why it is not frozen yet |
 | :--- | :--- |
 | Native plugin ABI (`fablex_sdk.h`, `abi_version`) | Checked only for mods that ship native plugin DLLs (`tiers.plugins`); Lua and data mods may omit `abi_version`. The host declares an inclusive supported ABI range (`FABLEX_ABI_MIN_MAJOR.FABLEX_ABI_MIN_MINOR`..=`FABLEX_ABI_MAJOR.FABLEX_ABI_MINOR`, currently `0.3..=0.3`) so moving to `1.0` can keep accepting plugins built for the last `0.x` ABI without forcing rebuilds. Out-of-range plugins fail with `FX-E108` stating whether to update the mod or update FableExt. New host functions are only ever appended to the end of the table, and the Rust SDK marks old functions with `#[deprecated]`. |
-| RPG domains (`fablex.domains.*`, `required_domains`) | Parked until the game is mapped; see [RPG Domains](/reference/rpg-domains/). |
+| RPG domains (`fablex.domains.*`, `required_domains`) | Parked until the game is mapped; see [RPG domains](/reference/rpg-domains/). |
 | Capability names other than the always-on ones (`core.interop`, `core.leases`, `cosave.actor`, `cosave.pairing`, `patch.set_if_default`, `pipeline.v1`, `actuator.show_toast`, `actuator.set_world_flag`) | They turn on as the game is mapped; see [capability flags](/reference/abi-sdk-lua/#capability-flags). |
 | Item, stat and address IDs | They name things in the game, so they come from the game build. See below. |
 
@@ -48,7 +48,7 @@ When a stable function has to change, the old name stays and keeps working. It i
 1. The function is listed in `DEPRECATED_LUA_API` (`crates/fablex-script/src/deprecation.rs`) with the version that deprecated it and its replacement.
 2. Editors with the LuaLS stubs (`.fablex/types/fablex_api.lua`) show it struck through, with the replacement.
 3. `fablex check` reports `FX-E404` (a warning) for each script and line that names it.
-4. In the game, the first call from each mod logs one `FX-E404` warning naming the mod, the function and the replacement. Later calls are silent, so players are not spammed.
+4. In the game, the first call from each mod logs one `FX-E404` warning naming the mod, the function and the replacement. Later calls log nothing, so the log doesn't fill up.
 
 A deprecated function keeps working for **at least six months after the release that first warns about it**, and is never removed in that same release. Each removal is listed in the release notes of the release before it.
 
@@ -56,14 +56,14 @@ Nothing is deprecated today.
 
 ## When the game updates
 
-FableExt does not change shape because of a game patch. Instead, availability changes:
+A game patch doesn't change the shape of FableExt, but it can change what is available:
 
-- **Gameplay functions report unavailable.** `fablex.player.is_available()` (and the same on `inventory` and `stats`) returns `false` when the game code it needs could not be found on the new build, until a new ID table covers it. A build can lose some functions and keep others: `is_available("set_health")` asks for one. The functions still exist and still take the same arguments; call `is_available()` first and do nothing when it is `false`.
+- **Gameplay functions report unavailable.** `fablex.player.is_available()` (and the same on `inventory` and `stats`) returns `false` when the game code it needs could not be found on the new build, until a new ID table covers it. A build can lose some functions and keep others, and `is_available("set_health")` asks for one. The functions still exist and still take the same arguments. Call `is_available()` first and do nothing when it is `false`.
 - **Only mods that need a missing ID are paused.** A mod that lists an ID in `requires_ids` that does not resolve on the new build is disabled with `FX-E304`. Every other mod keeps loading. See [Address Library](/reference/address-library/).
-- **The fix is a new ID table, not a new mod.** Most patches only need a refreshed ID table. Mods do not need to be rebuilt for a game patch (a FableExt update that drops the plugin's ABI version from its supported range is different: see `FX-E108` above).
+- **You usually need a new ID table and no new mods.** Mods do not need to be rebuilt for a game patch. (A FableExt update that drops the plugin's ABI version from its supported range is different: see `FX-E108` above.)
 
-A major game update can be different: if the game's engine or compiler changes so much that many IDs cannot be found again, FableExt moves forward with the new game version and says so in the release notes. Authors will be told which IDs are gone and what replaces them. See [Era breaks](/reference/address-library/#era-breaks).
+A major game update can be different. If the game's engine or compiler changes so much that many IDs can't be found again, FableExt moves on to the new game version and says so in the release notes. We will tell authors which IDs are gone and what replaces them. See [Era breaks](/reference/address-library/#era-breaks).
 
 ## Revisit after the first game patch
 
-This policy was written before Fable shipped. After the first game patch the maintainers will check whether the split between shape and availability held up, and confirm or adjust this page. Any change is listed in the release notes.
+We wrote this policy before Fable shipped. After the first game patch we will check whether the split between shape and availability held up, and confirm or adjust this page. Any change is listed in the release notes.

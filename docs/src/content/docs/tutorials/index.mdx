@@ -9,11 +9,11 @@ import { Aside, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 **No code needed** to [replace a texture](/tutorials/first-texture-swap/) or to [change game data](/tutorials/first-data-mod/) such as prices. **Stuck?** Look up the `FX-` code in the [error catalog](/reference/error-codes/), or see [Getting help](/getting-started/help/).
 </Aside>
 
-Every tutorial ends with a working mod. You check it quickly with `fablex run`, which loads
-it in a stand-in "mock" game, and then test it in Fable itself before you publish: the mock
-game only checks that your mod loads and calls the API correctly, not that it works in the
-real game. The finished code is in the repository's `examples/` folder, and CI builds and
-runs it on every change.
+Every tutorial ends with a working mod. You check it quickly with `fablex run`, which loads it in a
+stand-in "mock" game, and then test it in Fable itself before you publish. The mock game can tell
+you that your mod loads and calls the API correctly, but only the real game can tell you that it
+works. The finished code is in the repository's `examples/` folder, and CI builds and runs it on
+every change.
 
 <CardGrid>
   <LinkCard
@@ -43,9 +43,9 @@ runs it on every change.
   />
 </CardGrid>
 
-You can mix languages, also inside one mod: a native plugin and a Lua script talk to each other
-through `fablex.events`, or call each other directly. [Combine patches, Lua and Rust in one mod](/cookbook/combine-patches-lua-and-rust/)
-has a complete example.
+You can mix languages, even inside one mod. A native plugin and a Lua script can talk to each other
+through `fablex.events`, or call each other directly. [Combine patches, Lua and Rust in one
+mod](/cookbook/combine-patches-lua-and-rust/) has a complete example.
 
 ## Words you will meet
 
@@ -66,9 +66,9 @@ on the GitHub releases page (`fable-ext-<version>-win64-sdk-cli.zip`, or
 `fable-ext-<version>-linux-x64-cli.tar.gz` on Linux):
 
 - `fablex` makes, checks and packages mods.
-- `fablex-mock` is the mock game that `fablex run` starts. It loads your mod against a
-  stand-in engine with every API available, prints everything your mod logs, and exits.
-  It is a quick check, not a replacement for testing in the game.
+- `fablex-mock` is the mock game that `fablex run` starts. It loads your mod against a stand-in
+  engine with every API available, prints everything your mod logs, and exits. Use it for quick
+  checks, and still test in the game.
 
 Unzip it anywhere and add that folder to your `PATH`. From a source checkout instead:
 
@@ -85,7 +85,7 @@ cargo build -p fablex-stage --features mockgame --bin fablex-mock
     [body mesh replacement](/cookbook/replace-a-body-mesh/).
   </Card>
   <Card title="Stuck?" icon="warning">
-    Every problem FableExt reports has a code that starts with `FX-`; look it up in the
-    [error catalog](/reference/error-codes/) for the cause and the fix.
+    Every problem FableExt reports has a code that starts with `FX-`. Look it up in the [error
+    catalog](/reference/error-codes/) for the cause and the fix.
   </Card>
 </CardGrid>

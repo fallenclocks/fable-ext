@@ -5,7 +5,7 @@ description: "Lua API reference for fablex.content."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
-**Stability:** Preview until verified in game — names, arguments, or return shapes may adjust once mapped to Fable, with release notes naming every replacement (see the [stability policy](/reference/stability/)).
+**Stability:** Preview until verified in game. Names, arguments and return values may still change once we have checked them in Fable, and the release notes will list every replacement (see the [stability policy](/reference/stability/)).
 
 New items that mods declare in `content/*.json`, read-only. A framework mod uses `list{ext = ...}` to find the records carrying its keys. See [New items and files](/reference/new-content/).
 

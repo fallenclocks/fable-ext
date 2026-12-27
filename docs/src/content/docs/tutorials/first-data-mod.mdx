@@ -6,17 +6,17 @@ description: Change shop prices with a patch that stacks with other mods. No cod
 import { Code, Aside } from '@astrojs/starlight/components';
 import patchJson from '../../../../../examples/bxml-economy-rebalance/patches/bowerstone_economy.patch.json?raw';
 
-You will make **Economy Rebalance**: a mod that raises a sword's price, adds a surcharge to a
-hammer, shortens a shop's restock time and puts a new item on its shelf. It is a **data
-mod**, which the docs also call Tier 1: it contains no code, only a patch that says what to change in a game data
-file.
+You will make **Economy Rebalance**, a mod that raises a sword's price, adds a surcharge to a
+hammer, shortens a shop's restock time and puts a new item on its shelf. It is a **data mod**, which
+the docs also call Tier 1. There is no code in it, only a patch that says what to change in a game
+data file.
 
 **You need:** the [FableExt tools](/tutorials/#the-tools) and a text editor.
 
 <Aside>
-  A patch changes single values in a game file instead of shipping a whole edited copy.
-  Two mods that change different shop prices both apply, and two that multiply the same
-  price multiply together. A replaced file would make the last mod installed win.
+  A patch changes single values in a game file, so you don't have to ship a whole edited copy. If
+  two mods change different shop prices, both changes apply. If two mods multiply the same price,
+  the multipliers combine. With whole files, only the last mod installed would count.
 </Aside>
 
 ## 1. Create the mod
@@ -35,8 +35,8 @@ my-prices/
 └── assets/Media/Data/Sample.bxml      a small sample data file to try patches on
 ```
 
-`fablex check` validates the manifest and every patch against the
-[schemas](/reference/schemas/), the same checks Mod Organizer 2 and Vortex run for players.
+`fablex check` compares the manifest and every patch with the [schemas](/reference/schemas/). Mod
+Organizer 2 and Vortex run the same checks for players.
 
 ## 2. Write the patch
 
@@ -56,8 +56,9 @@ attribute) and changes it:
 FableExt loads every `*.patch.json` file under `patches/`, whether or not `manifest.json` lists
 it. To switch a patch off, move it out of that folder.
 
-`comment` is optional and shows up in traces, so players and other authors can see why a
-value changed. The full list of operations is in [Patches and replaced files](/cookbook/tier1-patches-and-assets/).
+`comment` is optional. It shows up in traces, so players and other authors can see why a value
+changed. The full list of operations is in [Patches and replaced
+files](/cookbook/tier1-patches-and-assets/).
 
 ## 3. Preview the result
 
@@ -91,16 +92,16 @@ Point `--patches` at a folder with several mods to see how they stack. Add
 `--write-preview out.bxml` to save the patched file.
 
 <Aside type="caution" title="Game file names are placeholders until release">
-  The paths and IDs here (`Media/Data/Economy.bxml`, `sword_iron`) are stand-ins. Once the
-  game is out, `fablex inspect` on the real files shows the real names; the patch format
-  stays the same.
+  The paths and IDs here (`Media/Data/Economy.bxml`, `sword_iron`) are stand-ins. Once the game is
+  out, you can run `fablex inspect` on the real files to see the real names. The patch format won't
+  change.
 </Aside>
 
 ## 4. Package it
 
 First delete the two samples, `patches/sample.patch.json` and `assets/Media/Data/Sample.bxml`, and
-put your own patch's name in `tiers.patches` in `manifest.json`. Otherwise players get the samples
-too. Put your name in `author` while you are there: mod managers show it.
+put your own patch's name in `tiers.patches` in `manifest.json`. If you leave the samples in,
+players get them too. Put your name in `author` as well, because mod managers show it.
 
 ```bash
 fablex pack . --fomod --out my-prices.zip
@@ -113,4 +114,4 @@ The zip installs in Mod Organizer 2 and Vortex like any other mod. See
 
 - Replace a texture with your own picture: [Your first texture swap](/tutorials/first-texture-swap/).
 - Replace other whole files, such as meshes: [Patches and replaced files](/cookbook/tier1-patches-and-assets/).
-- Need logic, not just values? [Your first Lua mod](/tutorials/first-lua-mod/).
+- Need more than changed values? [Your first Lua mod](/tutorials/first-lua-mod/).

@@ -3,7 +3,7 @@ title: Release channels
 description: Which FableExt build to install, what to expect after a game patch, and what development builds are for.
 ---
 
-Players only ever need the **stable** release. Development builds exist for mod authors who want to try a change early.
+If you only play with mods, you want the **stable** release. Development builds are for mod authors who want to try a change early.
 
 | Channel | Who it is for | Where | Version looks like |
 | :--- | :--- | :--- | :--- |
@@ -11,7 +11,7 @@ Players only ever need the **stable** release. Development builds exist for mod 
 | **Release candidate** | Mod authors who test the next stable release | GitHub releases, marked **Pre-release** | `v0.1.0-rc.1` |
 | **Development** | Mod authors who need a change that isn't released yet | Not published: [build it from `main`](https://github.com/fallenclocks/fable-ext#building--testing) | A commit, such as `abc1234` |
 
-There is no nightly download. A nightly that players are told to use becomes the real release, and the stable download turns into a trap.
+We don't publish nightly builds. Once players are told to use one, it becomes the real release, and people who download the stable version are left with the bugs.
 
 ## What stable means
 
@@ -22,7 +22,7 @@ There is no nightly download. A nightly that players are told to use becomes the
 
 ## After a game patch
 
-A patch can break two things, and each has its own fix. There is no set time for either: it depends on what the patch changed, and FableExt is made by volunteers.
+A patch can break two things, and each has its own fix. We can't say in advance how long either takes. It depends on what the patch changed, and FableExt is made by volunteers.
 
 | What broke | What you need |
 | :--- | :--- |
@@ -33,9 +33,9 @@ Until the fix is out, the [Status](/status/) page says what is broken and whethe
 
 ## The rule for support answers
 
-An answer to a player never says "try the development build". If a fix exists only on `main`, it holds up everything else until it is in a stable release.
+We never tell a player to "try the development build". If a fix exists only on `main`, getting it into a stable release comes before everything else.
 
-Mod authors can be asked to test a release candidate. Please don't make your mod require one: your players would have to install it too.
+We may ask mod authors to test a release candidate. Please don't make your mod require one, because your players would have to install it too.
 
 ## Which build do I have?
 

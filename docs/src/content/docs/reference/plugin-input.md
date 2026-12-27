@@ -75,7 +75,7 @@ FABLEX_PLUGIN(Editor, "world-editor")
 
 ## What you read
 
-- **One picture per frame.** Everything stays the same until the next frame, however often you ask. A key tapped between two frames still shows up in the events. Key repeat is left out.
+- **One state per frame.** Everything stays the same until the next frame, however often you ask. A key tapped between two frames still shows up in the events. Key repeat is left out.
 - **Keys** are Win32 virtual-key codes. Shift, Ctrl and Alt are `0x10`, `0x11` and `0x12`, whichever side is pressed.
 - **The position** is in pixels from the top left of the game window's client area. Compare it with `client_width` and `client_height`, because the game may render at another size.
 - **Movement** (`mouse_dx`, `mouse_dy`) goes on at the edge of the screen when the game reads raw input, which most games do. It is then in mouse counts, else in pixels. Use it to turn a camera.

@@ -1,11 +1,11 @@
 ---
-title: Fable Day-One Checklist
+title: Fable day-one checklist
 description: What to prepare before Fable's Early Access (Feb 18, 2027), the profile values to fill in, and tick boxes for the day.
 ---
 
-Fable's Early Access starts **Feb 18, 2027** (public release Feb 23). The self-test, the address library pipeline and the recon tools are already built and proven on the Cyberpunk 2077 stand-in. Day one is about pointing them at Fable: confirm a handful of values, run the scripts, and commit what was learned.
+Fable's Early Access starts **Feb 18, 2027** (public release Feb 23). The self-test, the address library pipeline and the recon tools are built and have been run on Cyberpunk 2077, our stand-in. On day one we point them at Fable: confirm a few values, run the scripts, and commit what we learned.
 
-**On the day, follow the [Release-Day Runbook](/architecture/release-day-runbook/) from top to bottom.** This page has the setup before the day, tick boxes with the same step numbers, and the details that the runbook links to. Rehearse with [the drill](/architecture/release-day-runbook/#the-drill) first.
+**On the day, follow the [Release-day runbook](/architecture/release-day-runbook/) from top to bottom.** This page has the setup before the day, tick boxes with the same step numbers, and the details that the runbook links to. Rehearse with [the drill](/architecture/release-day-runbook/#the-drill) first.
 
 Nothing from the game goes into the repository or into CI output: no EXE, no game files, no dumps, no logs with paths. Only ID names, offsets, short signatures and the profile values below.
 
@@ -58,7 +58,7 @@ Edit `games\fable.psd1` in the extracted bundle for today's runs, and `scripts/s
 | `Timeouts` | Watchdog limits | Set from the timings in runbook step 1 with a wide margin. The first-launch shader compile is the long one. |
 | `FrameGenSetting` | Where frame generation is switched | The graphics settings menu. |
 
-Remove each line from `Todo` once its value is confirmed. The self-test lists what is left every time it starts, so a guess is never mistaken for a confirmed value.
+Remove each line from `Todo` once its value is confirmed. The self-test lists what is left every time it starts, so nobody mistakes a guess for a confirmed value.
 
 The Steam app ID (`2769570`) is already confirmed from the store page.
 
@@ -72,7 +72,7 @@ Only with access to the PC Game Pass / Microsoft Store copy. FableExt must refus
 ## Commit what was learned
 
 - [ ] The confirmed `games/fable.psd1` values, with an emptier `Todo` list, went in with the ID table.
-- [ ] Update the test game in `CONTRIBUTING.md` and the [In-Game Self-Test](/architecture/in-game-self-test/) page once Fable replaces Cyberpunk 2077, and make `fable` the default `-Game` in `Run-SelfTest.cmd`.
+- [ ] Update the test game in `CONTRIBUTING.md` and the [In-game self-test](/architecture/in-game-self-test/) page once Fable replaces Cyberpunk 2077, and make `fable` the default `-Game` in `Run-SelfTest.cmd`.
 - [ ] File issues for anything that failed, with the redacted `summary.txt`. Attach the newest `local\selftest` folder only if it is needed, and only for people you trust.
 - [ ] Write the screens and keys seen today into `run-directions/fable.json` (its README lists the steps), so an AI model can run the discovery sessions with Sledgehammer's session tools.
 - [ ] Set `FABLE_EXE_NAME` on the runner to the confirmed `ExeRel`, and restart the runner. From the first game update on, the **Address library regeneration** workflow (Actions > Address library regeneration > Run workflow on `main`) then opens the pull request for the new build. IDs it reports as **broken** need a new signature; until then, mods that need them are disabled with `FX-E304`, which is the designed behavior.

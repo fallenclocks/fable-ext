@@ -3,7 +3,7 @@ title: Game Object Explorer
 description: Browse the game's types, address library IDs and live objects in game, in the console, and from the command line. Read-only.
 ---
 
-The explorer is how you learn an engine nobody has documented. It shows the game's C++ types found through MSVC RTTI (names, base classes, virtual function tables), every address library ID and its state on the running build, and live objects with their known fields. It never writes game memory.
+The explorer helps you find your way around an engine that has no documentation. It shows the game's C++ types found through MSVC RTTI (names, base classes, virtual function tables), every address library ID and its state on the running build, and live objects with their known fields. It never writes game memory.
 
 The same data is in three places:
 
@@ -14,7 +14,7 @@ The same data is in three places:
 | Command line | `fablex explore --mock ...` (the mock game) or `fablex explore --exe <game.exe> ...` (types and IDs from the EXE on disk). |
 
 :::caution[Pre-release]
-Fable is not out yet. The explorer is tested against the mock game and on Cyberpunk 2077 (self-test case `explorer.index`). How much of Fable's engine RTTI exposes is one of the first things to check on release day.
+Fable is not out yet. The explorer is tested against the mock game and on Cyberpunk 2077 (self-test case `explorer.index`). We don't know yet how much RTTI Fable's engine has, and we will check that early on release day.
 :::
 
 ## Types
@@ -53,13 +53,13 @@ In the game, IDs are listed at once and the type index is built on a background 
   ...    29 zero words
 ```
 
-The type comes from the object's vtable pointer. Known fields of the type and its bases are listed with values; then the first 256 bytes as 8-byte words, with hints for vtables, code (and the IDs that point there) and pointers to objects of known types. Unreadable memory is reported, never dereferenced blindly.
+The type comes from the object's vtable pointer. You first see the known fields of the type and its bases with their values, then the first 256 bytes as 8-byte words, with hints for vtables, code (and the IDs that point there) and pointers to objects of known types. The explorer checks that memory is readable before it reads it, and tells you when it isn't.
 
 `type <name>` also lists instances the explorer can find without scanning memory: objects held by `data` IDs (singletons) and, in the mock game, its built-in objects. Editing values from the explorer is not in this version; use `fablex.addr.write_field` from a script.
 
 ## The mock game
 
-`fablex explore --mock` and `fablex run` include a tiny synthetic game with four classes (`game::Actor`, `game::Character`, `game::PlayerCharacter`, `Inventory`), an ID table with function, data and field IDs, and a heap with a player, an inventory and a villager. Scripts run with `fablex run` can use `fablex.addr.deref`, `read_field` and `write_field` against it, so a cheat mod can be written and tested before release.
+`fablex explore --mock` and `fablex run` include a tiny made-up game with four classes (`game::Actor`, `game::Character`, `game::PlayerCharacter`, `Inventory`), an ID table with function, data and field IDs, and a heap with a player, an inventory and a villager. Scripts run with `fablex run` can use `fablex.addr.deref`, `read_field` and `write_field` on it, so you can write and test a cheat mod before release.
 
 ## Settings
 

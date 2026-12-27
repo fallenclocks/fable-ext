@@ -1,18 +1,18 @@
 # Hero Morph Unlocker (`hero-morph-unlocker`)
 
-Tier 3 native Rust C-ABI starter plugin implementing `fablex_sdk::FablexPlugin` and exporting `fablex_plugin_entry` via `export_fablex_plugin!`.
+A small native plugin in Rust. It implements `fablex_sdk::FablexPlugin` and exports `fablex_plugin_entry` with `export_fablex_plugin!`.
 
-## Unit Testing (Cross-Platform via `MockEngineBridge`)
+## Run the unit tests
 
-Run the standalone crate tests on Linux or Windows without launching the game:
+The tests use `MockEngineBridge`, so they run on Linux and Windows without the game:
 
 ```bash
 cargo test --manifest-path examples/hero-morph-unlocker/Cargo.toml
 ```
 
-## Building the Windows `cdylib` (`plugins/hero_morph_unlocker.dll`)
+## Build the Windows DLL (`plugins/hero_morph_unlocker.dll`)
 
-Compile the release DLL:
+Build a release DLL:
 
 ```bash
 cargo build --release --manifest-path examples/hero-morph-unlocker/Cargo.toml
@@ -28,7 +28,7 @@ Copy the compiled `hero_morph_unlocker.dll` into `examples/hero-morph-unlocker/p
 }
 ```
 
-Then validate and package with `fablex`:
+Then check and package it with `fablex`:
 
 ```bash
 fablex check examples

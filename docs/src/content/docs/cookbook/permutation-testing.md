@@ -1,29 +1,29 @@
 ---
-title: Load-Order Permutation Testing & Repro Files
-description: Verify that your mod produces identical values and co-save state in every valid load order, and replay bug reports deterministically.
+title: Load-order testing and repro files
+description: Check that your mod gives the same values and co-save state in every valid load order, and replay bug reports.
 ---
 
-Because FableExt's phase-ordered value law applies `add`, `multiply`, and `clamp` independently of load order, well-behaved mods should produce the **same result in every valid load order**. The only place load order can change an outcome is an equal-priority override tie (two mods both using `set` or `override` without a priority or `load_after` constraint) or order-dependent script side effects.
+FableExt applies `add`, `multiply` and `clamp` in fixed phases, whatever the load order, so most mods should give the **same result in every valid load order**. Load order can only change the outcome in two cases. Either two mods both use `set` or `override` on the same value without a priority or a `load_after`, or a script has side effects that depend on order.
 
 ## Check patches and pipelines across load orders
 
-Pass `--permute N` and `--seed S` to `fablex check` to shuffle your mod alongside companion or test mods `N` times inside the solver's dependency constraints (`dependencies`, `optional_dependencies`, `load_after`, `requires_interfaces`):
+Pass `--permute N` and `--seed S` to `fablex check` to load your mod and its companion or test mods in `N` shuffled orders. Every order still respects `dependencies`, `optional_dependencies`, `load_after` and `requires_interfaces`:
 
 ```bash
 fablex check ./test-mods --permute 100 --seed 42
 ```
 
-For each valid load order, FableExt compiles every `.patch.json` target into a patch plan and evaluates every standing Lua value pipeline seam. If any selector or seam changes value between load orders, `fablex check` exits non-zero with `FX-E210` naming the exact target and both orders.
+For each order, FableExt compiles every `.patch.json` target into a patch plan and evaluates every Lua value pipeline. If any value changes between load orders, `fablex check` exits non-zero with `FX-E210`, which names the target and both orders.
 
-To fix a reported divergence:
+To fix a difference:
 
-- Prefer `add`, `multiply`, and `clamp` over `set` whenever you adjust a base number.
-- Use `set_if_default` for gentle defaults that should yield to intentional overhauls.
-- When two mods intentionally override the same field, give the pipeline `override` an explicit `priority`, or declare `load_after` in the manifest (patches have no `priority`: `load_after` is the only way to order two `set` patches).
+- Use `add`, `multiply` and `clamp` instead of `set` when you adjust a base number.
+- Use `set_if_default` for a default that other mods should be able to replace.
+- If two mods override the same field on purpose, give the pipeline `override` a `priority`, or declare `load_after` in the manifest. Patches have no `priority`, so for two `set` patches `load_after` is the only way.
 
 ## Check scripted sessions in the mock game
 
-You can also run the headless mock game across multiple valid load orders and assert that the final co-save state is identical in every order:
+You can also run the mock game in several valid load orders and check that the final co-save state is the same each time:
 
 ```bash
 fablex run ./test-mods --frames 120 --permute 20 --seed 42

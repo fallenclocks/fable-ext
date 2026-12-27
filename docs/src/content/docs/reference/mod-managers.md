@@ -1,9 +1,9 @@
 ---
-title: For Mod Manager Authors
+title: For mod manager authors
 description: The commands and files a mod manager can use to show FableExt's conflicts, the mods it switches off, and why.
 ---
 
-The MO2 plugin and the Vortex extension use only what is on this page. Any other mod manager can do the same. New fields may be added to these formats, so ignore the ones you don't know.
+The MO2 plugin and the Vortex extension use only what is on this page, so any other mod manager can do the same. We may add fields to these formats, so ignore the ones you don't know.
 
 ## Before the game starts: `fablex check --json`
 
@@ -43,7 +43,7 @@ This lists files, values and keys that more than one mod changes, including over
 
 ## After the game started: `last_boot.json`
 
-FableExt writes `FableExtMods/_runtime/logs/last_boot.json` at every game start (`_runtime/logs/last_boot.json` in MO2's Overwrite folder). Read it when the `fablex` CLI is not installed. It needs no CLI and shows what really happened.
+FableExt writes `FableExtMods/_runtime/logs/last_boot.json` at every game start (`_runtime/logs/last_boot.json` in MO2's Overwrite folder). It shows what really happened, and you can read it without the `fablex` CLI.
 
 ```json
 {
@@ -71,4 +71,4 @@ Both take effect at the next game start.
 
 ## Finding the CLI
 
-`fablex` is a separate download, so ask the player where it is or look in `PATH`. Don't run a `fablex.exe` from a mods folder: any mod could have put it there.
+`fablex` is a separate download, so ask the player where it is or look in `PATH`. Don't run a `fablex.exe` from a mods folder, because any mod could have put it there.

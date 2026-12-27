@@ -1,5 +1,5 @@
 ---
-title: What FableExt Protects Against
+title: What FableExt protects against
 description: The safety promises FableExt makes, the check and test behind each one, what it trusts without checking, and the known gaps.
 ---
 

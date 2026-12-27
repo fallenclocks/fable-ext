@@ -196,7 +196,7 @@ end
 '''
 
 ["fablex.config.set"]
-errors = "Raises an error when the value has the wrong type for a key declared in `config.ui.toml`. Saving happens shortly after the call, and a failed save is logged, not raised."
+errors = "Raises an error when the value has the wrong type for a key declared in `config.ui.toml`. Saving happens shortly after the call, and a failed save is logged without raising an error."
 example = '''
 fablex.config.set("cheats.god_mode", true)
 '''
@@ -1237,7 +1237,7 @@ end
 
 ["fablex.act.call"]
 example = '''
-local out = fablex.act.call("ShowToast", { message = "Hello from actuator door" })
+local out = fablex.act.call("ShowToast", { message = "Hello from my mod" })
 fablex.log.info("status: " .. out.status .. " (" .. out.persistence .. ")")
 '''
 

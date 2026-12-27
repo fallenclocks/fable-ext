@@ -5,7 +5,7 @@ description: Drop a FableExt log or crash report here to see which mod failed, e
 
 import LogReader from '../../../components/LogReader.astro';
 
-When a mod misbehaves, FableExt's log usually says why. Drop the log or a crash report on the box below and this page tells you, in plain words, what happened. It runs in your browser: the file is not uploaded or stored anywhere.
+When a mod misbehaves, FableExt's log usually says why. Drop the log or a crash report on the box below to see what happened. The page reads the file in your browser and doesn't upload or store it.
 
 <LogReader />
 
@@ -19,7 +19,7 @@ When a mod misbehaves, FableExt's log usually says why. Drop the log or a crash 
 
 With Mod Organizer 2, the `_runtime` folder may be in MO2's **overwrite** folder instead.
 
-If FableExt did not start at all, there may be no `fablex.jsonl`. `proxy_boot.txt` in the same folder then says whether `version.dll` ran and why it could not load FableExt: drop it on the box above. If neither file exists, Windows never loaded `version.dll`: check that it sits next to the game's `.exe`.
+If FableExt did not start at all, there may be no `fablex.jsonl`. In that case, drop `proxy_boot.txt` from the same folder on the box above. It says whether `version.dll` ran and why it could not load FableExt. If neither file exists, Windows never loaded `version.dll`, so check that it sits next to the game's `.exe`.
 
 ## What it shows
 
@@ -33,4 +33,4 @@ If FableExt did not start at all, there may be no `fablex.jsonl`. `proxy_boot.tx
 
 The same checks run on your own computer with `fablex doctor` (see [Troubleshooting](/getting-started/troubleshooting/)). `fablex explain FX-E304` prints the help for one code.
 
-When you ask for help, send the log or crash report itself, not a screenshot: see [Getting help](/getting-started/help/).
+When you ask for help, send the log or crash report itself. A screenshot leaves out most of what we need. See [Getting help](/getting-started/help/).

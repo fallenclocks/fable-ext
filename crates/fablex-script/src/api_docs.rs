@@ -58,7 +58,7 @@ static PAGES: &[PageSpec] = &[
         label: "fablex: timers, tasks & lifecycle",
         title: "fablex: timers, tasks and lifecycle",
         prefix: "fablex.",
-        intro: "Functions directly on the `fablex` global, and the lifecycle functions your script can define. `fablex` is a global in every script; there is nothing to `require`.\n\n**Threading:** All lifecycle globals (`on_init`, `on_world_pre_init`, `on_world_ready`, `on_tick`, `on_reload`, `on_save`, `on_load`, `on_shutdown`), event handlers, timers, tasks, and UI callbacks run on the **frame thread** — do not rely on which OS thread that is (it is the game's update thread when the ID table has `game.update`, else the one that calls DX12 `Present`). A mod's callbacks run one at a time, and a mod must not keep a raw game pointer from one callback to the next. \n\nCallbacks of [`fablex.addr.hook`](/reference/lua/addr/#fablexaddrhook) are different: they run on whichever thread calls the game function. FableExt lets one thread at a time run Lua, so they never race your other code, but other callbacks may run while `original()` does. On another thread than the frame thread, `fablex.events.emit` delivers the event at the start of the next frame, and `fablex.interop.call`, `fablex.contracts.ask`, `fablex.leases.acquire` and `fablex.act` refuse. Do such work with `fablex.after(0, fn)`.\n\n**Writes take effect at the next commit point.** Today that is at once; later it may be the end of the frame. A function that changes game state reports whether the change was accepted, and a mod must not rely on reading its own write back inside the same callback.",
+        intro: "Functions directly on the `fablex` global, and the lifecycle functions your script can define. `fablex` is a global in every script, so you don't need to `require` it.\n\n**Threading:** All lifecycle globals (`on_init`, `on_world_pre_init`, `on_world_ready`, `on_tick`, `on_reload`, `on_save`, `on_load`, `on_shutdown`), event handlers, timers, tasks, and UI callbacks run on the **frame thread**. Don't rely on which OS thread that is. It is the game's update thread when the ID table has `game.update`, and otherwise the one that calls DX12 `Present`. A mod's callbacks run one at a time, and a mod must not keep a raw game pointer from one callback to the next. \n\nCallbacks of [`fablex.addr.hook`](/reference/lua/addr/#fablexaddrhook) are different: they run on whichever thread calls the game function. FableExt lets one thread at a time run Lua, so they never race your other code, but other callbacks may run while `original()` does. On another thread than the frame thread, `fablex.events.emit` delivers the event at the start of the next frame, and `fablex.interop.call`, `fablex.contracts.ask`, `fablex.leases.acquire` and `fablex.act` refuse. Do such work with `fablex.after(0, fn)`.\n\n**Writes take effect at the next commit point.** Today that is at once, but later it may be the end of the frame. A function that changes game state reports whether the change was accepted, and a mod must not rely on reading its own write back inside the same callback.",
     },
     PageSpec {
         file: "log",
@@ -79,7 +79,7 @@ static PAGES: &[PageSpec] = &[
         label: "fablex.cosave",
         title: "fablex.cosave",
         prefix: "fablex.cosave.",
-        intro: "Data kept with each game save, in a `.fablex` file in `FableExtMods/_saves`. Values are JSON-like: nil, booleans, numbers, strings and tables of those. Writes live in memory until the next game save checkpoint and roll back with the game's save; nothing is flushed on shutdown.",
+        intro: "Data kept with each game save, in a `.fablex` file in `FableExtMods/_saves`. Values are JSON-like: nil, booleans, numbers, strings and tables of those. Values you set are written to disk when the game saves. If the player loads an older save, they go back with it, and values set after the last save are lost when the game closes.",
     },
     PageSpec {
         file: "events",
@@ -93,14 +93,14 @@ static PAGES: &[PageSpec] = &[
         label: "fablex.hooks",
         title: "fablex.hooks",
         prefix: "fablex.hooks.",
-        intro: "Runs a function at a named point in the game loop. Most hook points belong to the parked RPG domains and do not fire on today's builds; `tick`, `world_pre_init` and `world_ready` do.",
+        intro: "Runs a function at a named point in the game loop. Only `tick`, `world_pre_init` and `world_ready` fire on today's builds. The other hook points belong to the parked RPG domains.",
     },
     PageSpec {
         file: "pipeline",
         label: "fablex.pipeline",
         title: "fablex.pipeline",
         prefix: "fablex.pipeline",
-        intro: "Phase-ordered value pipelines for composable numbers (`Validate -> BaseOverride -> Additive -> Multiplicative -> Clamp -> PostCommit`). Additive, Multiplicative, and Clamp handlers compose independently of load order. Pure phases (`validate`, `override`, `add`, `multiply`, `clamp`) must not perform side effects; use `after` (`PostCommit`) to act on the final value.",
+        intro: "Lets several mods change the same number, such as a price or the damage of a hit. The changes are applied in a fixed order: `validate`, `override`, `add`, `multiply`, `clamp`, then `after`. The load order makes no difference to `add`, `multiply` and `clamp`. Handlers up to `clamp` may only work out a value and must not change anything else. Use `after` to act on the final value.",
     },
     PageSpec {
         file: "mod",
@@ -121,14 +121,14 @@ static PAGES: &[PageSpec] = &[
         label: "fablex.contracts",
         title: "fablex.contracts",
         prefix: "fablex.contracts.",
-        intro: "Shared multi-provider contracts: ask a named question to whichever mods are installed, gathered by a fixed rule with a neutral value when no provider is present. See [Shared Contracts & Actuators](/reference/contracts/).",
+        intro: "Lets a mod ask a question that any installed mod can answer. The answers are combined by a fixed rule, and you get a neutral value when no mod answers. See [Shared contracts & actuators](/reference/contracts/).",
     },
     PageSpec {
         file: "act",
         label: "fablex.act",
         title: "fablex.act",
         prefix: "fablex.act.",
-        intro: "Single validated, capability-gated, save-state-classified actuator door for mutating world state. See [Shared Contracts & Actuators](/reference/contracts/).",
+        intro: "Functions that change the game world, such as adding gold or spawning an item. Each call checks its arguments and returns whether the change was accepted. `persistence` in the result says where the change is kept: in the game's save (`vanilla_state`), in the mod's co-save (`mod_state`) or nowhere (`ephemeral`). See [Shared contracts & actuators](/reference/contracts/).",
     },
     PageSpec {
         file: "player",
@@ -177,7 +177,7 @@ static PAGES: &[PageSpec] = &[
         label: "fablex.addr",
         title: "fablex.addr",
         prefix: "fablex.addr.",
-        intro: "Stable address IDs and hooks on game functions. A script may only use IDs listed in its manifest's `requires_ids`. See [Address Library & Hooks](/reference/address-library/).",
+        intro: "Stable address IDs and hooks on game functions. A script may only use IDs listed in its manifest's `requires_ids`. See [Address library & hooks](/reference/address-library/).",
     },
     PageSpec {
         file: "world",
@@ -198,14 +198,14 @@ static PAGES: &[PageSpec] = &[
         label: "fablex.input",
         title: "fablex.input",
         prefix: "fablex.input.",
-        intro: "Keybind subscriptions for hotkeys declared in `manifest.json` (`keybinds`). Respects user rebinds stored under `keybinds.<id>` (or `<id>`) in `FableExtMods/_config/<mod_id>.toml` and suppresses dispatch while the overlay captures keyboard focus.",
+        intro: "Runs your code when the player presses a hotkey declared in `manifest.json` (`keybinds`). If the player has chosen another key, it is read from `keybinds.<id>` (or `<id>`) in `FableExtMods/_config/<mod_id>.toml`. Hotkeys do nothing while the overlay has the keyboard.",
     },
     PageSpec {
         file: "leases",
         label: "fablex.leases",
         title: "fablex.leases",
         prefix: "fablex.leases.",
-        intro: "Exclusive control of one thing (an actor, the camera, input, time scale) so two mods do not fight over it; a refused request names the holder. See [Actor control leases](/reference/leases/).",
+        intro: "Exclusive control of one thing (an actor, the camera, input, time scale) so two mods do not fight over it. A refused request names the mod that holds it. See [Actor control leases](/reference/leases/).",
     },
     PageSpec {
         file: "actors",
@@ -240,7 +240,7 @@ static PAGES: &[PageSpec] = &[
         label: "fablex.domains (parked)",
         title: "fablex.domains (parked)",
         prefix: "fablex.domains.",
-        intro: "The six RPG domains. They are parked for launch (`0.x-experimental`): each one is a table that is `nil` when the game build does not offer it, which is every build today. Check for `nil` instead of listing a domain in `required_domains`. See [RPG Domains](/reference/rpg-domains/).",
+        intro: "The six RPG domains. They are parked for launch (`0.x-experimental`): each one is a table that is `nil` when the game build does not offer it, which is every build today. Check for `nil` instead of listing a domain in `required_domains`. See [RPG domains](/reference/rpg-domains/).",
     },
 ];
 
@@ -509,7 +509,7 @@ fn generate_from(api: &LuaApi, notes: &BTreeMap<String, FunctionNote>) -> Vec<Re
     let mut index = format!(
         "---\ntitle: Lua API reference\ndescription: Every function a Lua mod can call, one page per fablex table, generated from the LuaLS stubs.\n---\n\n{GENERATED_NOTE}\n\n\
          Every function a Lua mod can call, generated from the same stubs your editor uses for autocomplete (`.fablex/types/fablex_api.lua` in a scaffolded mod). Every example on these pages runs in the mock game in CI.\n\n\
-         **Stability (`0.1.0`):** Game-independent namespaces are **Stable from launch**. Game-facing namespaces are **Preview until verified in game** (frozen once verified against Fable; release notes call out every change with its replacement). `fablex.domains` is **Parked (`0.x-experimental`)**. See the [stability policy](/reference/stability/). From a terminal, `fablex api <name>` prints the same information.\n\n\
+         **Stability (`0.1.0`):** Functions that don't depend on the game are **Stable from launch**. Functions that reach into the game are **Preview until verified in game**: they can still change until we have checked them in Fable, and the release notes list every change with its replacement. `fablex.domains` is **Parked (`0.x-experimental`)**. See the [stability policy](/reference/stability/). From a terminal, `fablex api <name>` prints the same information.\n\n\
          | Page | Stability | Functions |\n| :--- | :--- | :--- |\n"
     );
     for spec in PAGES {
@@ -525,13 +525,13 @@ fn generate_from(api: &LuaApi, notes: &BTreeMap<String, FunctionNote>) -> Vec<Re
         );
         let stability_banner = match stability {
             crate::stability::LuaApiStability::Stable => {
-                "**Stability:** Stable from launch (game-independent surface; see the [stability policy](/reference/stability/))."
+                "**Stability:** Stable from launch, because it doesn't depend on the game (see the [stability policy](/reference/stability/))."
             }
             crate::stability::LuaApiStability::Preview => {
-                "**Stability:** Preview until verified in game — names, arguments, or return shapes may adjust once mapped to Fable, with release notes naming every replacement (see the [stability policy](/reference/stability/))."
+                "**Stability:** Preview until verified in game. Names, arguments and return values may still change once we have checked them in Fable, and the release notes will list every replacement (see the [stability policy](/reference/stability/))."
             }
             crate::stability::LuaApiStability::Parked => {
-                "**Stability:** Parked (`0.x-experimental`) — returns `nil` on launch builds (see the [stability policy](/reference/stability/))."
+                "**Stability:** Parked (`0.x-experimental`). It is `nil` on launch builds (see the [stability policy](/reference/stability/))."
             }
         };
         let mut md = format!(

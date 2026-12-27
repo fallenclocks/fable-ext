@@ -5,9 +5,9 @@ description: "Lua API reference for fablex.contracts."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
-**Stability:** Stable from launch (game-independent surface; see the [stability policy](/reference/stability/)).
+**Stability:** Stable from launch, because it doesn't depend on the game (see the [stability policy](/reference/stability/)).
 
-Shared multi-provider contracts: ask a named question to whichever mods are installed, gathered by a fixed rule with a neutral value when no provider is present. See [Shared Contracts & Actuators](/reference/contracts/).
+Lets a mod ask a question that any installed mod can answer. The answers are combined by a fixed rule, and you get a neutral value when no mod answers. See [Shared contracts & actuators](/reference/contracts/).
 
 ## `fablex.contracts.provide`
 
@@ -15,7 +15,7 @@ Shared multi-provider contracts: ask a named question to whichever mods are inst
 fablex.contracts.provide(name, handler) -> FablexGatherRule
 ```
 
-Registers a pure handler answering a shared contract (`contract.<name>` or `<mod_id>:<name>`). For custom contracts, pass the gather rule as the second argument.
+Registers a handler that answers a shared contract (`contract.<name>` or `<mod_id>:<name>`). It must not change anything. For custom contracts, pass the gather rule as the second argument.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -38,7 +38,7 @@ end)
 fablex.contracts.ask(name, query?, default_gather?) -> FablexJsonValue
 ```
 
-Asks a shared contract and returns the gathered result. With no providers, returns the rule's neutral value.
+Asks a shared contract and returns the combined answer, or the rule's neutral value when no mod answers.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -61,7 +61,7 @@ fablex.log.info("near heat source: " .. tostring(warm))
 fablex.contracts.list() -> FablexContractInfo[]
 ```
 
-Lists active shared contracts and their providing mods.
+Lists the shared contracts in use and the mods that answer them.
 
 **Returns:** `FablexContractInfo[]`
 

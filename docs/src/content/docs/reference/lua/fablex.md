@@ -5,15 +5,15 @@ description: "Lua API reference for fablex: timers, tasks and lifecycle."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
-**Stability:** Stable from launch (game-independent surface; see the [stability policy](/reference/stability/)).
+**Stability:** Stable from launch, because it doesn't depend on the game (see the [stability policy](/reference/stability/)).
 
-Functions directly on the `fablex` global, and the lifecycle functions your script can define. `fablex` is a global in every script; there is nothing to `require`.
+Functions directly on the `fablex` global, and the lifecycle functions your script can define. `fablex` is a global in every script, so you don't need to `require` it.
 
-**Threading:** All lifecycle globals (`on_init`, `on_world_pre_init`, `on_world_ready`, `on_tick`, `on_reload`, `on_save`, `on_load`, `on_shutdown`), event handlers, timers, tasks, and UI callbacks run on the **frame thread** — do not rely on which OS thread that is (it is the game's update thread when the ID table has `game.update`, else the one that calls DX12 `Present`). A mod's callbacks run one at a time, and a mod must not keep a raw game pointer from one callback to the next. 
+**Threading:** All lifecycle globals (`on_init`, `on_world_pre_init`, `on_world_ready`, `on_tick`, `on_reload`, `on_save`, `on_load`, `on_shutdown`), event handlers, timers, tasks, and UI callbacks run on the **frame thread**. Don't rely on which OS thread that is. It is the game's update thread when the ID table has `game.update`, and otherwise the one that calls DX12 `Present`. A mod's callbacks run one at a time, and a mod must not keep a raw game pointer from one callback to the next. 
 
 Callbacks of [`fablex.addr.hook`](/reference/lua/addr/#fablexaddrhook) are different: they run on whichever thread calls the game function. FableExt lets one thread at a time run Lua, so they never race your other code, but other callbacks may run while `original()` does. On another thread than the frame thread, `fablex.events.emit` delivers the event at the start of the next frame, and `fablex.interop.call`, `fablex.contracts.ask`, `fablex.leases.acquire` and `fablex.act` refuse. Do such work with `fablex.after(0, fn)`.
 
-**Writes take effect at the next commit point.** Today that is at once; later it may be the end of the frame. A function that changes game state reports whether the change was accepted, and a mod must not rely on reading its own write back inside the same callback.
+**Writes take effect at the next commit point.** Today that is at once, but later it may be the end of the frame. A function that changes game state reports whether the change was accepted, and a mod must not rely on reading its own write back inside the same callback.
 
 ## Lifecycle functions
 
