@@ -312,6 +312,8 @@ A field ID looks like this. Its stored per-build value is the offset, not an RVA
 
 `readiness`, `record-evidence` and `verify-release` refuse a table where a [gameplay recipe](#gameplay-recipes) can change the game through a field with one signature. That covers the fields of setters, `items` and `stats`, the `field` of a [value recipe](#prices-damage-and-other-values), and every pointer field on the way to the object. Fields that recipes only read, and fields that only `fablex.addr.write_field` uses, are not checked. Give those two signatures as well when you can.
 
+**Many fields at once.** Sledgehammer's [`living-world`](https://github.com/fallenclocks/sledgehammer/blob/main/docs/LIVING-WORLD.md) maps the people and things in a running game's memory. Its `ids` command turns the values that you gave names to into a table of `field_offset` IDs, with signatures from up to three functions each. Add them with `fablex addrlib merge --table fablex-ids.json --from ids.json --exe <game.exe>`, look at the result, and run it again with `--write`. After an update, Sledgehammer moves the names to the new version by what the things look like, and `patch` finds the fields by the code. When the two disagree about an ID, `merge` leaves it as it was and exits with 2.
+
 ### Globals (`data` IDs)
 
 A `data` ID is a global, such as the pointer to the player object. `addrlib find` cannot propose one, so write its signature by hand. The two-signature rule for fields does not cover globals yet, so check these most carefully. In a disassembler, find an instruction that reads the global, such as `mov rbx, [rip+X]`. Copy its bytes and enough of the following ones to be unique, and put `??` for the four bytes of the distance:

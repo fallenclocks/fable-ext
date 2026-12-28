@@ -4,6 +4,7 @@
 //! names, RVAs and signature indices, never bytes from the EXE.
 
 mod evidence;
+mod merge;
 mod preview;
 mod readiness;
 
@@ -414,6 +415,47 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
                 ExitCode::from(EXIT_BROKEN_IDS)
             } else {
                 ExitCode::SUCCESS
+            })
+        }
+        AddrlibCommand::Merge {
+            table,
+            from,
+            exe,
+            write,
+        } => {
+            if module_of(exe).is_some() {
+                return Err("merge takes the game's EXE, not a DLL".to_owned());
+            }
+            let bytes = read(exe)?;
+            let image = PeImage::from_file_bytes(&bytes).map_err(|e| e.to_string())?;
+            let (merged, report) = merge::merge(
+                &load_table(table)?,
+                &load_table(from)?,
+                &sha256_hex(&bytes),
+                &image,
+            )?;
+            for (what, ids) in [
+                ("new", &report.added),
+                ("found on this build", &report.found),
+                ("the same in both", &report.agreed),
+            ] {
+                println!("{} {what}", ids.len());
+                for id in ids {
+                    println!("  {id}");
+                }
+            }
+            println!("{} refused", report.refused.len());
+            for (id, why) in &report.refused {
+                println!("  {id}: {why}");
+            }
+            if *write {
+                write_text(table, &merged.to_json().map_err(|e| e.to_string())?)?;
+                println!("wrote {}", table.display());
+            }
+            Ok(if report.refused.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(EXIT_BROKEN_IDS)
             })
         }
         AddrlibCommand::StandinTable { exe, dlls, out } => {
