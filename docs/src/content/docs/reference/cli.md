@@ -367,6 +367,7 @@ fablex addrlib verify-sig --table <table> [--sig <file>] [--pubkey <hex>] [--jso
 fablex addrlib readiness --table <table> [--exe <game.exe> [--report <canary.json>]] [--json]
 fablex addrlib scan  --table <table> --exe <game.exe> [--json]
 fablex addrlib regen --table <table> --exe <game.exe> --steam-build-id <id> [--exe-version <v>] [--write] [--report-md <file>] [--report-json <file>]
+fablex addrlib merge --table <table> --from <ids.json> --exe <game.exe> [--write]
 fablex addrlib find  --exe <game.exe> (--grep <text> | --string <text> | --rva <hex> [--field <offset> [--also <hex>]...] | --rtti <class> | --self-check [N]) [--json]
 fablex addrlib standin-table --exe <game.exe> --out <table> [--dll <game.dll>]...
 fablex addrlib sample --out <dir> [--variant 0|1|2]

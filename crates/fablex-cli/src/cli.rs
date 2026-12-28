@@ -1259,6 +1259,23 @@ pub enum AddrlibCommand {
         #[arg(long, value_name = "PATH")]
         report_json: Option<PathBuf>,
     },
+    /// Add IDs that `sledgehammer-discover living-world ids` made for one build to the table.
+    /// An ID that both have is a check: when they disagree, it is left as it was. Exits 2
+    /// when any ID is refused.
+    Merge {
+        /// Path to `fablex-ids.json`.
+        #[arg(long)]
+        table: PathBuf,
+        /// The table with the IDs to add.
+        #[arg(long)]
+        from: PathBuf,
+        /// The game executable that they were made for (read locally, never uploaded).
+        #[arg(long)]
+        exe: PathBuf,
+        /// Write the updated table back to `--table`.
+        #[arg(long)]
+        write: bool,
+    },
     /// Patch day: regenerate for a new build, check every ID, repair broken ones by
     /// comparing with the previous build, and write a paste-safe report. Exits 0 when
     /// nothing needs review, 2 otherwise.
