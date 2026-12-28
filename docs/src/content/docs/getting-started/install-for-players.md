@@ -5,7 +5,7 @@ description: The short install guide for players, with Fable Mod Manager, Mod Or
 
 FableExt is a requirement for other mods and doesn't change the game by itself. Install it once, then install the mods that need it. If you know Skyrim, it does the job of SKSE and Address Library ([more on that](/getting-started/coming-from-other-games/)). This page is the same guide as the Install tab on FableExt's Nexus page. For every detail, see [Installation (full reference)](/getting-started/installation/).
 
-We recommend [Fable Mod Manager](/mod-manager/), an app that downloads and installs FableExt for you ([Option A](#option-a-fable-mod-manager-recommended)). It isn't released yet, so use one of the other options for now.
+We recommend [Fable Mod Manager](/mod-manager/), an app that downloads and installs FableExt for you ([Option A](#option-a-fable-mod-manager-recommended)). It is an early test build, so if you'd rather not test it, use one of the other options.
 
 For the other options you need one download from the Nexus page (or [GitHub releases](https://github.com/fallenclocks/fable-ext/releases)): the **FableExt runtime** (`fable-ext-<version>-win64-runtime.zip`). It includes the ID table, the small data file that tells FableExt where things are in your version of the game. With Mod Organizer 2 you also need the **MO2 plugin**, a second small download.
 
@@ -21,13 +21,14 @@ After a game update, we may publish a new **ID table** (`fablex-ids-<game build>
 
 ## Option A: Fable Mod Manager (recommended)
 
-:::note[Not released yet]
-You can't download it yet. When it is ready, it will be on the [Fable Mod Manager](/mod-manager/) page. The steps below describe the version being prepared.
+:::caution[Early test build]
+The app is a pre-alpha that has never run with the real game. Expect problems, and back up your saves and mods first. It isn't code-signed, so Windows may warn you that the publisher is unknown.
 :::
 
-1. Close the game and open the app. On **Home**, pick the copy of the game it found, or choose the folder with `Fable.exe` in it.
-2. Choose **Install FableExt**. The app downloads FableExt from GitHub and checks it against the published hash. Before you confirm, it shows which files it will add or replace, and it tells you if another mod already uses `version.dll`.
-3. Add your mods with **Add mod**, then choose **Play with mods**.
+1. [Download the app from GitHub](https://github.com/fallenclocks/fable-mod-manager/releases): the file that ends in `-win64.zip`. Extract it into a folder of your choice.
+2. Close the game and open `fable-mod-manager.exe`. On **Home**, pick the copy of the game it found, or choose the folder with `Fable.exe` in it.
+3. Choose **Install FableExt**. The app downloads FableExt from GitHub and checks it against the published hash. Before you confirm, it shows which files it will add or replace, and it tells you if another mod already uses `version.dll`.
+4. Add your mods with **Add mod**, then choose **Play with mods**.
 
 [Set up and add mods](/mod-manager/setup/) explains each step.
 

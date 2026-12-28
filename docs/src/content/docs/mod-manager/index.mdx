@@ -9,11 +9,23 @@ import modsPage from '../../../assets/mod-manager/mods-page.png';
 
 Fable Mod Manager is a free, open-source Windows app for playing *Fable* (2027) with mods. It installs [FableExt](/getting-started/what-is-fableext/) for you, adds mods from the files you download and lets you switch them on or off. You don't need an account.
 
-Once it is released, it will be the recommended way to install FableExt.
+It is the recommended way to install FableExt, but so far it is only an early test build.
 
-:::note[Not released yet]
-You can't download it yet. *Fable* isn't out, so the app has only been tested without the game. The download will be on this page when it is ready. Until then, you can look at the [source code on GitHub](https://github.com/fallenclocks/fable-mod-manager).
+## Download
+
+<LinkCard
+  title="Download the pre-alpha"
+  description="Opens the releases on GitHub. Under Assets of the newest one, pick the file that ends in -win64.zip."
+  href="https://github.com/fallenclocks/fable-mod-manager/releases"
+/>
+
+:::caution[This is an early test build]
+- *Fable* isn't out, so the app has never run with the real game. Expect problems.
+- Back up anything you care about first, such as your saves and mods.
+- The app isn't code-signed. Windows may warn you that the publisher is unknown, and [Smart App Control](/getting-started/verifying-downloads/#smart-app-control-windows-11) can block it.
 :::
+
+[Set up and add mods](/mod-manager/setup/) explains the first start. You don't need the game to look around, because the app has a practice library with example mods. If something goes wrong, [report it on GitHub](https://github.com/fallenclocks/fable-mod-manager/issues). The [source code](https://github.com/fallenclocks/fable-mod-manager) is there too.
 
 <Image src={modsPage} alt="The Mods page: a list of four mods with on and off switches, and the settings of the selected mod beside it." />
 
