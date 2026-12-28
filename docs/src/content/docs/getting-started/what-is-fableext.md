@@ -47,7 +47,7 @@ Usually not. Mods ask for game functions by name (an ID), and FableExt's ID tabl
 
 ## Which mod manager should I use?
 
-We recommend [Fable Mod Manager](/mod-manager/), which is made for FableExt and will install it for you. It isn't released yet, so there is no download.
+We recommend [Fable Mod Manager](/mod-manager/), which is made for FableExt and installs it for you. It is an early test build (pre-alpha), so expect problems.
 
 FableExt also works with Mod Organizer 2, through a plugin it ships, and you can install it by hand. Vortex needs a Fable game extension before it can manage the game, and FableExt doesn't ship one. If Vortex doesn't list Fable yet, use Mod Organizer 2 or install by hand. See [Install FableExt](/getting-started/install-for-players/).
 

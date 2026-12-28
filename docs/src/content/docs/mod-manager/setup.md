@@ -3,9 +3,17 @@ title: Set up Fable Mod Manager and add mods
 description: Find your game, install FableExt, add your first mod and play Fable (2027) with Fable Mod Manager.
 ---
 
-:::note[Not released yet]
-[Fable Mod Manager](/mod-manager/) can't be downloaded yet. This page describes the version being prepared, so details may change.
+:::caution[Early test build]
+[Fable Mod Manager](/mod-manager/) is a pre-alpha that has never run with the real game. Expect problems, and expect details on this page to change.
 :::
+
+## Download and open the app
+
+1. Get the file that ends in `-win64.zip` from the newest [release on GitHub](https://github.com/fallenclocks/fable-mod-manager/releases).
+2. Extract the whole zip into a folder of your choice. There is no installer.
+3. Open `fable-mod-manager.exe` in that folder.
+
+The app isn't code-signed, so Windows may warn you that the publisher is unknown. Only continue if you got the file from the link above. To check it, compare its SHA-256 hash with the `.zip.sha256` file next to it on GitHub. [Verifying downloads](/getting-started/verifying-downloads/#check-an-archive-before-extracting) shows how to get a hash.
 
 ## First start
 
@@ -49,4 +57,4 @@ Changes apply the next time you start the game. Close the game before you instal
 
 ## Update or go back
 
-**Settings > Updates** has updates for the app and FableExt. Updating FableExt keeps your mods, settings and saves, and the app can go back to the previous FableExt version.
+**Settings > Updates** has updates for the app and FableExt. A test build of the app also offers you newer test builds. Updating FableExt keeps your mods, settings and saves, and the app can go back to the previous FableExt version.

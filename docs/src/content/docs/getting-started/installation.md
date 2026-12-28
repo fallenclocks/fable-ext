@@ -3,7 +3,7 @@ title: Installation (full reference)
 description: How to install FableExt into Fable (Steam) on Windows x64, including safe proxy selection and recon mode.
 ---
 
-Most players want the short [Install FableExt](/getting-started/install-for-players/) guide instead. It covers [Fable Mod Manager](/mod-manager/) (recommended, not released yet), Mod Organizer 2, Vortex and installing by hand. This page is the full reference.
+Most players want the short [Install FableExt](/getting-started/install-for-players/) guide instead. It covers [Fable Mod Manager](/mod-manager/) (recommended, early test build), Mod Organizer 2, Vortex and installing by hand. This page is the full reference.
 
 FableExt sits next to the **Steam** release of *Fable*. It doesn't change the game's archives or its EXE.
 
