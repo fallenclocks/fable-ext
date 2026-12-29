@@ -368,7 +368,10 @@ if ($env:OS -eq 'Windows_NT') {
             Start-Sleep -Milliseconds 100
             $view = [FablexScreenCheck]::Look($form.Handle, $fromScreen)
         }
-        if ($view -ne $want) { [Console]::WriteLine("      saw '$view', window at $($form.Bounds)") }
+        if ($view -ne $want) {
+            $others = @(Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { "$($_.ProcessName) '$($_.MainWindowTitle)'" })
+            [Console]::WriteLine("      saw '$view', window at $($form.Bounds); open windows: $($others -join ', ')")
+        }
         return $view -eq $want
     }
     try {

@@ -206,14 +206,6 @@ jobs:
             Write-Host "::endgroup::"
           }
 
-      - name: Use the overlay with keyboard and mouse in the WARP dummy DX12 host
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          # The folder that the step above filled. The overlay check does the same in a real game.
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests/selftest/overlay-input.ps1 -GameDir _selftest_ci_sledgehammer
-          if ($LASTEXITCODE -ne 0) { throw "the overlay input checks failed" }
-
       - name: Run the gameplay tests inside the WARP dummy DX12 host
         shell: pwsh
         run: |
@@ -351,6 +343,15 @@ jobs:
           if ($text -notmatch "Recon drill" -or $text -notmatch "string_ref 20/20") { throw "recon summary is missing results" }
           if ($text.Contains($env:RUNNER_TEMP)) { throw "recon summary leaks an absolute path" }
           Remove-Item scripts/selftest/local -Recurse -Force
+
+      - name: Use the overlay with keyboard and mouse in the WARP dummy DX12 host
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # The folder that the self-test step above filled. The overlay check does the same in a real
+          # game. After the other checks, because it changes the size of the screen and uses the mouse.
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/selftest/overlay-input.ps1 -GameDir _selftest_ci_sledgehammer
+          if ($LASTEXITCODE -ne 0) { throw "the overlay input checks failed" }
 
       - name: Assemble the bundle
         shell: pwsh
