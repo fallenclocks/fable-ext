@@ -155,6 +155,24 @@ About 20 minutes.
 
    **If the game opens no loose files**, leave `BenchFile` as `TODO` and set `BenchArchive` to the smallest archive that it opens after its first frame. The gameplay tests then give the game an identical copy of that archive. A pass proves that FableExt can hand the game a replaced file, which the release check asks for. It does not prove that a mod can replace a single file inside an archive, so say that in the tracking issue and in the *Changing bodies, quests and the world* row on the [Status](/status/) page. Pick a small archive, because FableExt reads the replaced file once in full while the game starts.
 
+### The short way: from the folder to a candidate table
+
+Steps 5 to 7 can start from one request to an AI assistant. Open [Claude Code](https://code.claude.com/docs) in a checkout of FableExt on the PC with the game, and write:
+
+> `D:\SteamLibrary\steamapps\common\Fable` is the Fable install, build the address library data.
+
+It follows [`build-address-library`](https://github.com/fallenclocks/fable-ext/blob/main/.claude/skills/build-address-library/SKILL.md), a page of instructions in this repository. A person or another assistant can follow the same page. It runs Sledgehammer's `library` command, which finds the player, health, gold, the clock, residents and settlements, and puts them into a candidate table under `local\`.
+
+**What it needs from you:** to start the game and load a save in a town when the assistant cannot do that itself, twice in all, and to read health and gold from the screen, twice each.
+
+**What it leaves to you:**
+
+- **The three lifecycle functions**, unless the game names its functions. Continue with step 5 for those.
+- **Second signatures for gold** and other fields that mods write, where the game's code did not give two. Step 7 says how.
+- **Step 8 and everything after it.** The table is a candidate until it was tried in the game.
+
+This way was rehearsed on a small made-up game only, and never on a commercial one. If it leads nowhere within an hour, go on by hand.
+
 ### Step 5 (T+1 h): pick the lifecycle functions
 
 30 to 90 minutes, by hand.

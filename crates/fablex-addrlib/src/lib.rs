@@ -76,8 +76,8 @@ pub const CRATE_NAME: &str = "fablex-addrlib";
 pub use error::{AddrlibError, SigError};
 pub use explore::{mock_explorer, Catalog, CatalogExplorer};
 pub use gameplay::{
-    CallArg, CallRecipe, FieldRecipe, GameplayBindings, GameplayIdBinding, GameplayRecipe, RawId,
-    TableGameplay, GAMEPLAY_CALLER,
+    CallArg, CallRecipe, FieldRecipe, GameplayBindings, GameplayIdBinding, GameplayRecipe,
+    GlobalPart, GlobalRecipe, RawId, TableGameplay, GAMEPLAY_CALLER,
 };
 pub use host::{
     check_call_args, read_field, write_field, Addressing, FieldRef, HookArgValue, HookError,

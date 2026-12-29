@@ -20,6 +20,13 @@ The `AGENTS.md` and `CLAUDE.md` files under `crates/fablex-cli/templates/` are s
   request and leave the merge to a maintainer, unless a maintainer asked you to merge.
 - **Do not close, retitle or rewrite an issue you did not open** without asking.
 
+## Building the address library
+
+When someone gives you the folder of a Fable install and asks for the address library, the ID table
+or offsets, follow
+[`.claude/skills/build-address-library/SKILL.md`](.claude/skills/build-address-library/SKILL.md)
+from top to bottom. Claude Code finds it by itself.
+
 ## Before opening a pull request
 
 ```bash

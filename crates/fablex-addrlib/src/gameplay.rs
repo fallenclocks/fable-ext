@@ -36,6 +36,9 @@ use crate::table::{IdEntry, IdKind, ParamType, ReturnType};
 /// Name recipes call game functions under, in logs and crash attribution.
 pub const GAMEPLAY_CALLER: &str = "fablex.gameplay";
 
+/// How often a value of several parts is read again until two looks agree.
+const SAME_LOOKS: usize = 3;
+
 /// The ID table's `gameplay` block.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,8 +60,34 @@ pub struct GameplayBindings {
 pub enum GameplayRecipe {
     /// Reads or writes a field.
     Field(FieldRecipe),
+    /// Reads a value that stands in the program's own data, such as a clock.
+    Global(GlobalRecipe),
     /// Calls a game function.
     Call(CallRecipe),
+}
+
+/// A value that stands in the program's own data and not in an object. It can only be read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GlobalRecipe {
+    /// What to add up: one entry for most values, two for a clock that keeps the hour and the
+    /// minute apart.
+    pub parts: Vec<GlobalPart>,
+}
+
+/// One number of a [`GlobalRecipe`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GlobalPart {
+    /// The `data` ID where the number is.
+    pub data: String,
+    /// Its type.
+    #[serde(rename = "type")]
+    pub value_type: ValueType,
+    /// Stored value per unit mods see, as in [`FieldRecipe::divide`]: 60 for the minutes of a
+    /// clock.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub divide: u32,
 }
 
 /// What an item or stat ID stands for.
@@ -147,6 +176,7 @@ impl GameplayRecipe {
     fn ids(&self) -> Vec<&String> {
         match self {
             Self::Field(f) => f.ids().collect(),
+            Self::Global(g) => g.parts.iter().map(|p| &p.data).collect(),
             Self::Call(c) => c
                 .args
                 .iter()
@@ -288,6 +318,29 @@ fn check_field(recipe: &FieldRecipe, flag: bool, ids: &Ids) -> Result<(), String
     Ok(())
 }
 
+fn check_global(op: GameplayOp, recipe: &GlobalRecipe, ids: &Ids) -> Result<(), String> {
+    if !is_getter(op) || is_flag(op) {
+        return Err("a value in the program's own data can only be read as a number".to_owned());
+    }
+    if recipe.parts.is_empty() {
+        return Err("\"parts\" is empty".to_owned());
+    }
+    for part in &recipe.parts {
+        let id = &part.data;
+        let entry = ids.get(id).ok_or_else(|| format!("unknown ID '{id}'"))?;
+        if entry.kind != IdKind::Data {
+            return Err(format!("'{id}' is not a data ID"));
+        }
+        if matches!(part.value_type, ValueType::Ptr | ValueType::Bool) {
+            return Err(format!("'{id}' must have the type of a number"));
+        }
+        if part.divide == 0 {
+            return Err("\"divide\" must be at least 1".to_owned());
+        }
+    }
+    Ok(())
+}
+
 fn check_call(op: GameplayOp, recipe: &CallRecipe, ids: &Ids) -> Result<(), String> {
     let name = &recipe.function;
     let proto = ids
@@ -407,11 +460,12 @@ impl GameplayBindings {
             let check = match GameplayOp::from_name(name) {
                 None => Err("this build does not know this gameplay function".to_owned()),
                 Some(op) => match recipe {
-                    GameplayRecipe::Field(_) if needs_id(op) => Err(
+                    GameplayRecipe::Field(_) | GameplayRecipe::Global(_) if needs_id(op) => Err(
                         "must be a call; put the field of one item or stat under \"items\" or \"stats\""
                             .to_owned(),
                     ),
                     GameplayRecipe::Field(f) => check_field(f, is_flag(op), ids),
+                    GameplayRecipe::Global(g) => check_global(op, g, ids),
                     GameplayRecipe::Call(c) => check_call(op, c, ids),
                 }
                 .and_then(|()| self.check_companions(op)),
@@ -664,6 +718,44 @@ impl TableGameplay {
         finite(raw / f64::from(recipe.divide), &recipe.field)
     }
 
+    fn read_global(&self, addr: &dyn Addressing, recipe: &GlobalRecipe) -> Result<f64, String> {
+        let memory = addr
+            .memory()
+            .ok_or("game memory is not accessible in this runtime")?;
+        let look = || -> Result<f64, String> {
+            let mut sum = 0.0;
+            for GlobalPart {
+                data,
+                value_type,
+                divide,
+            } in &recipe.parts
+            {
+                let mut raw = vec![0; value_type.size()];
+                memory.read(addr.resolve_id(data)?, &mut raw)?;
+                let number = match value_type.decode(&raw) {
+                    Some(FieldValue::Int(i)) => i as f64,
+                    Some(FieldValue::Float(f)) => f,
+                    _ => return Err(format!("cannot decode '{data}'")),
+                };
+                sum += finite(number / f64::from(*divide), data)?;
+            }
+            Ok(sum)
+        };
+        let mut value = look()?;
+        // The game can change one part between two reads, and 12:59 must not become 13:59.
+        if recipe.parts.len() > 1 {
+            for _ in 0..SAME_LOOKS {
+                let again = look()?;
+                if again == value {
+                    return Ok(value);
+                }
+                value = again;
+            }
+            return Err("the value changes too fast to be read".to_owned());
+        }
+        Ok(value)
+    }
+
     fn write(&self, addr: &dyn Addressing, recipe: &FieldRecipe, value: f64) -> Result<(), String> {
         let object = follow_object(addr, &recipe.object)?;
         let raw = value * f64::from(recipe.divide);
@@ -710,6 +802,7 @@ impl TableGameplay {
         let addr = self.addressing(op)?;
         match recipe {
             GameplayRecipe::Field(f) => self.read(addr.as_ref(), f),
+            GameplayRecipe::Global(g) => self.read_global(addr.as_ref(), g),
             GameplayRecipe::Call(c) => {
                 self.call(addr.as_ref(), c, inputs)
                     .and_then(|ret| match ret {
@@ -730,6 +823,7 @@ impl TableGameplay {
         let addr = self.addressing(op)?;
         match recipe {
             GameplayRecipe::Field(f) => self.write(addr.as_ref(), f, inputs.value),
+            GameplayRecipe::Global(_) => Err("this value can only be read".to_owned()),
             GameplayRecipe::Call(c) => self.call(addr.as_ref(), c, inputs).map(|_| ()),
         }
         .map_err(|why| unavailable(op, why))
@@ -824,6 +918,13 @@ impl TableGameplay {
                 Ok(ValueType::F32 | ValueType::F64) | Err(_) => 0.0,
                 Ok(_) => 1.0 / f64::from(f.divide),
             },
+            // The finest part decides. A decimal moves freely.
+            Ok(GameplayRecipe::Global(g)) => (g.parts.iter())
+                .map(|p| match p.value_type {
+                    ValueType::F32 | ValueType::F64 => 0.0,
+                    _ => 1.0 / f64::from(p.divide),
+                })
+                .fold(f64::INFINITY, f64::min),
             Ok(GameplayRecipe::Call(c)) => match addr.prototype(&c.function).map(|p| p.ret) {
                 Some(ReturnType::Int) => 1.0,
                 _ => 0.0,

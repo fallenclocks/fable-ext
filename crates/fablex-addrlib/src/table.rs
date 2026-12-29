@@ -933,13 +933,15 @@ impl IdTable {
                     "ID '{name}' has a \"success_return\" rule but its kind is not function"
                 ));
             }
-            // A wrong offset of a field cannot be used on another build than the listed ones,
-            // so a field may do without.
-            let pinned = || is_field && self.has_offset(name, entry.module.as_deref());
+            // An offset is only ever used on the build that lists it, so data may do without a
+            // signature: the game never runs it. A function may not. A hook on a wrong one
+            // crashes the game.
+            let is_data = is_field || entry.kind == IdKind::Data;
+            let pinned = || is_data && self.has_offset(name, entry.module.as_deref());
             if entry.signatures.is_empty() && !allow_offset_only && !pinned() {
                 return bad(format!(
                     "ID '{name}' needs at least one fallback signature{}",
-                    if is_field {
+                    if is_data {
                         ", or an offset for a build"
                     } else {
                         ""

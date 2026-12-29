@@ -438,6 +438,7 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
                 ("new", &report.added),
                 ("found on this build", &report.found),
                 ("the same in both", &report.agreed),
+                ("new recipes", &report.recipes),
             ] {
                 println!("{} {what}", ids.len());
                 for id in ids {

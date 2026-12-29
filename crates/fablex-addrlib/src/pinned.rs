@@ -1,7 +1,7 @@
-//! Fields without a signature: their offset is written down for some builds, and no code in
-//! the table finds it in another one.
+//! Fields and globals without a signature: their offset is written down for some builds, and no
+//! code in the table finds it in another one.
 //!
-//! Such an ID comes from a tool that finds the field by what the objects in memory look like.
+//! Such an ID comes from a tool that finds it by what the objects in memory look like.
 //! A scan of the code can say nothing about it, so regeneration and patch day leave it alone:
 //! what is stored stays, and a build without its offset is reported.
 
@@ -12,8 +12,8 @@ use sledgehammer_scan::{Anchor, AnchorTable, BuildEntry, Rva};
 use crate::table::IdTable;
 
 /// Why such an ID is broken on a new build.
-const WHY: &str = "it has no signature, and this build is not listed for it. Find the field again \
-                   and add its offset with addrlib merge";
+const WHY: &str = "it has no signature, and this build is not listed for it. Find it again and \
+                   add its offset with addrlib merge";
 
 /// What was taken out of the anchors of a table.
 pub(crate) struct Pinned {
