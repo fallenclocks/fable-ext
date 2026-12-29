@@ -27,7 +27,7 @@ Nothing from the game goes into the repository, an issue or CI output, apart fro
 | `Run-Recon-Fable.cmd` (`recon.ps1`) | All recon steps in one go, with a timer on each, and writes `recon-summary.md` | Only in its last step, the self-test. `-SkipSelfTest` leaves it out |
 | `fablex recon <exe>` | EXE import table: which proxy DLL loads, DirectStorage, Streamline | No |
 | `fablex recon <install> --assets` | Install survey: archives, compression and encryption, a parsed sample of `.modelbin` meshes, middleware DLLs, anti-cheat files | No |
-| `fablex addrlib find` | Finds candidate functions by string, RVA or RTTI class, and proposes signatures that are checked to resolve back to them | No |
+| `fablex addrlib find` | Finds candidate functions by string, RVA or RTTI class, and the globals they use, and proposes signatures that are checked to resolve back to them | No |
 | `fablex addrlib validate --exe` | Checks recorded offsets against the EXE. Rejects mid-function addresses but allows functions without unwind entries | No |
 | `fablex addrlib readiness` | Checks all three lifecycle functions against this exact build and optionally verifies its canary | No |
 | `fablex addrlib regen` | Records each ID's offset for this build and reports broken IDs | No |
@@ -220,7 +220,7 @@ IDs that Lua mods will hook (`fablex.addr.hook`) also need a `prototype` (argume
 
 The smallest set that can pass:
 
-1. A way to the player object: a `data` ID that holds its pointer, for example `world.player_singleton`. `addrlib find` cannot write one, so you need a disassembler for this and the [hand-written form](/reference/address-library/#globals-data-ids).
+1. A way to the player object: a `data` ID that holds its pointer, for example `world.player_singleton`. Find a function that works on the player and list its globals with `addrlib find --globals <function>`. Write one that loads a pointer with `addrlib find --data <global> --emit-id world.player_singleton --into $table`, then run `inspect world.player_singleton` in the game's [console](/reference/console/). If the object isn't the player, run `--data` again with the next global. See [Globals](/reference/address-library/#globals-data-ids).
 2. A `field_offset` ID for health, for example `character.health`, and one for gold, for example `player.gold`. [Fields](/reference/address-library/#fields-field_offset-ids) shows what they look like and how to propose signatures. **Gold needs two**, from two instructions that read it (`--also`), because mods can write it. So does health once `player.set_health` is in the table. The [explorer](/reference/explorer/#release-day-survey) (F9) helps to find the player object.
 3. The `gameplay` block that uses them:
 

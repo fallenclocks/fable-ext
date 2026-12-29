@@ -54,6 +54,8 @@ Use the `fablex` command named in the task (read-only on the EXE files):
   you can compare the two functions' proposals and anchors.
 - `fablex addrlib find --exe <exe> --grep <text>` lists strings and the functions that
   use them. Useful when the ID's description names a feature.
+- `fablex addrlib find --exe <exe> --globals 0x...` lists the globals that a function
+  uses, and `--data 0x...` shows the signatures that would find one of them.
 - `fablex addrlib find --exe <exe> --rtti <Class>` lists a class's vtable slots.
 - `fablex addrlib patch --table <table> --exe <new> --old-exe <old> --apply none
   --accept ID=#N --report-json <run>/dry-run.json` checks what an accept would do.

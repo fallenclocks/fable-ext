@@ -102,6 +102,21 @@ $drillCode = $LASTEXITCODE
 $drill = ($json -join "`n") | ConvertFrom-Json
 $matcherSeconds = [math]::Round($t.Elapsed.TotalSeconds, 1)
 Write-Ok "true location known for $($drill.with_truth) of $($drill.sampled); high-confidence right $($drill.full.high_correct)/$($drill.full.high), bytes only $($drill.bytes_only.high_correct)/$($drill.bytes_only.high)"
+$group = $drill.without_string
+$groupText = if ($group.known -eq 0) {
+    'NOT CHECKED: no caller or vtable led to one whose new location is known.'
+} else {
+    @"
+True new location known: $($group.known), sampled: $($group.sampled), own code changed: $($group.changed), moved: $($group.moved).
+
+| Evidence | High confidence | ... right | Best candidate right | Right one listed | Nothing found |
+| :-- | --: | --: | --: | --: | --: |
+| all | $($group.full.high) | $($group.full.high_correct) | $($group.full.top1_correct) | $($group.full.in_candidates) | $($group.full.no_candidate) |
+| bytes only | $($group.bytes_only.high) | $($group.bytes_only.high_correct) | $($group.bytes_only.top1_correct) | $($group.bytes_only.in_candidates) | $($group.bytes_only.no_candidate) |
+"@
+}
+if ($group.known -eq 0) { Write-Ok 'functions without a unique string: not checked' }
+else { Write-Ok "functions without a unique string: high-confidence right $($group.full.high_correct)/$($group.full.high), bytes only $($group.bytes_only.high_correct)/$($group.bytes_only.high)" }
 
 Write-Step '3. Patch day against the new build (no pull request)'
 $t.Restart()
@@ -145,6 +160,10 @@ Functions sampled: $($drill.sampled), true new location known: $($drill.with_tru
 | :-- | --: | --: | --: | --: | --: |
 | all | $($drill.full.high) | $($drill.full.high_correct) | $($drill.full.top1_correct) | $($drill.full.in_candidates) | $($drill.full.no_candidate) |
 | bytes only | $($drill.bytes_only.high) | $($drill.bytes_only.high_correct) | $($drill.bytes_only.top1_correct) | $($drill.bytes_only.in_candidates) | $($drill.bytes_only.no_candidate) |
+
+### Functions without a unique string
+
+$groupText
 
 Verdict: $(if ($drill.passed) { 'PASS (every high-confidence answer was right)' } else { 'FAIL (a high-confidence answer was wrong: this must be fixed before Fable)' })
 

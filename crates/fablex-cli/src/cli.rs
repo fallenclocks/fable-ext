@@ -1147,6 +1147,8 @@ pub struct AddrlibArgs {
 
 /// `fablex addrlib` actions.
 #[derive(Debug, Clone, Subcommand)]
+// Parsed once per run, so its size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum AddrlibCommand {
     /// Audit lifecycle IDs and optional canary evidence without writing files. Exits 2 if incomplete.
     Readiness {
@@ -1416,7 +1418,8 @@ pub enum AddrlibCommand {
     /// Find candidate functions in a game EXE and propose signatures for new IDs
     /// (release-day discovery). Reads the EXE on disk; never runs it.
     ///
-    /// Give exactly one of --grep, --string, --name, --rva, --rtti or --self-check. Output holds
+    /// Give exactly one of --grep, --string, --name, --rva, --data, --globals, --rtti or
+    /// --self-check. Output holds
     /// RVAs, the game's own strings and short byte patterns: keep it on this PC, except
     /// for the signatures that go into the ID table pull request.
     Find {
@@ -1439,6 +1442,14 @@ pub enum AddrlibCommand {
         /// function that contains it.
         #[arg(long, group = "query")]
         rva: Option<String>,
+        /// RVA of a global (hex), such as the pointer to the player object: propose signatures
+        /// for a `data` ID, from up to two functions that use it.
+        #[arg(long, group = "query", value_name = "RVA")]
+        data: Option<String>,
+        /// RVA inside a function (hex): list the writable globals that the function uses.
+        /// Pass one of them to --data.
+        #[arg(long, group = "query", value_name = "RVA")]
+        globals: Option<String>,
         /// RTTI class (`Player`, `ns::Player` or decorated `.?AVPlayer@@`): list its
         /// vtable slots.
         #[arg(long, group = "query")]
@@ -1453,7 +1464,8 @@ pub enum AddrlibCommand {
         field: Option<String>,
         /// Another instruction that reads the same field (hex RVA; repeat for more), best in
         /// another function. Adds its signature to the ID, so a wrong match after an update
-        /// is refused. Fields that mods can write need this before release.
+        /// is refused. Without it, another instruction of the same function is looked for.
+        /// Fields that mods can write need two signatures before release.
         #[arg(long, requires = "field", value_name = "RVA")]
         also: Vec<String>,
         /// Owner type stored with --field --emit-id (`Player`, `ns::Player` or decorated).
@@ -1473,7 +1485,8 @@ pub enum AddrlibCommand {
         /// Most vtable slots listed by --rtti.
         #[arg(long, default_value_t = 64)]
         slots: u32,
-        /// Write the proposed signatures into a table as this ID (with --string, --name or --rva).
+        /// Write the proposed signatures into a table as this ID (with --string, --name,
+        /// --rva or --data).
         #[arg(long, requires = "into")]
         emit_id: Option<String>,
         /// Description stored with --emit-id.
