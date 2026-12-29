@@ -5,7 +5,7 @@ description: FableExt is the open-source modding framework, script extender and 
 
 **FableExt is an open-source modding framework, script extender and address library for *Fable*, the 2027 action RPG from Playground Games, on PC (Steam).** Other Fable mods install on top of it. It loads Lua scripts and native plugins written in Rust or C++, replaces game files and bodies while the game runs, gives mods an in-game settings menu, and keeps most mods working when the game updates.
 
-This page answers the common questions. If you already know Skyrim or Cyberpunk 2077 modding, see [Coming from Skyrim or Cyberpunk?](/getting-started/coming-from-other-games/) for how FableExt maps to SKSE, Address Library and RED4ext.
+This page answers the common questions about FableExt. For modding the game in general, see [Can you mod Fable (2027)?](/getting-started/can-you-mod-fable/) If you already know Skyrim or Cyberpunk 2077 modding, see [Coming from Skyrim or Cyberpunk?](/getting-started/coming-from-other-games/) for how FableExt maps to SKSE, Address Library and RED4ext.
 
 ## Which Fable does FableExt support?
 
