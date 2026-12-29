@@ -97,9 +97,12 @@ pub fn merge(
         } else {
             report.found.insert(id.clone());
         }
-        // A signature that finds nothing makes the whole ID fail on a new build.
+        // New ones take the place of those that find nothing here. Without new ones the old
+        // stay: they may still find the field in another build, and do no harm in this one.
         let mut signatures = before.signatures.clone();
-        signatures.retain(|s| s.resolve(image).is_ok());
+        if !entry.signatures.is_empty() {
+            signatures.retain(|s| s.resolve(image).is_ok());
+        }
         for signature in &entry.signatures {
             if signatures.len() < MOST_SIGNATURES && !signatures.contains(signature) {
                 signatures.push(signature.clone());
@@ -220,6 +223,11 @@ mod tests {
         let (after, report) = try_it(&old, &more);
         assert_eq!(report.found, ["hero.gold".to_owned()].into());
         assert_eq!(after.builds[OLD], old.builds[OLD]);
+        // One that finds nothing here stays for other builds.
+        let old = table("hero.gold", "Hero", &[3], (OLD, "0x120"));
+        let (after, report) = try_it(&old, &more);
+        assert_eq!(report.found.len(), 1);
+        assert_eq!(after.ids, old.ids);
         let astray = table("hero.gold", "Hero", &[2], (OLD, "0x120"));
         let (after, report) = try_it(&astray, &more);
         assert!(report.refused["hero.gold"].contains("0x140"));
