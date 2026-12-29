@@ -341,7 +341,7 @@ Do this in a checkout, in one pull request. **Don't run the *Address library reg
 
 ### Step 12: tag and publish
 
-1. Merge the launch texts: set `NEXUS_URL` in `docs/src/lib/github.ts` once the Nexus page has an address, and replace the "Built before launch" and "not out yet" notes in `README.md` and, under `docs/src/content/docs/`, `index.mdx`, `releases.mdx`, `status.mdx`, `getting-started/what-is-fableext.md`, `reference/address-library.md` and `reference/explorer.md`.
+1. Merge the launch texts: set `NEXUS_URL` in `docs/src/lib/github.ts` once the Nexus page has an address, and replace the "Built before launch" and "not out yet" notes in `README.md` and, under `docs/src/content/docs/`, `index.mdx`, `releases.mdx`, `status.mdx`, `getting-started/what-is-fableext.md`, `getting-started/can-you-mod-fable.md`, `reference/address-library.md` and `reference/explorer.md`.
 2. **Tag `v0.1.0` on `main` only after the ID table is merged.** The runtime zip bundles the table from the tagged commit as `_bin/fablex-ids.bundled.json`, so players need only that one download.
 
    ```bash
