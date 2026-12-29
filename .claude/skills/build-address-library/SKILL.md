@@ -79,14 +79,23 @@ Then let the number change by playing, such as by buying something, and pass the
 - **The number has to change.** The same one again tells nothing new.
 - **A wrong number** that fits nowhere is not counted. If an earlier one was wrong, use `--forget <id>` and begin again.
 - **A value in the program's own data**, often the clock, has `"global": "0x…"` in its answer in place of a kind. Copy it as printed. FableExt can read such a number with a `global` recipe, which the command writes.
+- **A way with `steps`** leads through objects from a global. The tool offers it only after a restart, because some ways hold by chance. Copy it as printed.
 - **Some places always agree.** Those are copies of one value, and the command offers the first.
+
+**When no candidate is clearly the player, move the player.** In a large game the player is one of many people, and only moving tells them apart. Find open ground first. Each command looks for some seconds, and the player has to do the same thing the whole time, without a turn, a jump or a stop:
+
+1. Walking straight ahead: the command from above with `--loaded --walks player` in place of `--shown`.
+2. Standing still: with `--stands player`.
+3. Walking again: with `--walks player`.
+
+If you cannot control the game, ask the person for each step: "Please walk straight ahead and don't stop until I say so." The command then prints how many ways lead to the player. After a restart, walk and stand once more. It prints the answer: `"player": { "global": "0x…", "steps": […], "why": "…" }`.
 
 ## 5. Prove it
 
 Follow what the command says until it says that everything is in `ids.json`:
 
 - **Health and gold: two different numbers each from the screen.** Without them the table cannot be published.
-- **One restart.** End the game the normal way, start it again, load a save, run with `--loaded`. A way to the player that held by chance does not survive this.
+- **One restart.** End the game the normal way, start it again, load a save, run with `--loaded`. If the player or a number was found by a way with `steps`, also walk, stand and pass the number again. A way that held by chance does not survive this.
 
 If it says that a number is not there, the answer was wrong. Take the next candidate. Do not explain it away.
 
@@ -131,7 +140,7 @@ Copy the table to `data/addrlib/fablex-ids.json` and open a pull request only wh
 | What you see | What to do |
 | :-- | :-- |
 | No types in the files | Go on. The running game often has the list |
-| No list of names at the menu | Go on. Use `--shown` for the player's values, and tell people and towns apart by their numbers, texts and ties |
+| No list of names at the menu | Go on. Use `--walks` and `--stands` for the player, `--shown` for the player's values, and tell people and towns apart by their numbers, texts and ties |
 | The world map has no people | Load a save in a town, wait a minute, then `--again world` |
 | A step failed | Read its log in `$work`. Free memory is the usual reason: close other programs, then `--again <step>` |
 | Windows cannot copy the game's memory | The world is then read while the game runs. Keep it running and in front until the command ends |
