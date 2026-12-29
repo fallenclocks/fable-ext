@@ -75,10 +75,11 @@ Every answer needs a `why`. To look closer at a kind: `& $tool living-world show
 Then let the number change by playing, such as by buying something, and pass the new one. When one place is left, the command prints the answer to copy. This also tells which thing is the player.
 
 - **Begin with the gold and the clock**, if the screen shows them. They change easily.
-- **Pass them as the screen shows them:** `--shown player.gold=41.25`, `--shown world.time_of_day=12:16`. The tool also looks for money in cents and for a clock of 12 hours.
+- **Pass them as the screen shows them:** `--shown player.gold=41.25`, `--shown world.time_of_day=12:16`. The tool also looks for money in cents and for a clock of 12 hours. Time has to run while you pass a time, because the tool watches which places run on like a clock.
 - **The number has to change.** The same one again tells nothing new.
 - **A wrong number** that fits nowhere is not counted. If an earlier one was wrong, use `--forget <id>` and begin again.
-- **A value in the program's own data**, often the clock, has `"global": "0x…"` in its answer in place of a kind. Copy it as printed.
+- **A value in the program's own data**, often the clock, has `"global": "0x…"` in its answer in place of a kind. Copy it as printed. FableExt can read such a number with a `global` recipe, which the command writes.
+- **Some places always agree.** Those are copies of one value, and the command offers the first.
 
 ## 5. Prove it
 

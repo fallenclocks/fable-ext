@@ -357,14 +357,16 @@ Like a field, a global may have an empty `signatures` list when a build in the t
 }
 ```
 
-`functions` is keyed by the Lua name without `fablex.`: `player.get_health`, `player.set_health`, `player.get_max_health`, `player.set_max_health`, `player.get_damage_multiplier`, `player.set_damage_multiplier`, `player.get_god_mode`, `player.set_god_mode`, `inventory.get_count`, `inventory.add_item`, `inventory.remove_item`, `stats.get`, `stats.set` and `world.game_time_hours`. A recipe is one of two kinds:
+`functions` is keyed by the Lua name without `fablex.`: `player.get_health`, `player.set_health`, `player.get_max_health`, `player.set_max_health`, `player.get_damage_multiplier`, `player.set_damage_multiplier`, `player.get_god_mode`, `player.set_god_mode`, `inventory.get_count`, `inventory.add_item`, `inventory.remove_item`, `stats.get`, `stats.set` and `world.game_time_hours`. A recipe is one of three kinds:
 
 | Kind | Does | Keys |
 | :-- | :-- | :-- |
 | `field` | Reads or writes one field | `object`, `field`, and `divide` when the game stores another unit (`3600` for a clock kept in seconds) |
+| `global` | Reads a number that stands in the program's own data and not in an object | `parts`: what to add up, each with a `data` ID, its `type`, and `divide` |
 | `call` | Calls one function | `function`, and `args`, one per argument of its `prototype` |
 
 - **`object`** is the way to the object. It starts at a `data` ID that holds a pointer, or at a `function` ID that takes nothing and returns one. Each further ID is a `ptr` field to follow. The path is walked again on every call.
+- **`parts`** has one entry for most values. A clock that keeps the hour and the minute apart has two: `[{ "data": "world.time_of_day", "type": "i32" }, { "data": "world.time_of_day_minute", "type": "i32", "divide": 60 }]`. Such a value can only be read.
 - **`args`** entries are `"value"`, `"item"`, `"stat"`, `"count"`, `{ "object": [...] }`, `{ "int": 0 }` or `{ "bool": true }`.
 - **`items` and `stats`** name what mods can use. `id` gives the game's own number, passed as `"item"` or `"stat"` to the `call` recipes. `field` is for a single amount kept in a field, such as gold, and needs no function.
 

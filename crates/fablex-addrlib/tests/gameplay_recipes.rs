@@ -66,6 +66,9 @@ fn table_json(gameplay: Value) -> Value {
     ] {
         table["ids"][id] = entry;
     }
+    for id in ["game.hour", "game.minute"] {
+        table["ids"][id] = table["ids"][PLAYER].clone();
+    }
     table["gameplay"] = gameplay;
     table
 }
@@ -146,6 +149,10 @@ impl Addressing for FakeGame {
     fn resolve_id(&self, id: &str) -> Result<u64, String> {
         if self.state.lock().unwrap().missing.contains(&id) {
             return Err("no signature matched".to_owned());
+        }
+        // An hour and the minute behind it, in place of a pointer.
+        if let Some(at) = ["game.hour", "game.minute"].iter().position(|i| *i == id) {
+            return Ok(self.mock.resolve_id(PLAYER)? + 4 * at as u64);
         }
         if id.starts_with("game.") {
             return Ok(0x1_4000_1000);
@@ -811,6 +818,39 @@ fn fields_that_recipes_write_need_two_signatures() {
     assert!(!table
         .written_fields_without_cross_check()
         .contains(&"player.gold".to_owned()));
+}
+
+/// Some games keep the clock in the program's own data, as an hour and a minute.
+#[test]
+fn a_clock_in_the_programs_own_data_is_read() {
+    let hour = json!({ "data": "game.hour", "type": "i32" });
+    let minute = json!({ "data": "game.minute", "type": "i32", "divide": 60 });
+    let recipe = |parts: Value| json!({ "kind": "global", "parts": parts });
+    let game = FakeGame::new(json!({ "functions": {
+        "world.game_time_hours": recipe(json!([hour, minute])),
+    } }));
+    let (bridge, off) = game.gameplay();
+    assert!(off.is_empty(), "{off:?}");
+    let bridge = bridge.unwrap();
+    game.set_singleton(13 | 45 << 32);
+    assert_eq!(bridge.game_time_hours().unwrap(), 13.75);
+
+    // It cannot be written, and nothing but a number in the program's data will do.
+    let bool_type = json!({ "data": "game.hour", "type": "bool" });
+    let in_object = json!({ "data": "character.health", "type": "f32" });
+    let no_divide = json!({ "data": "game.hour", "type": "i32", "divide": 0 });
+    for (function, parts, why) in [
+        ("player.set_health", json!([hour]), "only be read"),
+        ("player.get_god_mode", json!([hour]), "only be read"),
+        ("world.game_time_hours", json!([]), "empty"),
+        ("world.game_time_hours", json!([bool_type]), "a number"),
+        ("world.game_time_hours", json!([in_object]), "not a data ID"),
+        ("world.game_time_hours", json!([no_divide]), "at least 1"),
+    ] {
+        let table = table_json(json!({ "functions": { function: recipe(parts) } }));
+        let refused = IdTable::from_json(&table.to_string()).unwrap_err();
+        assert!(refused.to_string().contains(why), "{refused}");
+    }
 }
 
 /// The table gives only a clock. The jump comes from watching it.

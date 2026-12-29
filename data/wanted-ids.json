@@ -165,7 +165,7 @@
       "reads": "player.get_god_mode"
     },
     "world.time_of_day": {
-      "about": "The time of day, in hours. Seconds or minutes need \"divide\" in the table afterwards.",
+      "about": "The time of day, in hours.",
       "of": "clock",
       "words": [
         "hour",
