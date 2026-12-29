@@ -13,6 +13,7 @@ export default defineConfig({
         'Open-source Fable (2027) modding framework, script extender and address library for PC (Steam), with Lua, Rust and C++ SDKs.',
       // A PNG because Google Search doesn't list SVG among the favicon formats it accepts.
       // Keep this address the same if the picture changes.
+      logo: { src: './src/assets/logo.svg', alt: '' },
       favicon: '/favicon-96x96.png',
       social: [
         {
@@ -25,6 +26,18 @@ export default defineConfig({
       sidebar,
       head: [
         { tag: 'link', attrs: { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' } },
+        // The picture Discord, Reddit and others show for a link to any page.
+        { tag: 'meta', attrs: { property: 'og:image', content: 'https://fablex.dev/social-preview.png' } },
+        { tag: 'meta', attrs: { property: 'og:image:type', content: 'image/png' } },
+        { tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
+        { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
+        {
+          tag: 'meta',
+          attrs: {
+            property: 'og:image:alt',
+            content: 'FableExt, the modding framework, script extender and address library for Fable (2027) on PC',
+          },
+        },
         {
           tag: 'script',
           attrs: { type: 'application/ld+json' },
@@ -71,7 +84,7 @@ export default defineConfig({
         },
         { tag: 'link', attrs: { rel: 'alternate', type: 'text/plain', title: 'llms.txt', href: '/llms.txt' } },
       ],
-      customCss: ['./src/styles/custom.css'],
+      customCss: ['@fontsource/alegreya/latin-800.css', './src/styles/custom.css'],
     }),
   ],
 });

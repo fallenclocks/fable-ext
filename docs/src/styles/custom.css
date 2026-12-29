@@ -1,11 +1,122 @@
 /* Site-wide tweaks on top of Starlight's defaults. */
 
-/* The splash hero has no image, so Starlight's tall padding (up to 10rem) left a
-   large empty band between the hero buttons and the first section. */
+/* Colors from the logo: navy #0E1726, gold #D9A441, cream #F3E6CB, teal #35D0BA.
+   Teal marks links and buttons; gold is decoration and "take care" notes. */
+:root {
+  --fx-font-title: 'Alegreya', Georgia, 'Times New Roman', serif;
+
+  --sl-color-white: #fbf3e2;
+  --sl-color-gray-1: #e9eef4;
+  --sl-color-gray-2: #c5d0dd;
+  --sl-color-gray-3: #93a3b8;
+  --sl-color-gray-4: #4f6681;
+  --sl-color-gray-5: #2a3d57;
+  --sl-color-gray-6: #16243a;
+  --sl-color-black: #0e1726;
+  --sl-color-accent-low: #0f3b42;
+  --sl-color-accent: #14877b;
+  --sl-color-accent-high: #4fdbc7;
+  --sl-hue-orange: 39;
+  --sl-hue-blue: 205;
+  --sl-color-blue: hsl(205, 70%, 55%);
+  --sl-color-blue-low: #142f49;
+  --sl-color-blue-high: #b5d8f2;
+}
+:root[data-theme='light'] {
+  --sl-color-white: #0e1726;
+  --sl-color-gray-1: #16243a;
+  --sl-color-gray-2: #26374e;
+  --sl-color-gray-3: #4a5c73;
+  --sl-color-gray-4: #7a8ba0;
+  --sl-color-gray-5: #c3cdd8;
+  --sl-color-gray-6: #eaeef3;
+  --sl-color-gray-7: #f5f7fa;
+  --sl-color-black: #ffffff;
+  --sl-color-accent-low: #cdf2eb;
+  --sl-color-accent: #0a776b;
+  --sl-color-accent-high: #084f48;
+  --sl-color-blue: hsl(205, 70%, 45%);
+  --sl-color-blue-low: #dcecf8;
+  --sl-color-blue-high: #123f63;
+}
+
+.site-title,
+h1#_top,
+[data-has-hero] .sl-markdown-content > .sl-heading-wrapper.level-h2 > h2 {
+  font-family: var(--fx-font-title);
+  font-weight: 800;
+  font-variant-numeric: lining-nums;
+}
+.site-title {
+  gap: 0.625rem;
+  color: var(--sl-color-white);
+  font-size: 1.5rem;
+}
+
+/* The homepage hero is a night sky from edge to edge in both themes, so it brings its own
+   dark colors. The arch stands on the bottom edge. */
+.hero {
+  --sl-color-white: #f3e6cb;
+  --sl-color-gray-2: #d5dee9;
+  --sl-color-black: #0e1726;
+  --sl-color-text-accent: #35d0ba;
+  position: relative;
+  isolation: isolate;
+  padding-block: 2rem 0;
+}
+.hero h1 {
+  text-wrap: balance;
+}
+/* The 404 page has no picture. */
+.hero:not(:has(> img)) > .stack {
+  padding-bottom: 5rem;
+}
+.hero::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset-block: 0;
+  inset-inline: calc(50% - 50vw);
+  background:
+    url('../assets/hero-sky.svg') center bottom / max(100%, 100rem) auto no-repeat,
+    linear-gradient(#0b1220, #16283f);
+}
+/* 100vw includes the scrollbar; without this the page would scroll sideways. */
+[data-has-hero] body {
+  overflow-x: clip;
+}
+[data-has-hero] main > .content-panel:first-child {
+  padding-top: 0;
+}
+.hero > img {
+  order: 2;
+  align-self: end;
+  width: min(70%, 16rem);
+}
+.hero + .sl-markdown-content {
+  margin-top: 2.5rem;
+}
 @media (min-width: 50rem) {
   .hero {
-    padding-block: clamp(2rem, calc(1rem + 4vmin), 4rem);
+    padding-block: 0;
   }
+  .hero > .stack {
+    padding-block: 3.5rem 5rem;
+  }
+  .hero > img {
+    width: min(100%, 25rem);
+    margin-top: 1.5rem;
+  }
+}
+
+/* Card icons alternate between the logo's gold and teal. */
+.card-grid > .card {
+  --sl-card-border: var(--sl-color-orange);
+  --sl-card-bg: var(--sl-color-orange-low);
+}
+.card-grid > .card:nth-child(even) {
+  --sl-card-border: var(--sl-color-accent);
+  --sl-card-bg: var(--sl-color-accent-low);
 }
 
 /* Cards in a grid fill their row so neighbours share one height. */

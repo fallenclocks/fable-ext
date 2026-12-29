@@ -119,6 +119,11 @@ def test_t1_11_04_astro_build_succeeds_and_emits_static_artifacts(
     assert index_html.is_file(), f"Missing {index_html}"
     assert "FableExt" in index_html.read_text(encoding="utf-8", errors="replace")
 
+    # Every page points link previews (Discord, Reddit) at this picture.
+    assert 'property="og:image" content="https://fablex.dev/social-preview.png"' in index_html.read_text(
+        encoding="utf-8"
+    )
+    assert (built_docs_dist / "social-preview.png").is_file(), "Missing the link preview picture"
     assert (built_docs_dist / "404.html").is_file(), "Missing docs/dist/404.html"
     assert (built_docs_dist / "_headers").is_file(), "Missing docs/dist/_headers"
 
