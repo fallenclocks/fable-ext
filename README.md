@@ -112,7 +112,7 @@ The [full comparison](https://fablex.dev/getting-started/coming-from-other-games
 
 ## Installing mods as a player
 
-[Fable Mod Manager](https://fablex.dev/mod-manager/) installs FableExt and your mods, and can find the mod that crashes the game. It is an early test build. Mod Organizer 2 and installing by hand work too, and the [install guide](https://fablex.dev/getting-started/install-for-players/) covers each of them.
+[Fable Mod Manager](https://fablex.dev/mod-manager/) installs FableExt and your mods, and can find the mod that crashes the game. It is an early test build, with its own [repository and downloads](https://github.com/fallenclocks/fable-mod-manager). Mod Organizer 2 and installing by hand work too, and the [install guide](https://fablex.dev/getting-started/install-for-players/) covers each of them.
 
 <p align="center">
   <a href="https://fablex.dev/mod-manager/"><img src="docs/src/assets/mod-manager/mods-page.png" alt="Fable Mod Manager with four mods switched on and the settings of the selected mod beside them" width="720"></a>
