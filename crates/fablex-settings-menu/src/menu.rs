@@ -914,8 +914,6 @@ fn draw_status_page(
             ui.text_colored(color, &format!("[{}]", entry.status.label()));
             ui.same_line();
             ui.text(&entry.name);
-            ui.same_line();
-            ui.text_disabled(&format!("{} v{}", entry.mod_id, entry.version));
 
             if entry.has_lua && entry.status != ModStatusKind::Disabled {
                 ui.same_line();
@@ -976,7 +974,10 @@ fn draw_status_page(
                 }
             }
 
+            // Not beside the name: with the buttons that row was too wide for a 1080p screen.
+            ui.text_disabled(&format!("{} v{}", entry.mod_id, entry.version));
             if !entry.tier_summary.is_empty() || !entry.trust_level.is_empty() {
+                ui.same_line();
                 let mut meta = String::new();
                 if !entry.tier_summary.is_empty() {
                     meta.push_str(&entry.tier_summary);

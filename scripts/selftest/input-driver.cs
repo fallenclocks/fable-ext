@@ -41,6 +41,17 @@ public static class FablexInput
         try { SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { }
     }
 
+    [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint state);
+
+    /// Keeps Windows from turning the screen off while the script runs, and turns it on now.
+    /// PowerShell calls this from its own thread, which lives as long as the script.
+    public static void KeepScreenOn(bool on)
+    {
+        // ES_CONTINUOUS, with ES_SYSTEM_REQUIRED and ES_DISPLAY_REQUIRED.
+        SetThreadExecutionState(on ? 0x80000003u : 0x80000000u);
+        if (on) { MoveBy(1, 0); MoveBy(-1, 0); }
+    }
+
     public static bool InFront(IntPtr window) { return GetForegroundWindow() == window; }
 
     /// Asks Windows to put the window in front. Windows can refuse a program that nobody used

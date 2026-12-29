@@ -29,6 +29,11 @@ Write-Utf8 "$mods/_selftest/plan.json" (@{
         budgets = @{ live_frames = 6000; world_ready_frames = 6000; world_case_frames = 3000; hot_reload_frames = 4000; tick_sample_frames = 120 }
     } | ConvertTo-Json -Depth 4)
 
+# GitHub's Windows machines start with a small screen.
+if (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue) { Set-DisplayResolution -Width 1920 -Height 1080 -Force | Out-Null }
+Add-Type -AssemblyName System.Windows.Forms
+Write-Host "screen: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+
 $game = Start-Process -FilePath "$GameDir/dummy-dx12-host.exe" -PassThru -WorkingDirectory $GameDir `
     -ArgumentList @('--mode', 'selftest', '--stay', '--mods-dir', "`"$mods`"")
 $rows = @()
@@ -46,8 +51,17 @@ try {
     for ($i = 0; $i -lt 50 -and $game.MainWindowHandle -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 200; $game.Refresh() }
     Initialize-InputDriver
     [void][FablexInput]::BringToFront($game.MainWindowHandle)
+    # As large as a game on a common screen: the overlay's own windows need the room.
+    [void][FablexInput]::SetPlace($game.MainWindowHandle, @(0, 0, 1600, 900))
+    if (-not (Wait-OverlayState $mods { $_.width -gt 1200 } 15).Ok) { throw 'the window of the test game did not become larger' }
     $rows += Get-OverlayScreenRows $game
     $rows += Get-OverlayInputRows $game $mods
+    # The checks after a start with changed settings. The test game has none, so this shows
+    # that they pass on an ordinary picture, and that HDR is not claimed without HDR.
+    $rows += Get-SwitchedRows $game $mods 'framegen'
+    $rows += Get-SwitchedRows $game $mods 'upscaling'
+    $hdr = @(Get-SwitchedRows $game $mods 'hdr')
+    if ($hdr.Count -ne 1 -or $hdr[0].Status -ne 'SKIP') { throw 'HDR was not skipped in a game without HDR' }
 } finally {
     Write-Host "last state: $(Read-OverlayState $mods | ConvertTo-Json -Compress)"
     if (-not $game.HasExited) {
@@ -57,5 +71,5 @@ try {
 }
 foreach ($r in $rows) { Write-Host ('{0,-5} {1,-28} {2}' -f $r.Status, $r.Id, $r.Detail) }
 $bad = @($rows | Where-Object { $_.Status -ne 'PASS' })
-$want = 12
+$want = 16
 if ($bad.Count -gt 0 -or $rows.Count -ne $want) { throw "$($bad.Count) of $($rows.Count) overlay checks did not pass (expected $want passes)" }

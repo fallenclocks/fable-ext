@@ -80,10 +80,15 @@ back, opens the F10 menu and the console, types, scrolls, makes the window small
 bigger again, and lets go of the right mouse button outside the window. Pictures of the
 screen are not saved.
 
-After that the game starts once more for what the script can't check, normally frame
-generation, HDR and upscaling. Switch back to the black window with Alt+Tab to read each
-question and answer it (y/n). If one of the automatic checks could not run, its question
-is asked as well. The answers go into the same kind of report. To leave the questions out:
+In Cyberpunk 2077 the script then starts the game three more times: with frame generation,
+with upscaling and with HDR on, and looks at the overlay again. It writes these into the
+game's settings file. Your own settings are kept aside and come back at the end, also after
+a run that was cut off. HDR is only checked while it is on in Windows. Many games generate
+frames only in the world and not in their menus, so add -Save newest to check that there.
+
+If a check could not run, the game starts once more and the script asks you. Switch back to
+the black window with Alt+Tab to read each question and answer it (y/n). The answers go
+into the same report. To run without anybody at the PC:
     .\Run-OverlayCheck.cmd -NoQuestions
 
 
