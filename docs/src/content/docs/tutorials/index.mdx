@@ -67,8 +67,9 @@ on the GitHub releases page (`fable-ext-<version>-win64-sdk-cli.zip`, or
 
 - `fablex` makes, checks and packages mods.
 - `fablex-mock` is the mock game that `fablex run` starts. It loads your mod against a stand-in
-  engine with every API available, prints everything your mod logs, and exits. Use it for quick
-  checks, and still test in the game.
+  engine, prints everything your mod logs, and exits. Use it for quick
+  checks, and still test in the game. It also runs a few [experimental
+  features](/reference/experimental/) that do nothing in Fable yet.
 
 Unzip it anywhere and add that folder to your `PATH`. From a source checkout instead:
 
@@ -81,7 +82,7 @@ cargo build -p fablex-stage --features mockgame --bin fablex-mock
 <CardGrid>
   <Card title="After the tutorial" icon="open-book">
     The [example gallery](/examples/gallery/) has more small mods to copy from, and the
-    cookbook covers [cheat mods](/cookbook/write-a-cheat-mod/) and
+    cookbook covers [cheat mods with a settings page](/cookbook/write-a-cheat-mod/) and
     [body mesh replacement](/cookbook/replace-a-body-mesh/).
   </Card>
   <Card title="Stuck?" icon="warning">

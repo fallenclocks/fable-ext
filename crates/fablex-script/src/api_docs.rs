@@ -41,6 +41,8 @@ pub struct ReferencePage {
     pub label: String,
     /// Full Markdown text.
     pub markdown: String,
+    /// Listed in the sidebar's collapsed group for features that Fable doesn't have yet.
+    pub experimental: bool,
 }
 
 struct PageSpec {
@@ -357,9 +359,18 @@ fn anchor(path: &str) -> String {
         .collect()
 }
 
-fn write_function(out: &mut String, f: &LuaFunction, note: Option<&FunctionNote>) {
+/// `flag_experimental` marks an experimental function on a page that is not experimental itself.
+fn write_function(
+    out: &mut String,
+    f: &LuaFunction,
+    note: Option<&FunctionNote>,
+    flag_experimental: bool,
+) {
     let _ = writeln!(out, "## `{}`\n", f.path);
     let _ = writeln!(out, "```text\n{}\n```\n", signature_line(f));
+    if flag_experimental {
+        out.push_str("**Experimental:** does nothing in Fable yet and returns `unavailable` there (see [Experimental features](/reference/experimental/)).\n\n");
+    }
     if !f.description.is_empty() {
         let _ = writeln!(out, "{}\n", f.description);
     }
@@ -509,7 +520,7 @@ fn generate_from(api: &LuaApi, notes: &BTreeMap<String, FunctionNote>) -> Vec<Re
     let mut index = format!(
         "---\ntitle: Lua API reference\ndescription: Every function a Lua mod can call, one page per fablex table, generated from the LuaLS stubs.\n---\n\n{GENERATED_NOTE}\n\n\
          Every function a Lua mod can call, generated from the same stubs your editor uses for autocomplete (`.fablex/types/fablex_api.lua` in a scaffolded mod). Every example on these pages runs in the mock game in CI.\n\n\
-         **Stability (`0.1.0`):** Functions that don't depend on the game are **Stable from launch**. Functions that reach into the game are **Preview until verified in game**: they can still change until we have checked them in Fable, and the release notes list every change with its replacement. `fablex.domains` is **Parked (`0.x-experimental`)**. See the [stability policy](/reference/stability/). From a terminal, `fablex api <name>` prints the same information.\n\n\
+         **Stability (`0.1.0`):** Functions that don't depend on the game are **Stable from launch**. Functions that reach into the game are **Preview until verified in game**: they can still change until we have checked them in Fable, and the release notes list every change with its replacement. Functions marked **Experimental** do nothing in Fable yet, because the part that talks to the game isn't written. Don't build a mod for launch on them (see [Experimental features](/reference/experimental/)). `fablex.domains` is **Parked (`0.x-experimental`)**. See the [stability policy](/reference/stability/). From a terminal, `fablex api <name>` prints the same information.\n\n\
          | Page | Stability | Functions |\n| :--- | :--- | :--- |\n"
     );
     for spec in PAGES {
@@ -530,6 +541,9 @@ fn generate_from(api: &LuaApi, notes: &BTreeMap<String, FunctionNote>) -> Vec<Re
             crate::stability::LuaApiStability::Preview => {
                 "**Stability:** Preview until verified in game. Names, arguments and return values may still change once we have checked them in Fable, and the release notes will list every replacement (see the [stability policy](/reference/stability/))."
             }
+            crate::stability::LuaApiStability::Experimental => {
+                "**Stability:** Experimental.\n\n:::caution[Not in Fable yet]\nThese functions only have a full effect in the mock game. The part that talks to Fable isn't written yet, so a mod for launch shouldn't depend on them. Names, arguments and return values may change. See [Experimental features](/reference/experimental/).\n:::"
+            }
             crate::stability::LuaApiStability::Parked => {
                 "**Stability:** Parked (`0.x-experimental`). It is `nil` on launch builds (see the [stability policy](/reference/stability/))."
             }
@@ -549,7 +563,9 @@ fn generate_from(api: &LuaApi, notes: &BTreeMap<String, FunctionNote>) -> Vec<Re
             }
         }
         for f in &functions {
-            write_function(&mut md, f, notes.get(&f.path));
+            let experimental = stability != crate::stability::LuaApiStability::Experimental
+                && f.stability == crate::stability::LuaApiStability::Experimental.as_str();
+            write_function(&mut md, f, notes.get(&f.path), experimental);
         }
         let (classes, aliases) = page_types(api, &functions);
         if !classes.is_empty() || !aliases.is_empty() {
@@ -567,6 +583,11 @@ fn generate_from(api: &LuaApi, notes: &BTreeMap<String, FunctionNote>) -> Vec<Re
             slug: format!("reference/lua/{}", spec.file),
             label: spec.label.to_owned(),
             markdown,
+            experimental: matches!(
+                stability,
+                crate::stability::LuaApiStability::Experimental
+                    | crate::stability::LuaApiStability::Parked
+            ),
         });
     }
     pages.insert(
@@ -576,6 +597,7 @@ fn generate_from(api: &LuaApi, notes: &BTreeMap<String, FunctionNote>) -> Vec<Re
             slug: "reference/lua".to_owned(),
             label: "Overview".to_owned(),
             markdown: format!("{}\n", index.trim_end()),
+            experimental: false,
         },
     );
     pages
@@ -586,18 +608,26 @@ fn generate_from(api: &LuaApi, notes: &BTreeMap<String, FunctionNote>) -> Vec<Re
 pub fn sidebar_module(pages: &[ReferencePage]) -> String {
     let mut out = String::from(
         "// Generated with the Lua API reference pages. Do not edit: run\n\
-         // `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`.\n\
-         export const luaApiSidebar = {\n  label: 'Lua API',\n  items: [\n",
+         // `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`.\n",
     );
-    for page in pages {
+    for (name, label, experimental) in [
+        ("luaApiSidebar", "Lua API", false),
+        ("luaApiExperimentalSidebar", "Lua functions", true),
+    ] {
         let _ = writeln!(
             out,
-            "    {{ label: '{}', slug: '{}' }},",
-            page.label.replace('\'', "\\'"),
-            page.slug
+            "export const {name} = {{\n  label: '{label}',\n  items: ["
         );
+        for page in pages.iter().filter(|p| p.experimental == experimental) {
+            let _ = writeln!(
+                out,
+                "    {{ label: '{}', slug: '{}' }},",
+                page.label.replace('\'', "\\'"),
+                page.slug
+            );
+        }
+        out.push_str("  ],\n};\n");
     }
-    out.push_str("  ],\n};\n");
     out
 }
 

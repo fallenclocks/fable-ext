@@ -11,10 +11,10 @@ Pick a language, or `--tier asset` for a mod without code:
 
 ```bash
 # Lua script mod with editor autocomplete
-fablex new npc_inspector --lang lua
+fablex new friendly_hero --lang lua
 
 # Native plugin in Rust (cargo) or C++ (CMake)
-fablex new hero_morph_unlocker --lang rust
+fablex new playtime_tracker --lang rust
 fablex new milestone_herald --lang cpp
 
 # No code: patches and replaced files only
@@ -32,7 +32,7 @@ Every new mod folder contains:
 You can run the new mod in the mock game straight away:
 
 ```bash
-fablex run npc_inspector --watch
+fablex run friendly_hero --watch
 ```
 
 The [tutorials](/tutorials/) walk through a first mod in each language in about ten minutes.
@@ -42,7 +42,7 @@ The [tutorials](/tutorials/) walk through a first mod in each language in about 
 `fablex check` finds mistakes before you start the game. It looks for wrong fields, typos in scripts, damaged textures or models, missing mods that yours needs, and two mods that change the same thing:
 
 ```bash
-fablex check ./npc_inspector      # one mod
+fablex check ./friendly_hero      # one mod
 fablex check ./FableExtMods       # all your mods together
 ```
 

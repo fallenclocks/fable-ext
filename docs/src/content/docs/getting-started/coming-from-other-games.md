@@ -24,8 +24,8 @@ If you have modded Skyrim or Cyberpunk 2077, most of FableExt will feel familiar
 | Papyrus / CET Lua scripts | [Lua 5.4 mods](/tutorials/first-lua-mod/). The Lua is sandboxed: no file or OS access. |
 | Address Library IDs (`REL::ID`) | Named IDs resolved through the ID table: `fablex.addr` in Lua, `resolve_id` in native code. See [Address library & hooks](/reference/address-library/). |
 | SKSE co-save | One `.fablex` co-save for each game save, in `FableExtMods/_saves`. See the [co-save API](/reference/lua/cosave/). |
-| ESP/ESL records, TweakXL / ArchiveXL | [New items and files](/reference/new-content/) (namespaced content records) and [patches](/cookbook/tier1-patches-and-assets/) that stack with other mods. |
-| KID / SPID-style distribution, OBody-style body assignment | [Character data](/reference/character-data/): tags, rules and body packages. Preset pools and body-picking menus are left to framework mods built on top. |
+| ESP/ESL records, TweakXL / ArchiveXL | [Patches](/cookbook/tier1-patches-and-assets/) that stack with other mods. Adding new items is [experimental](/reference/experimental/) and doesn't work in Fable yet. |
+| KID / SPID-style distribution, OBody-style body assignment | [Character data](/reference/character-data/), which is [experimental](/reference/experimental/) and doesn't work in Fable yet. |
 | Mod-to-mod APIs (SKSE messaging, a framework's exported functions) | [Events and interop](/cookbook/expose-a-framework-api/). |
 | "This plugin needs SKSE 2.2.x" | The manifest's `requires_fablex` (the FableExt versions a mod works with), `abi_version` for native plugins, and the [stability policy](/reference/stability/). |
 

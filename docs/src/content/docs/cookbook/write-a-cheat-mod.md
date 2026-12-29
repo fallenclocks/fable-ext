@@ -152,8 +152,8 @@ The calls available today:
 | `fablex.player` | `is_available`, `get_health`, `set_health`, `get_max_health`, `set_max_health`, `get_damage_multiplier`, `set_damage_multiplier`, `get_god_mode`, `set_god_mode` |
 | `fablex.inventory` | `is_available`, `add_item`, `remove_item`, `get_count`, `known_items` |
 | `fablex.stats` | `is_available`, `get`, `set`, `known_stats` |
-| `fablex.world` | `is_available`, `game_time_hours`, `game_day`, `time_of_day`, `on_time_skipped` (the in-game clock; not the parked `fablex.domains.world`) |
-| `fablex.ui` | `is_available`, `create_window` (overlay windows; not the parked `fablex.domains.ui`) |
+| `fablex.world` | `is_available`, `game_time_hours`, `game_day`, `time_of_day`, `on_time_skipped` (the in-game clock) |
+| `fablex.ui` | `is_available`, `create_window` (overlay windows) |
 
 Items and stats are named by `<namespace>:<name>` strings (lowercase letters, digits, `_`, `-`; names also allow `.` and `/`; at most 128 bytes). Base-game content uses the `fable` namespace. Arguments are validated before the game is touched: health 0 to 1e9, max health above 0 up to 1e9, damage multiplier 0 to 1000, item count 1 to 9999 per call, stat values within plus or minus 1e9. Invalid arguments raise a Lua error naming the function.
 

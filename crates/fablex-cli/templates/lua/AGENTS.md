@@ -54,6 +54,9 @@ and writes tables out.
   before other `fablex.player` calls, and check a `fablex.domains.*` table for `nil` before
   using it (the RPG domains are parked and `nil` on every build today). Handle the "not
   available" case instead of erroring.
+- Do not build on functions that `fablex api` or the type stubs mark as Experimental, such as
+  `fablex.bodies`, `fablex.morphs` and `fablex.content`. They work in the mock game and do
+  nothing in Fable yet: https://fablex.dev/reference/experimental/
 - Item and stat IDs from `known_items()` and `known_stats()` are placeholders until the game
   is mapped. Keep them in config so they can change without code edits.
 - Save data goes through `fablex.cosave`, not files. Read it in `on_world_ready` or `on_load`:

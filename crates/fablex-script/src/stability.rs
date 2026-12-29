@@ -13,6 +13,9 @@ pub enum LuaApiStability {
     Stable,
     /// Game-facing surface designed against the mock game: shape may adjust until verified in Fable.
     Preview,
+    /// The game side is not written yet, so it does nothing in Fable. An ID table alone can't turn
+    /// it on: it needs a new FableExt release. The shape may change.
+    Experimental,
     /// Parked `0.x-experimental` RPG domain surface (returns `nil` on launch builds).
     Parked,
 }
@@ -24,6 +27,7 @@ impl LuaApiStability {
         match self {
             Self::Stable => "stable",
             Self::Preview => "preview",
+            Self::Experimental => "experimental",
             Self::Parked => "parked",
         }
     }
@@ -34,6 +38,7 @@ impl LuaApiStability {
         match self {
             Self::Stable => "Stable from launch",
             Self::Preview => "Preview until verified in game",
+            Self::Experimental => "Experimental: not in Fable yet",
             Self::Parked => "Parked (`0.x-experimental`)",
         }
     }
@@ -45,6 +50,9 @@ impl LuaApiStability {
             Self::Stable => None,
             Self::Preview => {
                 Some("--- Stability: Preview until verified in game (see stability policy).")
+            }
+            Self::Experimental => {
+                Some("--- Stability: Experimental, not in Fable yet (see stability policy).")
             }
             Self::Parked => {
                 Some("--- Stability: Parked (0.x-experimental; returns nil on launch builds).")
@@ -59,6 +67,8 @@ impl LuaApiStability {
 /// This table is the single source of truth for `#284`:
 /// - Game-independent namespaces are [`LuaApiStability::Stable`].
 /// - Game-facing namespaces are [`LuaApiStability::Preview`] until verified in Fable.
+/// - Namespaces and functions with no game side in this release are
+///   [`LuaApiStability::Experimental`].
 /// - `fablex.domains.*` is [`LuaApiStability::Parked`].
 #[must_use]
 pub fn namespace_stability(path: &str) -> LuaApiStability {
@@ -73,6 +83,19 @@ pub fn namespace_stability(path: &str) -> LuaApiStability {
         return LuaApiStability::Parked;
     }
 
+    // `ForzaTechBridge` has no actor, body, morph or new-item support, and these actuators are not
+    // among `gameplay_actuators`. Move an entry to the preview list when its game side is written.
+    const EXPERIMENTAL_PREFIXES: &[&str] = &[
+        "fablex.actors",
+        "fablex.tags",
+        "fablex.bodies",
+        "fablex.morphs",
+        "fablex.content",
+        "fablex.act.set_npc_attitude",
+        "fablex.act.play_stock_emote",
+        "fablex.act.register_interact_prompt",
+    ];
+
     const PREVIEW_PREFIXES: &[&str] = &[
         "fablex.player",
         "fablex.inventory",
@@ -80,24 +103,23 @@ pub fn namespace_stability(path: &str) -> LuaApiStability {
         "fablex.residents",
         "fablex.settlements",
         "fablex.world",
-        "fablex.actors",
-        "fablex.morphs",
-        "fablex.bodies",
         "fablex.leases",
-        "fablex.tags",
-        "fablex.content",
         "fablex.addr",
         "fablex.act",
         "fablex.ui",
         "fablex.input",
     ];
 
-    if PREVIEW_PREFIXES.iter().any(|prefix| {
-        path == *prefix
-            || path
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with('.'))
-    }) {
+    let under = |prefixes: &[&str]| {
+        prefixes.iter().any(|prefix| {
+            path.strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        })
+    };
+    if under(EXPERIMENTAL_PREFIXES) {
+        return LuaApiStability::Experimental;
+    }
+    if under(PREVIEW_PREFIXES) {
         return LuaApiStability::Preview;
     }
 
@@ -212,12 +234,8 @@ mod tests {
             "fablex.inventory.give",
             "fablex.stats.get",
             "fablex.world.get_time",
-            "fablex.actors.player",
-            "fablex.morphs.set",
-            "fablex.bodies.assign",
             "fablex.leases.acquire",
-            "fablex.tags.has",
-            "fablex.content.get",
+            "fablex.act.adjust_gold",
             "fablex.addr.hook",
             "fablex.act.apply",
             "fablex.ui.create_window",
@@ -228,6 +246,22 @@ mod tests {
                 namespace_stability(preview),
                 LuaApiStability::Preview,
                 "{preview}"
+            );
+        }
+        for experimental in [
+            "fablex.actors.player",
+            "fablex.tags.has",
+            "fablex.bodies.assign",
+            "fablex.morphs.set",
+            "fablex.content.get",
+            "fablex.act.set_npc_attitude",
+            "fablex.act.play_stock_emote",
+            "fablex.act.register_interact_prompt",
+        ] {
+            assert_eq!(
+                namespace_stability(experimental),
+                LuaApiStability::Experimental,
+                "{experimental}"
             );
         }
         assert_eq!(

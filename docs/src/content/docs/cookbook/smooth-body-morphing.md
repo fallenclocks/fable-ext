@@ -1,10 +1,10 @@
 ---
-title: "Smooth body morphing"
+title: "Smooth body morphing (experimental)"
 description: Make a character's body change gradually, the way the classic Fable games did with strength, weight, alignment and age. Declare morph channels, ship a body with matching shape keys, and drive the channels from Lua, Rust or C.
 ---
 
-:::caution[Engine side not live yet]
-Everything on this page works today in the mock game (`fablex run`) and is saved with the game. Making the engine draw the changed body has to wait until the game is out. Until then `fablex.morphs.set` returns `"not_applied_yet"` and `fablex.has("morphs.apply")` is false. A mod you write now will start working in the game when that capability turns on, without changes on your side. You can follow the progress in epic #212.
+:::caution[Experimental: not in Fable yet]
+Everything on this page works today in the mock game (`fablex run`) and is saved with the game. Making the engine draw the changed body is not written yet, and has to wait until the game is out (see [Experimental features](/reference/experimental/)). Until then `fablex.morphs.set` returns `"not_applied_yet"` and `fablex.has("morphs.apply")` is false. A mod you write now will start working in the game when that capability turns on, without changes on your side. You can follow the progress in epic #212.
 :::
 
 In the classic Fable games the hero's body followed how you played. It got more muscular as strength rose and heavier from eating, a little at a time. With FableExt a mod can do the same, and several mods can shape one body without fighting over it.

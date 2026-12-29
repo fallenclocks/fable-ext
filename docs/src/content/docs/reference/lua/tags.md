@@ -5,7 +5,11 @@ description: "Lua API reference for fablex.tags."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
-**Stability:** Preview until verified in game. Names, arguments and return values may still change once we have checked them in Fable, and the release notes will list every replacement (see the [stability policy](/reference/stability/)).
+**Stability:** Experimental.
+
+:::caution[Not in Fable yet]
+These functions only have a full effect in the mock game. The part that talks to Fable isn't written yet, so a mod for launch shouldn't depend on them. Names, arguments and return values may change. See [Experimental features](/reference/experimental/).
+:::
 
 Tags on actors and items, from `character/tags.json`. See [Character data](/reference/character-data/#lua-api).
 

@@ -30,13 +30,14 @@ These Lua namespaces touch the game and were designed against a mock before laun
 
 | Surface | Why it is in preview |
 | :--- | :--- |
-| Game-facing Lua API (`fablex.player`, `fablex.inventory`, `fablex.stats`, `fablex.world`, `fablex.residents`, `fablex.settlements`, `fablex.actors`, `fablex.morphs`, `fablex.bodies`, `fablex.leases`, `fablex.tags`, `fablex.content`, `fablex.addr`, `fablex.act`, `fablex.ui`, `fablex.input`) | Designed against the mock game before launch; names, arguments or return shapes may adjust once mapped to Fable's real engine structures. Every change to a preview function is called out in the release notes with its replacement. |
+| Game-facing Lua API (`fablex.player`, `fablex.inventory`, `fablex.stats`, `fablex.world`, `fablex.residents`, `fablex.settlements`, `fablex.leases`, `fablex.addr`, `fablex.act`, `fablex.ui`, `fablex.input`) | Designed against the mock game before launch; names, arguments or return shapes may adjust once mapped to Fable's real engine structures. Every change to a preview function is called out in the release notes with its replacement. |
 
 ## Experimental (may change before 1.0)
 
 | Surface | Why it is not frozen yet |
 | :--- | :--- |
 | Native plugin ABI (`fablex_sdk.h`, `abi_version`) | Checked only for mods that ship native plugin DLLs (`tiers.plugins`); Lua and data mods may omit `abi_version`. The host declares an inclusive supported ABI range (`FABLEX_ABI_MIN_MAJOR.FABLEX_ABI_MIN_MINOR`..=`FABLEX_ABI_MAJOR.FABLEX_ABI_MINOR`, currently `0.3..=0.3`) so moving to `1.0` can keep accepting plugins built for the last `0.x` ABI without forcing rebuilds. Out-of-range plugins fail with `FX-E108` stating whether to update the mod or update FableExt. New host functions are only ever appended to the end of the table, and the Rust SDK marks old functions with `#[deprecated]`. |
+| Lua functions with no game side yet (`fablex.actors`, `fablex.tags`, `fablex.bodies`, `fablex.morphs`, `fablex.content`, and `set_npc_attitude`, `play_stock_emote` and `register_interact_prompt` in `fablex.act`) | They do nothing in Fable yet, and they may change when we write the part that talks to the game. Changes are listed in the release notes. See [Experimental features](/reference/experimental/). |
 | RPG domains (`fablex.domains.*`, `required_domains`) | Parked until the game is mapped; see [RPG domains](/reference/rpg-domains/). |
 | Capability names other than the always-on ones (`core.interop`, `core.leases`, `cosave.actor`, `cosave.pairing`, `patch.set_if_default`, `pipeline.v1`, `actuator.show_toast`, `actuator.set_world_flag`) | They turn on as the game is mapped; see [capability flags](/reference/abi-sdk-lua/#capability-flags). |
 | Item, stat and address IDs | They name things in the game, so they come from the game build. See below. |

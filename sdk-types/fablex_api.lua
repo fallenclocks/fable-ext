@@ -261,19 +261,19 @@ function FablexEvents.emit(topic, payload) end
 local FablexActors = {}
 
 ---Read-only facts about a loaded actor, or nil when it is not loaded.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param actor FablexActorRef
 ---@return FablexActorFacts?
 function FablexActors.get(actor) end
 
 ---The player's facts (usable wherever an actor is expected), or nil before the player exists.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@return FablexActorFacts?
 function FablexActors.player() end
 
 ---Iterates loaded actors, optionally filtered. Each step gives the actor's facts, which
 ---can be passed wherever an actor is expected.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param filter? FablexActorFilter
 ---@return fun(): FablexActorFacts?
 function FablexActors.loaded(filter) end
@@ -287,25 +287,25 @@ function FablexActors.loaded(filter) end
 local FablexTags = {}
 
 ---Every tag the actor carries, built-in `core:` tags included.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param actor FablexActorRef
 ---@return string[]
 function FablexTags.of(actor) end
 
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param actor FablexActorRef
 ---@param tag string `<mod_id>:<name>`
 ---@return boolean
 function FablexTags.has(actor, tag) end
 
 ---Tags attached to an item ID.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param item_id string
 ---@return string[]
 function FablexTags.item(item_id) end
 
 ---Every tag any loaded mod defines.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@return FablexTagInfo[]
 function FablexTags.defined() end
 
@@ -330,12 +330,12 @@ function FablexTags.defined() end
 local FablexBodies = {}
 
 ---Every registered body package.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@return FablexBodyPackageInfo[]
 function FablexBodies.list() end
 
 ---Which body the actor has and why, or nil when it is not loaded.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param actor FablexActorRef
 ---@return FablexBodyDecision?
 function FablexBodies.get(actor) end
@@ -345,7 +345,7 @@ function FablexBodies.get(actor) end
 ---"not_applied_yet" (this game build has no `bodies.assign` capability yet), or
 ---nil and an `FX-E602`, `FX-I613` or `FX-E611` message.
 ---Also returns nil and a reason if this mod is disabled for the current save.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param actor FablexActorRef
 ---@param package string
 ---@param opts? {exclusive?: boolean}
@@ -355,7 +355,7 @@ function FablexBodies.assign(actor, package, opts) end
 
 ---Removes this mod's assignment. Returns true if there was one.
 ---Returns false without removing the assignment if this mod is disabled for the current save.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param actor FablexActorRef
 ---@return boolean
 function FablexBodies.clear(actor) end
@@ -382,7 +382,7 @@ local FablexMorphs = {}
 ---ready) or "not_applied_yet" (no `morphs.apply` capability yet; kept and saved), or
 ---nil and an error (`FX-E602`: undeclared channel; `FX-I613`: the player excluded the actor).
 ---If this mod is disabled for the current save, saved writes return nil and a reason.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param actor FablexActorRef
 ---@param channel string `<mod_id>:<name>` declared in some mod's character/morphs.json
 ---@param value number
@@ -392,7 +392,7 @@ local FablexMorphs = {}
 function FablexMorphs.set(actor, channel, value, opts) end
 
 ---This mod's own target on the channel (what it last set), or nil.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param actor FablexActorRef
 ---@param channel string
 ---@return number?
@@ -400,7 +400,7 @@ function FablexMorphs.set(actor, channel, value, opts) end
 function FablexMorphs.get(actor, channel) end
 
 ---The channel's composed value now: every mod, the body and the default, clamped.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param actor FablexActorRef
 ---@param channel string
 ---@return number?
@@ -410,7 +410,7 @@ function FablexMorphs.value(actor, channel) end
 ---Removes this mod's value on one channel, or on every channel when `channel` is nil,
 ---saved values included. Returns true if there was any.
 ---Returns nil and a reason if this mod is disabled for the current save.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param actor FablexActorRef
 ---@param channel? string
 ---@return boolean?
@@ -418,12 +418,12 @@ function FablexMorphs.value(actor, channel) end
 function FablexMorphs.clear(actor, channel) end
 
 ---Every channel declared by an installed mod.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@return FablexMorphChannelInfo[]
 function FablexMorphs.channels() end
 
 ---Per channel: the value, the default, the body's share and each mod's contribution.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param actor FablexActorRef
 ---@return table<string, table>
 function FablexMorphs.explain(actor) end
@@ -1457,25 +1457,25 @@ local FablexContent = {}
 ---@field ext table<string, any> Framework data, keyed "<framework>/<key>".
 
 ---Whether new items are created in the running game build (capability content.items).
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@return boolean
 function FablexContent.is_available() end
 
 ---The record with this full ID, or nil.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param id string
 ---@return FablexContentRecord|nil record
 function FablexContent.get(id) end
 
 ---Full IDs of loaded records, templates before the records that copy them.
 ---Filter keys: kind, mod, ext (records that carry that ext key).
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param filter? {kind?: string, mod?: string, ext?: string}
 ---@return string[]
 function FablexContent.list(filter) end
 
 ---One ext value of a record, or nil.
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param id string
 ---@param key string
 ---@return any
@@ -1621,7 +1621,7 @@ function FablexAct.spawn_item(item_id, count) end
 function FablexAct.modify_stat(stat_id, value) end
 
 ---Adjusts an NPC's attitude (`vanilla_state`).
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param npc_id string
 ---@param attitude number
 ---@return FablexActuatorOutcome
@@ -1635,7 +1635,7 @@ function FablexAct.set_npc_attitude(npc_id, attitude) end
 function FablexAct.show_toast(message, title) end
 
 ---Plays one of the game's own animations or emotes on an actor, by ID (`ephemeral`).
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param actor FablexActorRef
 ---@param emote_id string
 ---@return FablexActuatorOutcome
@@ -1656,7 +1656,7 @@ function FablexAct.set_world_flag(flag, value) end
 function FablexAct.get_world_flag(flag) end
 
 ---Shows an interaction prompt on a target. It isn't saved (`ephemeral`).
---- Stability: Preview until verified in game (see stability policy).
+--- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param target_id string
 ---@param label string
 ---@return FablexActuatorOutcome
