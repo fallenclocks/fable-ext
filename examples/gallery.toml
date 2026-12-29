@@ -12,6 +12,7 @@
 # build:    "cargo" | "cmake" | omitted (nothing to build)
 # with:     other example folders this one needs, loaded with it (omitted = none)
 # frames:   frames to run (omitted = 120), for a mod that waits for work on its own thread
+# experimental: true for a mod whose main feature does nothing in Fable yet (listed last)
 # level:    "Start here" | "Beginner" | "Intermediate"
 
 [[example]]
@@ -57,6 +58,7 @@ expect = ["Visit number 1", "total 15", "Three heartbeats"]
 
 [[example]]
 dir = "lua-npc-inspector"
+experimental = true
 title = "NPC Inspector"
 language = "Lua"
 level = "Intermediate"
@@ -66,6 +68,7 @@ expect = ["(world_ready) settlement=bowerstone"]
 
 [[example]]
 dir = "lua-muscle-morph"
+experimental = true
 title = "Muscle Morph"
 language = "Lua"
 level = "Intermediate"
@@ -76,6 +79,7 @@ expect = ["Muscle Morph loaded", "Muscle heading to 0.60", "Muscle on screen: 0.
 
 [[example]]
 dir = "hero-morph-unlocker"
+experimental = true
 title = "Hero Morph Unlocker"
 language = "Rust"
 level = "Intermediate"
@@ -94,6 +98,7 @@ teaches = ["patches", "multiply / add / set / upsert", "provenance tracing"]
 
 [[example]]
 dir = "new-item"
+experimental = true
 title = "Flame Sword"
 language = "Data"
 level = "Beginner"

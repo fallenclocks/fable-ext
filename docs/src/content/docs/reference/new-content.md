@@ -1,5 +1,5 @@
 ---
-title: "New items and files"
+title: "New items and files (experimental)"
 description: How mods add new items and new files next to the game's own, with namespaced IDs, stable engine numbers and conflict reports.
 ---
 
@@ -10,8 +10,8 @@ A mod can **add** things to the game as well as replace them, for example a new 
 - **Stable engine numbers** for those IDs, so reordering or adding mods never breaks a save.
 - **Conflict reports** in `fablex check`, which MO2 and Vortex show.
 
-:::caution[Waiting on the game]
-Until we have mapped the game's item table, new items are checked, listed by `fablex.content` and created in the mock game (`fablex run`), but not in the real game. Capability `content.items` is off there and the runtime logs `FX-I247`. You can write and test your mod now, and its items will appear in the game once the table is mapped.
+:::caution[Experimental: not in Fable yet]
+Until we have mapped the game's item table, new items are checked, listed by `fablex.content` and created in the mock game (`fablex run`), but not in the real game. Capability `content.items` is off there and the runtime logs `FX-I247`. Creating them needs a new version of FableExt, so don't build a mod for launch on them (see [Experimental features](/reference/experimental/)).
 :::
 
 ## Mod layout

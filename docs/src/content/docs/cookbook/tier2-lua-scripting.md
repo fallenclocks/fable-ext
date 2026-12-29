@@ -36,18 +36,6 @@ local bonus_gold = fablex.config.get("bounty_bonus", 50)
 function on_world_ready()
   local count = fablex.cosave.get("bounties_completed") or 0
   fablex.log.info("Loaded bounty counter: " .. tostring(count))
-
-  -- Functions for quests are planned but don't work in any game version yet, so this
-  -- is nil today. Always check before you use it.
-  -- (This is not `fablex.world`, which is the in-game clock.)
-  local world_domain = fablex.domains.world
-  if not world_domain then
-    fablex.log.warn("Quest functions are not available in this game version.")
-    return
-  end
-  world_domain.on_quest_stage(function(ev)
-    fablex.log.info(ev.quest_id .. " reached stage " .. tostring(ev.new_stage))
-  end)
 end
 
 -- Events are how mods talk to each other. Any mod can send one, and any mod can listen.

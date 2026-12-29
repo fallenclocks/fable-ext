@@ -17,7 +17,6 @@ export const luaApiSidebar = {
     { label: 'fablex.act', slug: 'reference/lua/act' },
     { label: 'fablex.player', slug: 'reference/lua/player' },
     { label: 'fablex.inventory', slug: 'reference/lua/inventory' },
-    { label: 'fablex.content', slug: 'reference/lua/content' },
     { label: 'fablex.stats', slug: 'reference/lua/stats' },
     { label: 'fablex.residents', slug: 'reference/lua/residents' },
     { label: 'fablex.settlements', slug: 'reference/lua/settlements' },
@@ -26,6 +25,12 @@ export const luaApiSidebar = {
     { label: 'fablex.ui', slug: 'reference/lua/ui' },
     { label: 'fablex.input', slug: 'reference/lua/input' },
     { label: 'fablex.leases', slug: 'reference/lua/leases' },
+  ],
+};
+export const luaApiExperimentalSidebar = {
+  label: 'Lua functions',
+  items: [
+    { label: 'fablex.content', slug: 'reference/lua/content' },
     { label: 'fablex.actors', slug: 'reference/lua/actors' },
     { label: 'fablex.tags', slug: 'reference/lua/tags' },
     { label: 'fablex.bodies', slug: 'reference/lua/bodies' },

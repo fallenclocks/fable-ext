@@ -95,6 +95,8 @@ fablex.log.info("modify_stat: " .. out.status)
 fablex.act.set_npc_attitude(npc_id, attitude) -> FablexActuatorOutcome
 ```
 
+**Experimental:** does nothing in Fable yet and returns `unavailable` there (see [Experimental features](/reference/experimental/)).
+
 Adjusts an NPC's attitude (`vanilla_state`).
 
 | Argument | Type | Notes |
@@ -134,6 +136,8 @@ fablex.log.info("show_toast: " .. out.status)
 ```text
 fablex.act.play_stock_emote(actor, emote_id) -> FablexActuatorOutcome
 ```
+
+**Experimental:** does nothing in Fable yet and returns `unavailable` there (see [Experimental features](/reference/experimental/)).
 
 Plays one of the game's own animations or emotes on an actor, by ID (`ephemeral`).
 
@@ -196,6 +200,8 @@ end
 ```text
 fablex.act.register_interact_prompt(target_id, label) -> FablexActuatorOutcome
 ```
+
+**Experimental:** does nothing in Fable yet and returns `unavailable` there (see [Experimental features](/reference/experimental/)).
 
 Shows an interaction prompt on a target. It isn't saved (`ephemeral`).
 

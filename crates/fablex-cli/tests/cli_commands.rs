@@ -875,6 +875,12 @@ fn cli_api_looks_up_functions_callbacks_and_types() {
     let one = fablex_ok(&["api", "set_health"]);
     assert!(one.starts_with("fablex.player.set_health(health)"), "{one}");
     assert!(one.contains("Parameters:") && one.contains("Returns:"));
+    assert!(!one.contains("Experimental"), "{one}");
+    let experimental = fablex_ok(&["api", "fablex.bodies.assign"]);
+    assert!(
+        experimental.contains("Experimental: does nothing in Fable yet"),
+        "{experimental}"
+    );
 
     let qualified = fablex_ok(&["api", "config.get"]);
     assert!(

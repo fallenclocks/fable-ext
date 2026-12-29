@@ -85,4 +85,6 @@ Each call:
 
 `AdjustGold` answers with what really happened: `result.applied` is the change and `result.balance` is what the player holds now. Taking 100 gold from a player who has 30 gives `applied = -30` and `balance = 0`, so check the balance first if your mod sells something.
 
+`SetNpcAttitude`, `PlayStockEmote` and `RegisterInteractPrompt` are [experimental](/reference/experimental/): they return `unavailable` in Fable, whatever the ID table has.
+
 `AdjustGold`, `SpawnItem` and `ModifyStat` turn on by themselves when the ID table has the [gameplay recipes](/reference/address-library/#gameplay-recipes) they need.

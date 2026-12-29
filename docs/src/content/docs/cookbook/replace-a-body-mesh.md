@@ -43,28 +43,17 @@ Two body replacers can't both own the same file. If you need sole ownership, dec
 fablex check ./FableExtMods
 ```
 
-## 4. Materials and morphs
+## 4. Materials
 
-Your replacement may need matching material and texture files, which you ship the same way under `assets/`. Per-actor bodies (see section 5 and [Character data](/reference/character-data/)) and morph channels (see [Smooth body morphing](/cookbook/smooth-body-morphing/)) work in the mock game. Attachments are still planned in [Character extension points](/architecture/character-extension-points/). The older character domain also has morph weights and wardrobe slots, but it is parked (issue #12) and won't be part of the launch. Do not build a body replacer on `fablex.domains.character`, which the [RPG recipes](/cookbook/rpg-recipes/) page documents as `0.x-experimental` only.
+Your replacement may need matching material and texture files, which you ship the same way under `assets/`.
 
-## 5. Per-actor bodies (works on the mock only)
-
-Whole-file replacement changes every actor that uses the file. To give different actors different bodies, ship a **body package** instead. Declare a body family and package in `character/bodies.json`, keep the mesh outside `assets/`, and add distribution rules or call `fablex.bodies.assign` from Lua. FableExt serves each package at its own path, picks a package for each actor when its model is ready, and keeps the vanilla body when the outfit does not fit (`FX-W604`).
-
-This runs in `fablex check`, `fablex run` and the mock today. On the real game it waits for the `bodies.assign` capability. Until then, assignments are stored and reported as `"not_applied_yet"`. The full format and rules are in [Character data](/reference/character-data/).
-
-```bash
-fablex check ./FableExtMods --explain-template guard
-```
-
-## 6. Packaging and content rules
+## 5. Packaging and content rules
 
 Package for Nexus following [Publish your mod on Nexus](/getting-started/mo2-and-nexus/). If your mod contains adult content, tag it as Nexus Mods' current adult content policy asks, and check those rules before you upload. See [Rules for mods built on these hooks](/architecture/character-extension-points/#rules-for-mods-built-on-these-hooks) for a summary.
 
 ## What to expect next
 
 - Real asset paths and format notes once the game can be inspected.
-- Per-actor body packages on the real game, once `bodies.assign` is mapped.
 - A tested end-to-end example.
 
-Until then, a body replacer is a Tier 1 file override.
+A replaced file changes every character that uses it. Giving each character a different body, and changing a body's shape while you play, are [experimental](/reference/experimental/) and do nothing in Fable yet.

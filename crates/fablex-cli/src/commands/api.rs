@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 
 use fablex_script::api_json::{LuaAlias, LuaCallback, LuaClass, LuaFunction};
-use fablex_script::{lua_api, LuaApi};
+use fablex_script::{lua_api, LuaApi, LuaApiStability};
 use serde::Serialize;
 
 use crate::cli::ApiArgs;
@@ -128,6 +128,12 @@ fn detail(h: &Hit<'_>) -> String {
     match h {
         Hit::Function(f) => {
             let _ = writeln!(out, "{}", f.signature);
+            if f.stability == LuaApiStability::Experimental.as_str() {
+                let _ = writeln!(
+                    out,
+                    "\nExperimental: does nothing in Fable yet, only in the mock game."
+                );
+            }
             if !f.description.is_empty() {
                 let _ = writeln!(out, "\n{}", f.description);
             }

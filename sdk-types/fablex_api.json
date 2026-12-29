@@ -453,7 +453,7 @@
       "path": "fablex.actors.get",
       "signature": "fablex.actors.get(actor)",
       "description": "Read-only facts about a loaded actor, or nil when it is not loaded.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "actor",
@@ -474,7 +474,7 @@
       "path": "fablex.actors.player",
       "signature": "fablex.actors.player()",
       "description": "The player's facts (usable wherever an actor is expected), or nil before the player exists.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [],
       "returns": [
         {
@@ -488,7 +488,7 @@
       "path": "fablex.actors.loaded",
       "signature": "fablex.actors.loaded(filter)",
       "description": "Iterates loaded actors, optionally filtered. Each step gives the actor's facts, which can be passed wherever an actor is expected.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "filter",
@@ -509,7 +509,7 @@
       "path": "fablex.tags.of",
       "signature": "fablex.tags.of(actor)",
       "description": "Every tag the actor carries, built-in `core:` tags included.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "actor",
@@ -530,7 +530,7 @@
       "path": "fablex.tags.has",
       "signature": "fablex.tags.has(actor, tag)",
       "description": "",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "actor",
@@ -557,7 +557,7 @@
       "path": "fablex.tags.item",
       "signature": "fablex.tags.item(item_id)",
       "description": "Tags attached to an item ID.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "item_id",
@@ -578,7 +578,7 @@
       "path": "fablex.tags.defined",
       "signature": "fablex.tags.defined()",
       "description": "Every tag any loaded mod defines.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [],
       "returns": [
         {
@@ -592,7 +592,7 @@
       "path": "fablex.bodies.list",
       "signature": "fablex.bodies.list()",
       "description": "Every registered body package.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [],
       "returns": [
         {
@@ -606,7 +606,7 @@
       "path": "fablex.bodies.get",
       "signature": "fablex.bodies.get(actor)",
       "description": "Which body the actor has and why, or nil when it is not loaded.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "actor",
@@ -627,7 +627,7 @@
       "path": "fablex.bodies.assign",
       "signature": "fablex.bodies.assign(actor, package, opts)",
       "description": "Assigns a body package to one actor, stored in this mod's per-actor co-save. Returns \"applied\", \"pending\" (applied when the actor's model is ready) or \"not_applied_yet\" (this game build has no `bodies.assign` capability yet), or nil and an `FX-E602`, `FX-I613` or `FX-E611` message. Also returns nil and a reason if this mod is disabled for the current save.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "actor",
@@ -665,7 +665,7 @@
       "path": "fablex.bodies.clear",
       "signature": "fablex.bodies.clear(actor)",
       "description": "Removes this mod's assignment. Returns true if there was one. Returns false without removing the assignment if this mod is disabled for the current save.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "actor",
@@ -686,7 +686,7 @@
       "path": "fablex.morphs.set",
       "signature": "fablex.morphs.set(actor, channel, value, opts)",
       "description": "Sets this mod's value on a morph channel of an actor. Every mod's value is added to the channel default and the body's shape defaults, then clamped to the channel range. Returns \"applied\", \"pending\" (the actor is not loaded; applied when its model is ready) or \"not_applied_yet\" (no `morphs.apply` capability yet; kept and saved), or nil and an error (`FX-E602`: undeclared channel; `FX-I613`: the player excluded the actor). If this mod is disabled for the current save, saved writes return nil and a reason.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "actor",
@@ -730,7 +730,7 @@
       "path": "fablex.morphs.get",
       "signature": "fablex.morphs.get(actor, channel)",
       "description": "This mod's own target on the channel (what it last set), or nil.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "actor",
@@ -762,7 +762,7 @@
       "path": "fablex.morphs.value",
       "signature": "fablex.morphs.value(actor, channel)",
       "description": "The channel's composed value now: every mod, the body and the default, clamped.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "actor",
@@ -794,7 +794,7 @@
       "path": "fablex.morphs.clear",
       "signature": "fablex.morphs.clear(actor, channel)",
       "description": "Removes this mod's value on one channel, or on every channel when `channel` is nil, saved values included. Returns true if there was any. Returns nil and a reason if this mod is disabled for the current save.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "actor",
@@ -826,7 +826,7 @@
       "path": "fablex.morphs.channels",
       "signature": "fablex.morphs.channels()",
       "description": "Every channel declared by an installed mod.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [],
       "returns": [
         {
@@ -840,7 +840,7 @@
       "path": "fablex.morphs.explain",
       "signature": "fablex.morphs.explain(actor)",
       "description": "Per channel: the value, the default, the body's share and each mod's contribution.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "actor",
@@ -2928,7 +2928,7 @@
       "path": "fablex.content.is_available",
       "signature": "fablex.content.is_available()",
       "description": "Whether new items are created in the running game build (capability content.items).",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [],
       "returns": [
         {
@@ -2942,7 +2942,7 @@
       "path": "fablex.content.get",
       "signature": "fablex.content.get(id)",
       "description": "The record with this full ID, or nil.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "id",
@@ -2963,7 +2963,7 @@
       "path": "fablex.content.list",
       "signature": "fablex.content.list(filter)",
       "description": "Full IDs of loaded records, templates before the records that copy them. Filter keys: kind, mod, ext (records that carry that ext key).",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "filter",
@@ -2984,7 +2984,7 @@
       "path": "fablex.content.ext",
       "signature": "fablex.content.ext(id, key)",
       "description": "One ext value of a record, or nil.",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "id",
@@ -3193,7 +3193,7 @@
       "path": "fablex.act.set_npc_attitude",
       "signature": "fablex.act.set_npc_attitude(npc_id, attitude)",
       "description": "Adjusts an NPC's attitude (`vanilla_state`).",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "npc_id",
@@ -3247,7 +3247,7 @@
       "path": "fablex.act.play_stock_emote",
       "signature": "fablex.act.play_stock_emote(actor, emote_id)",
       "description": "Plays one of the game's own animations or emotes on an actor, by ID (`ephemeral`).",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "actor",
@@ -3322,7 +3322,7 @@
       "path": "fablex.act.register_interact_prompt",
       "signature": "fablex.act.register_interact_prompt(target_id, label)",
       "description": "Shows an interaction prompt on a target. It isn't saved (`ephemeral`).",
-      "stability": "preview",
+      "stability": "experimental",
       "params": [
         {
           "name": "target_id",

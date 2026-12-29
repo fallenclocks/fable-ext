@@ -1,6 +1,6 @@
 // The docs sidebar. Shared by astro.config.mjs and the llms.txt pages, so both list the
 // same pages in the same order. Players first, then mod authors, then the internals.
-import { luaApiSidebar } from './lua-api-sidebar.mjs';
+import { luaApiExperimentalSidebar, luaApiSidebar } from './lua-api-sidebar.mjs';
 
 export const sidebar = [
   {
@@ -50,17 +50,14 @@ export const sidebar = [
   {
     label: 'Cookbook',
     items: [
+      { label: 'Write a cheat mod', slug: 'cookbook/write-a-cheat-mod' },
+      { label: 'Replace a body mesh (preview)', slug: 'cookbook/replace-a-body-mesh' },
       { label: 'Patches and replaced files (Tier 1)', slug: 'cookbook/tier1-patches-and-assets' },
       { label: 'Lua scripting (Tier 2)', slug: 'cookbook/tier2-lua-scripting' },
       { label: 'Native plugins in Rust and C++ (Tier 3)', slug: 'cookbook/tier3-native-plugins' },
       { label: 'Combine patches, Lua and Rust', slug: 'cookbook/combine-patches-lua-and-rust' },
-      { label: 'Write a cheat mod', slug: 'cookbook/write-a-cheat-mod' },
       { label: 'Expose a framework API', slug: 'cookbook/expose-a-framework-api' },
-      { label: 'Add a new item', slug: 'cookbook/add-a-new-item' },
-      { label: 'Replace a body mesh (preview)', slug: 'cookbook/replace-a-body-mesh' },
-      { label: 'Smooth body morphing', slug: 'cookbook/smooth-body-morphing' },
       { label: 'Permutation testing & repros', slug: 'cookbook/permutation-testing' },
-      { label: 'RPG domain recipes (parked)', slug: 'cookbook/rpg-recipes' },
     ],
   },
   luaApiSidebar,
@@ -71,12 +68,8 @@ export const sidebar = [
         label: 'Mod files',
         items: [
           { label: 'JSON schemas', slug: 'reference/schemas' },
-          { label: 'New items and files', slug: 'reference/new-content' },
           { label: 'Settings description (config.ui.toml)', slug: 'reference/settings-schema' },
-          { label: 'Character data (tags, rules, bodies)', slug: 'reference/character-data' },
           { label: 'Binary XML (.bxml) format', slug: 'reference/bxml-format' },
-          { label: 'Spatial deltas (draft)', slug: 'reference/spatial-deltas' },
-          { label: 'Quest graphs (draft)', slug: 'reference/quest-graphs' },
         ],
       },
       {
@@ -97,7 +90,6 @@ export const sidebar = [
           { label: 'Address library & hooks', slug: 'reference/address-library' },
           { label: 'Actor control leases', slug: 'reference/leases' },
           { label: 'Runtime boot & config', slug: 'reference/runtime-config' },
-          { label: 'RPG domains (0.x-experimental)', slug: 'reference/rpg-domains' },
         ],
       },
       {
@@ -118,6 +110,24 @@ export const sidebar = [
           { label: 'Code signing policy', slug: 'reference/code-signing-policy' },
         ],
       },
+    ],
+  },
+  {
+    // Features with no game side yet. They run in the mock game and do nothing in Fable, so they
+    // stay out of the sections above. Move a page back when its feature works in the game.
+    label: 'Experimental (not in Fable yet)',
+    collapsed: true,
+    items: [
+      { label: 'What is experimental?', slug: 'reference/experimental' },
+      { label: 'Add a new item', slug: 'cookbook/add-a-new-item' },
+      { label: 'New items and files', slug: 'reference/new-content' },
+      { label: 'Smooth body morphing', slug: 'cookbook/smooth-body-morphing' },
+      { label: 'Character data (tags, rules, bodies)', slug: 'reference/character-data' },
+      { label: 'Quest graphs (draft)', slug: 'reference/quest-graphs' },
+      { label: 'Spatial deltas (draft)', slug: 'reference/spatial-deltas' },
+      { label: 'RPG domains (parked)', slug: 'reference/rpg-domains' },
+      { label: 'RPG domain recipes (parked)', slug: 'cookbook/rpg-recipes' },
+      luaApiExperimentalSidebar,
     ],
   },
   {

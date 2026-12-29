@@ -1,9 +1,13 @@
 ---
-title: "Add a new item"
+title: "Add a new item (experimental)"
 description: Add a brand-new sword next to the game's own, give it a new icon, tag it for loot frameworks, and hand one to the player from Lua.
 ---
 
-This recipe builds the [Flame Sword example](https://github.com/fallenclocks/fable-ext/tree/main/examples/new-item), a new item that copies the iron sword, has its own icon, and is given to the player when the world loads. It runs in the mock game today. In the real game it starts working once the item table is mapped (see [New items and files](/reference/new-content/)).
+:::caution[Experimental: not in Fable yet]
+New items work in the mock game only. In Fable, FableExt reads your item and doesn't create it, so don't build a mod for launch on this recipe. See [Experimental features](/reference/experimental/).
+:::
+
+This recipe builds the [Flame Sword example](https://github.com/fallenclocks/fable-ext/tree/main/examples/new-item), a new item that copies the iron sword, has its own icon, and is given to the player when the world loads. The file format is described in [New items and files](/reference/new-content/).
 
 ## 1. The manifest
 

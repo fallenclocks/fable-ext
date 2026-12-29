@@ -34,10 +34,11 @@ This part updates by itself. When a Fable patch comes out, our patch-day tools o
 | Calling and hooking game functions | Partly tested in a real game | Native mods hooked a function and Lua mods called one in Cyberpunk 2077. Lua hooks have only run in a small DirectX 12 test program. Fable's functions can only be listed once the game is out. |
 | Safe start | Tested without the game | Start without mods, skip native plugins after two failed starts, and check the install with `fablex doctor`. |
 | Data patches | Tested without the game | Several mods can change the same game table, and the result does not depend on load order unless two mods set the same value. This covers `.bxml`, binary `.xml` and `.str` files that are loose or in plain `.zip` archives. Encrypted tables can't be patched, and `.slt` databases can only be replaced whole, unless the experimental `[database] live_patches` setting is on. We don't know yet which of these Fable uses. |
+| Replacing files (textures, models, bodies) | Tested without the game | Your file is used when the game opens the original as a loose file. Most big games keep some files inside archives, and we can't tell which ones Fable does that with, or how to replace those, until the game is out. |
+| Settings menu | Tested without the game | Each mod's settings show up on a page in the overlay, opened with F10. The overlay itself has been tested in a real game. |
 | Mod save data | Tested without the game | Each mod's data is kept next to the game save, and a failed save leaves the previous data untouched. |
-| New items | Tested without the game | Item IDs stay the same between saves. The items don't appear in the game yet. |
-| Player, inventory and stats | Waiting for the game | The Lua functions work in the mock game. In Fable, each one starts working when the ID table has an entry for it. |
-| Changing bodies, quests and the world | Waiting for the game | Mods can ship the files today. Fable does not use them until the functions behind them are found. |
+| Player, inventory, stats and the game clock | Waiting for the game | The Lua functions work in the mock game. In Fable, each one starts working when the ID table has an entry for it. |
+| New items, a different body for each character, body shapes, quests and world changes | Experimental | They run in the mock game and do nothing in Fable yet. See [Experimental features](/reference/experimental/). |
 
 ## Notices
 

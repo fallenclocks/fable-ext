@@ -1,10 +1,10 @@
 ---
-title: Character data (tags, rules, body packages)
+title: Character data (experimental)
 description: Shared character tags, conditions, the player's exclusion list, body families and packages, distribution rules, actor events with filters, and how to find out why an actor looks the way it does.
 ---
 
-:::caution[Runs on the mock today]
-Everything on this page works in `fablex check`, `fablex run` and the test suite against the mock game. In the real game, actor identity, actor events and per-actor body assignment each turn on with a capability flag once we have found them in Early Access (`actors.identity`, `actors.enumerate`, `actors.events`, `bodies.assign`). Until then a body assignment is recorded in the co-save and reported as `"not_applied_yet"`, and it takes effect once the capability is there. Check with `fablex.has("bodies.assign")`.
+:::caution[Experimental: not in Fable yet]
+Everything on this page works in `fablex check`, `fablex run` and the test suite against the mock game. In the real game, actor identity, actor events and per-actor body assignment each turn on with a capability flag once we have found them in Early Access (`actors.identity`, `actors.enumerate`, `actors.events`, `bodies.assign`). Until then a body assignment is recorded in the co-save and reported as `"not_applied_yet"`, and it takes effect once the capability is there. Check with `fablex.has("bodies.assign")`. See [Experimental features](/reference/experimental/).
 :::
 
 This page covers the files a mod ships in `character/`, the rules FableExt evaluates when an actor loads, and the Lua API for both. (It is the data side of tier A in [Character extension points](/architecture/character-extension-points/).) FableExt ships no bodies and no rules of its own. In these docs, a body package is any replacement body mesh, whatever it is for.

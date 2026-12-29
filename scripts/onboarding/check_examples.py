@@ -290,6 +290,28 @@ def check_assistant_loop(fablex: Path, lua_mod: Path) -> None:
     print(f"  ok: lookup, run --json, and explain {fx}", flush=True)
 
 
+def gallery_entry(e: dict) -> list[str]:
+    url = f"{GITHUB_TREE}/{e['dir']}"
+    meta = f"**{e['level']}** · [`examples/{e['dir']}`]({url})"
+    if e.get("tutorial"):
+        meta += f" · [Tutorial]({e['tutorial']})"
+    out = [f"### {e['title']}", "", meta, "", e["summary"], ""]
+    if e.get("teaches"):
+        out += ["Shows: " + ", ".join(f"`{t}`" for t in e["teaches"]) + ".", ""]
+    frames = f" --frames {e['frames']}" if e.get("frames") else ""
+    if e.get("build") == "cargo":
+        out += ["```bash", f"cargo build --manifest-path examples/{e['dir']}/Cargo.toml",
+                f"fablex run examples/{e['dir']}{frames}", "```", ""]
+    elif e.get("build") == "cmake":
+        out += ["```bash", f"cmake -S examples/{e['dir']} -B examples/{e['dir']}/build",
+                f"cmake --build examples/{e['dir']}/build", f"fablex run examples/{e['dir']}",
+                "```", ""]
+    elif e.get("with"):
+        folders = " ".join(f"examples/{d}" for d in [*e["with"], e["dir"]])
+        out += ["```bash", f"fablex run {folders}", "```", ""]
+    return out
+
+
 def gallery_markdown(entries: list[dict]) -> str:
     out = [
         "---",
@@ -310,33 +332,23 @@ def gallery_markdown(entries: list[dict]) -> str:
         "```",
         "",
     ]
+    ready = [e for e in entries if not e.get("experimental")]
     for lang in LANGUAGES:
-        group = [e for e in entries if e["language"] == lang]
+        group = [e for e in ready if e["language"] == lang]
         if not group:
             continue
         heading = {"Data": "Patches and assets (no code)",
                    "Mixed": "Patches, Lua and Rust in one mod"}.get(lang, lang)
         out += [f"## {heading}", ""]
         for e in group:
-            url = f"{GITHUB_TREE}/{e['dir']}"
-            out += [f"### {e['title']}", ""]
-            meta = f"**{e['level']}** · [`examples/{e['dir']}`]({url})"
-            if e.get("tutorial"):
-                meta += f" · [Tutorial]({e['tutorial']})"
-            out += [meta, "", e["summary"], ""]
-            if e.get("teaches"):
-                out += ["Shows: " + ", ".join(f"`{t}`" for t in e["teaches"]) + ".", ""]
-            frames = f" --frames {e['frames']}" if e.get("frames") else ""
-            if e.get("build") == "cargo":
-                out += ["```bash", f"cargo build --manifest-path examples/{e['dir']}/Cargo.toml",
-                        f"fablex run examples/{e['dir']}{frames}", "```", ""]
-            elif e.get("build") == "cmake":
-                out += ["```bash", f"cmake -S examples/{e['dir']} -B examples/{e['dir']}/build",
-                        f"cmake --build examples/{e['dir']}/build", f"fablex run examples/{e['dir']}",
-                        "```", ""]
-            elif e.get("with"):
-                folders = " ".join(f"examples/{d}" for d in [*e["with"], e["dir"]])
-                out += ["```bash", f"fablex run {folders}", "```", ""]
+            out += gallery_entry(e)
+    experimental = [e for e in entries if e.get("experimental")]
+    if experimental:
+        out += ["## Experimental (not in Fable yet)", "",
+                "These mods run in the mock game, but the features they show do nothing in Fable yet.",
+                "See [Experimental features](/reference/experimental/) before you copy one.", ""]
+        for e in experimental:
+            out += gallery_entry(e)
     out += [
         "## Add your example",
         "",

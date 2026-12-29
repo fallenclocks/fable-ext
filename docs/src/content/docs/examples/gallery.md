@@ -33,22 +33,6 @@ One-shot and repeating timers, a frame task that spreads work over frames, and a
 
 Shows: `fablex.after`, `fablex.every`, `fablex.task`, `fablex.cosave`, `on_save`.
 
-### NPC Inspector
-
-**Intermediate** · [`examples/lua-npc-inspector`](https://github.com/fallenclocks/fable-ext/tree/main/examples/lua-npc-inspector)
-
-Reads NPC relationship and settlement state and reacts to menu events, checking each RPG domain before using it.
-
-Shows: `checking a domain before use`, `fablex.events`, `world_ready hook`.
-
-### Muscle Morph
-
-**Intermediate** · [`examples/lua-muscle-morph`](https://github.com/fallenclocks/fable-ext/tree/main/examples/lua-muscle-morph) · [Tutorial](/cookbook/smooth-body-morphing/)
-
-The hero grows more muscular as strength rises, changing smoothly over time like the classic Fable games. Declares a morph channel and keeps the value with the save.
-
-Shows: `character/morphs.json`, `fablex.morphs`, `fablex.actors.player`, `fablex.stats`.
-
 ### Guild HUD Toolkit
 
 **Intermediate** · [`examples/guild-hud-toolkit`](https://github.com/fallenclocks/fable-ext/tree/main/examples/guild-hud-toolkit)
@@ -92,19 +76,6 @@ cargo build --manifest-path examples/first-rust-mod/Cargo.toml
 fablex run examples/first-rust-mod
 ```
 
-### Hero Morph Unlocker
-
-**Intermediate** · [`examples/hero-morph-unlocker`](https://github.com/fallenclocks/fable-ext/tree/main/examples/hero-morph-unlocker)
-
-Sets hero morph weights and registers a wardrobe item through the Character domain, and keeps working when the game build does not offer that domain (RPG domains are parked for launch).
-
-Shows: `domain queries`, `graceful fallback`, `MockEngineBridge tests`.
-
-```bash
-cargo build --manifest-path examples/hero-morph-unlocker/Cargo.toml
-fablex run examples/hero-morph-unlocker
-```
-
 ## C++
 
 ### Milestone Herald
@@ -131,14 +102,6 @@ Changes shop prices with a composable patch instead of replacing the game file, 
 
 Shows: `patches`, `multiply / add / set / upsert`, `provenance tracing`.
 
-### Flame Sword
-
-**Beginner** · [`examples/new-item`](https://github.com/fallenclocks/fable-ext/tree/main/examples/new-item) · [Tutorial](/cookbook/add-a-new-item/)
-
-Adds a brand-new sword next to the originals (content/*.json and new_assets/) and gives one to the player.
-
-Shows: `content/*.json`, `new_assets/`, `fablex.content`, `ext keys`.
-
 ## Patches, Lua and Rust in one mod
 
 ### Market Day
@@ -153,6 +116,48 @@ Shows: `patches + scripts + plugins`, `calling Rust from Lua`, `events between L
 cargo build --manifest-path examples/market-day/Cargo.toml
 fablex run examples/market-day --frames 20000
 ```
+
+## Experimental (not in Fable yet)
+
+These mods run in the mock game, but the features they show do nothing in Fable yet.
+See [Experimental features](/reference/experimental/) before you copy one.
+
+### NPC Inspector
+
+**Intermediate** · [`examples/lua-npc-inspector`](https://github.com/fallenclocks/fable-ext/tree/main/examples/lua-npc-inspector)
+
+Reads NPC relationship and settlement state and reacts to menu events, checking each RPG domain before using it.
+
+Shows: `checking a domain before use`, `fablex.events`, `world_ready hook`.
+
+### Muscle Morph
+
+**Intermediate** · [`examples/lua-muscle-morph`](https://github.com/fallenclocks/fable-ext/tree/main/examples/lua-muscle-morph) · [Tutorial](/cookbook/smooth-body-morphing/)
+
+The hero grows more muscular as strength rises, changing smoothly over time like the classic Fable games. Declares a morph channel and keeps the value with the save.
+
+Shows: `character/morphs.json`, `fablex.morphs`, `fablex.actors.player`, `fablex.stats`.
+
+### Hero Morph Unlocker
+
+**Intermediate** · [`examples/hero-morph-unlocker`](https://github.com/fallenclocks/fable-ext/tree/main/examples/hero-morph-unlocker)
+
+Sets hero morph weights and registers a wardrobe item through the Character domain, and keeps working when the game build does not offer that domain (RPG domains are parked for launch).
+
+Shows: `domain queries`, `graceful fallback`, `MockEngineBridge tests`.
+
+```bash
+cargo build --manifest-path examples/hero-morph-unlocker/Cargo.toml
+fablex run examples/hero-morph-unlocker
+```
+
+### Flame Sword
+
+**Beginner** · [`examples/new-item`](https://github.com/fallenclocks/fable-ext/tree/main/examples/new-item) · [Tutorial](/cookbook/add-a-new-item/)
+
+Adds a brand-new sword next to the originals (content/*.json and new_assets/) and gives one to the player.
+
+Shows: `content/*.json`, `new_assets/`, `fablex.content`, `ext keys`.
 
 ## Add your example
 

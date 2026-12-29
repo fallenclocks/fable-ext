@@ -6,7 +6,7 @@ description: How one mod at a time gets control of an actor, the camera, input o
 When two mods move the same NPC, or both take the camera, they break each other, and players often blame the wrong mod. A **lease** prevents that. While one mod holds it, another mod that asks for the same thing is refused, and the refusal says who holds it and why (the holder's tag). Leases are not saved, so they end at the latest when a save loads.
 
 :::note[What exists today]
-Leases, refusals and automatic release work on every build (capability `core.leases`). Two kinds have an effect in the game, `ai_pause` and `equipment_hide`. The mock game (`fablex run`) records them, and in the real game they turn on with their capability flags once we have found the functions they need. Cutscene takeover will follow once we know where the game starts a cutscene.
+Leases, refusals and automatic release work on every build (capability `core.leases`). Two kinds have an effect in the game, `ai_pause` and `equipment_hide`. The mock game (`fablex run`) records them, and in the real game they are [experimental](/reference/experimental/) and stay off until we have written the part that talks to the game. Cutscene takeover will follow once we know where the game starts a cutscene.
 :::
 
 ## Kinds
