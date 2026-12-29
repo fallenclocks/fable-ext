@@ -36,6 +36,7 @@
       "root": "world.population",
       "need": "should",
       "list": "residents",
+      "moves": true,
       "not": [
         "component",
         "data",
@@ -54,6 +55,7 @@
       "root": "world.settlements",
       "need": "should",
       "list": "settlements",
+      "moves": false,
       "not": [
         "component",
         "ui",
