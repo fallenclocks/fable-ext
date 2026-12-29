@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
@@ -46,6 +47,9 @@ pub const RUNNER_MOD_ID: &str = "fablex-selftest";
 pub const DEFAULT_PLAN_PATH: &str = "_selftest/plan.json";
 /// Results file relative to `FableExtMods/`.
 pub const RESULTS_RELATIVE_PATH: &str = "_runtime/selftest/results.jsonl";
+/// What the overlay and the input layer do right now, relative to `FableExtMods/`. Rewritten all
+/// the time for the script, which presses keys and looks here for what they did.
+pub const OVERLAY_STATE_RELATIVE_PATH: &str = "_runtime/selftest/overlay.json";
 /// Mod ID of the Lua test mod.
 pub const LUA_MOD_ID: &str = "fablex_selftest_lua";
 /// Mod ID of the native test plugin.
@@ -541,6 +545,8 @@ pub struct Plan {
     pub repeat: Option<u32>,
     /// `gameplay` only: seconds to wait for a loaded save (default 600).
     pub world_ready_seconds: Option<u64>,
+    /// Keep [`OVERLAY_STATE_RELATIVE_PATH`] up to date.
+    pub watch_overlay: bool,
     /// Frame budgets.
     pub budgets: Budgets,
 }
@@ -1473,6 +1479,10 @@ pub fn start(mods_dir: &Path, facts: &BootFacts) -> Option<String> {
         Ok(f) => f,
         Err(e) => return Some(format!("self-test results file unwritable: {e}")),
     };
+    if plan.watch_overlay {
+        WATCH_OVERLAY.store(true, Ordering::Release);
+        forzatech_bridge::overlay_seen::watch();
+    }
     let mut runner = Runner::new(plan, Sink::File(file), mods_dir.to_path_buf());
     runner.on_boot(facts);
     let msg = format!(
@@ -1505,6 +1515,58 @@ fn start_gameplay(mods_dir: &Path, results: &Path, plan: Plan, facts: &BootFacts
         Ok(count) => format!("gameplay tests running: {count} checks, nonce {nonce}"),
         Err(e) => format!("gameplay tests enabled but unusable: {e}"),
     }
+}
+
+static WATCH_OVERLAY: AtomicBool = AtomicBool::new(false);
+
+/// `true` when the plan asks for [`OVERLAY_STATE_RELATIVE_PATH`].
+#[must_use]
+pub fn watches_overlay() -> bool {
+    WATCH_OVERLAY.load(Ordering::Acquire)
+}
+
+/// Writes [`OVERLAY_STATE_RELATIVE_PATH`] about ten times a second.
+pub fn write_overlay_state(
+    mods_dir: &Path,
+    frame: u64,
+    open_windows: &[String],
+    input: forzatech_bridge::OverlayInputStatus,
+) {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|t| t.elapsed().as_millis() < 100) {
+        return;
+    }
+    *last = Some(Instant::now());
+    let seen = forzatech_bridge::overlay_seen::seen();
+    let console = crate::console_window::typed_state();
+    let echo = crate::console_window::snapshot_text()
+        .iter()
+        .rev()
+        .find_map(|l| l.strip_prefix("> ").map(str::to_owned));
+    let state = json!({
+        "frame": frame,
+        "attached": input.window_attached,
+        "open": open_windows,
+        "keyboard_taken": input.capture.keyboard,
+        "mouse_taken": input.capture.mouse,
+        "keys_to_game": input.keys_to_game,
+        "mouse_to_game": input.mouse_to_game,
+        "drawn": seen.frames,
+        "windows_drawn": seen.windows,
+        "width": seen.viewport[0],
+        "height": seen.viewport[1],
+        "hdr": seen.hdr,
+        "cut_off": seen.cut_off,
+        "notices": seen.notices,
+        "console_input": console.input,
+        "console_at_bottom": console.at_bottom,
+        "console_last_line": echo,
+    });
+    // The script reads this file at any moment: replace it whole.
+    let path = mods_dir.join(OVERLAY_STATE_RELATIVE_PATH);
+    let next = path.with_extension("next");
+    let _ = fs::write(&next, state.to_string()).and_then(|()| fs::rename(&next, &path));
 }
 
 /// `true` while a self-test run is active.

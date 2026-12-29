@@ -394,6 +394,20 @@ Check 'button: still held fails' ((Get-RightButtonResult ($took + $down + $up + 
 Check 'button: skipped without F7' ((Get-RightButtonResult ($down + $up)).Status -eq 'SKIP')
 Check 'button: skipped without a press' ((Get-RightButtonResult $took).Status -eq 'SKIP')
 
+# The overlay check asks only what the automatic checks did not settle.
+function Open([object[]]$done, [bool]$frameGen) {
+    $rows = @($done | ForEach-Object { [pscustomobject]@{ Id = $_[0]; Status = $_[1] } })
+    @(Get-OpenQuestions @{ FrameGenSetting = 'x'; HasFrameGen = $frameGen } $rows) | ForEach-Object { $_ } | ForEach-Object { $_[0] }
+}
+$auto = @('notice.mods_off', 'menu.f10', 'console.opens', 'console.typing', 'console.history', 'console.mouse', 'console.closes',
+    'display.resize', 'input.button_outside', 'overlay.on_screen', 'overlay.steady', 'overlay.after_minimise') | ForEach-Object { , @($_, 'PASS') }
+Check 'questions: all of them when nothing was checked' (@(Open @() $true).Count -eq 18)
+Check 'questions: only the settings of the game are left' ((@(Open $auto $true) -join ' ') -eq 'overlay.visible_fg_on overlay.game_ok_fg_on overlay.toggle_ok console.fg_on display.hdr display.upscaling')
+Check 'questions: none about frame generation without it' ((@(Open $auto $false) -join ' ') -eq 'display.hdr display.upscaling')
+$one = @($auto | Where-Object { $_[0] -ne 'console.mouse' })
+Check 'questions: a failed check is not asked again' (@(Open ($one + , @('console.mouse', 'FAIL')) $false) -notcontains 'console.mouse')
+Check 'questions: a check that could not run is asked' (@(Open ($one + , @('console.mouse', 'SKIP')) $false) -contains 'console.mouse')
+
 # The closing event counts only when the game closed by itself.
 $heard = '{"message":"self-test heard that the game closes"}'
 function Closing([string]$close, [string]$log) {

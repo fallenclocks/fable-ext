@@ -13,6 +13,7 @@ pub mod overlay_fonts;
 #[cfg(windows)]
 pub mod overlay_imgui;
 pub mod overlay_layout;
+pub mod overlay_seen;
 
 /// ImGui allows one context per process: tests that create one hold this lock.
 #[cfg(all(test, windows))]

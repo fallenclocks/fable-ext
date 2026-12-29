@@ -206,6 +206,14 @@ jobs:
             Write-Host "::endgroup::"
           }
 
+      - name: Use the overlay with keyboard and mouse in the WARP dummy DX12 host
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # The folder that the step above filled. The overlay check does the same in a real game.
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/selftest/overlay-input.ps1 -GameDir _selftest_ci_sledgehammer
+          if ($LASTEXITCODE -ne 0) { throw "the overlay input checks failed" }
+
       - name: Run the gameplay tests inside the WARP dummy DX12 host
         shell: pwsh
         run: |
@@ -359,7 +367,7 @@ jobs:
           Copy-Item tests/selftest/mods/* "$b/mods" -Recurse -Force
           New-Item -ItemType Directory -Force -Path "$b/mods/fablex_selftest_native/plugins" | Out-Null
           Copy-Item target/release/fablex_selftest_native.dll "$b/mods/fablex_selftest_native/plugins" -Force
-          Copy-Item scripts/selftest/selftest.ps1, scripts/selftest/recon.ps1, scripts/selftest/Run-Recon-Fable.cmd, scripts/selftest/Run-ReconDrill.cmd, scripts/selftest/ingame-report.ps1, scripts/selftest/screen-check.cs, scripts/selftest/Run-SelfTest.cmd, scripts/selftest/Run-OverlayCheck.cmd, scripts/selftest/Run-SelfTest-Fable.cmd, scripts/selftest/Run-OverlayCheck-Fable.cmd, scripts/selftest/Run-SelfTest-RDR2.cmd, scripts/selftest/Run-OverlayCheck-RDR2.cmd, scripts/selftest/Run-SelfTest-FH6.cmd, scripts/selftest/Run-OverlayCheck-FH6.cmd, scripts/selftest/README.txt $b -Force
+          Copy-Item scripts/selftest/selftest.ps1, scripts/selftest/recon.ps1, scripts/selftest/Run-Recon-Fable.cmd, scripts/selftest/Run-ReconDrill.cmd, scripts/selftest/ingame-report.ps1, scripts/selftest/screen-check.cs, scripts/selftest/input-driver.cs, scripts/selftest/Run-SelfTest.cmd, scripts/selftest/Run-OverlayCheck.cmd, scripts/selftest/Run-SelfTest-Fable.cmd, scripts/selftest/Run-OverlayCheck-Fable.cmd, scripts/selftest/Run-SelfTest-RDR2.cmd, scripts/selftest/Run-OverlayCheck-RDR2.cmd, scripts/selftest/Run-SelfTest-FH6.cmd, scripts/selftest/Run-OverlayCheck-FH6.cmd, scripts/selftest/README.txt $b -Force
           Copy-Item scripts/selftest/*-OwnRuntime.cmd $b -Force
           # Gameplay test mods, their check list and the ID table they test.
           Copy-Item scripts/selftest/Run-GameplayTests*.cmd $b -Force

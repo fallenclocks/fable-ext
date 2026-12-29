@@ -59,6 +59,16 @@ struct Shared {
     pending: Mutex<Vec<Pending>>,
     snapshot: Mutex<Arc<Snapshot>>,
     gen: AtomicU64,
+    typed: Mutex<TypedState>,
+}
+
+/// The console as the player last saw it, for the overlay check of the self-test.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TypedState {
+    /// The text in the input line.
+    pub input: String,
+    /// The log shows its newest line.
+    pub at_bottom: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -226,6 +236,12 @@ pub fn snapshot_text() -> Vec<String> {
         .collect()
 }
 
+/// The console as it was last drawn.
+#[must_use]
+pub fn typed_state() -> TypedState {
+    lock(&shared().typed).clone()
+}
+
 fn history(dir: HistoryDirection, current: &str) -> Option<String> {
     // Same thread as the tick in practice; never block the render thread if not.
     let mut guard = shared().console.try_lock().ok()?;
@@ -301,6 +317,7 @@ fn draw(ui: &mut dyn WidgetUi, st: &mut UiState) {
     let new_lines = snap.gen != st.seen_gen;
     st.seen_gen = snap.gen;
     let autoscroll = st.autoscroll;
+    let mut log_at_bottom = true;
     ui.child("##log", [0.0, -footer], true, &mut |ui| {
         if !attached {
             ui.text_wrapped(
@@ -310,6 +327,7 @@ fn draw(ui: &mut dyn WidgetUi, st: &mut UiState) {
             return;
         }
         let at_bottom = ui.is_scrolled_to_bottom();
+        log_at_bottom = at_bottom;
         let skip = snap.lines.len().saturating_sub(MAX_DRAWN_LINES);
         if skip > 0 || snap.dropped > 0 {
             ui.text_disabled(&format!(
@@ -358,6 +376,12 @@ fn draw(ui: &mut dyn WidgetUi, st: &mut UiState) {
         // ImGui drops focus on Enter; keep typing.
         st.focus_input = true;
         st.autoscroll = true;
+    }
+    if crate::selftest::watches_overlay() {
+        *lock(&s.typed) = TypedState {
+            input: st.input.clone(),
+            at_bottom: log_at_bottom,
+        };
     }
 }
 
