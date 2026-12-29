@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 690" role="img" aria-label="Mods sit on FableExt, FableExt sits on the Sledgehammer runtime, and that runs inside Fable.exe" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Arial, sans-serif" text-anchor="middle">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0B1220"/><stop offset="1" stop-color="#16283F"/></linearGradient>
+<marker id="a" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#93A3B8"/></marker></defs>
+<rect width="960" height="690" rx="18" fill="url(#bg)"/>
+<text x="40" y="42" font-size="18" fill="#93A3B8" text-anchor="start">Mods</text>
+<rect x="40" y="58" width="280" height="84" rx="6" fill="#1B2D45" stroke="#3A5270" stroke-width="1.5"/>
+<text x="180" y="94" font-size="21" font-weight="600" fill="#F3E6CB">Data and assets</text><text x="180" y="120" font-size="17" fill="#B9C6D6">patches, textures, meshes</text>
+<path d="M180 148V180" stroke="#93A3B8" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="340" y="58" width="280" height="84" rx="6" fill="#1B2D45" stroke="#3A5270" stroke-width="1.5"/>
+<text x="480" y="94" font-size="21" font-weight="600" fill="#F3E6CB">Lua scripts</text><text x="480" y="120" font-size="17" fill="#B9C6D6">reload while the game runs</text>
+<path d="M480 148V180" stroke="#93A3B8" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="640" y="58" width="280" height="84" rx="6" fill="#1B2D45" stroke="#3A5270" stroke-width="1.5"/>
+<text x="780" y="94" font-size="21" font-weight="600" fill="#F3E6CB">Rust and C++ plugins</text><text x="780" y="120" font-size="17" fill="#B9C6D6">DLLs built on a C ABI</text>
+<path d="M780 148V180" stroke="#93A3B8" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="24" y="190" width="912" height="258" rx="12" fill="none" stroke="#D9A441" stroke-width="2"/><text x="44" y="224" font-size="24" font-weight="700" fill="#D9A441" text-anchor="start">FableExt</text>
+<rect x="40" y="242" width="280" height="86" rx="6" fill="#D9A441"/>
+<text x="180" y="279" font-size="21" font-weight="600" fill="#0E1726">Load order and patches</text><text x="180" y="305" font-size="17" fill="#20304A">merges edits to the same file</text>
+<rect x="340" y="242" width="280" height="86" rx="6" fill="#CF9A3C"/>
+<text x="480" y="279" font-size="21" font-weight="600" fill="#0E1726">Lua 5.4 sandbox</text><text x="480" y="305" font-size="17" fill="#20304A">one per mod, with limits</text>
+<rect x="640" y="242" width="280" height="86" rx="6" fill="#DDAE52"/>
+<text x="780" y="279" font-size="21" font-weight="600" fill="#0E1726">Plugin loader</text><text x="780" y="305" font-size="17" fill="#20304A">crash reports name the mod</text>
+<rect x="40" y="340" width="280" height="86" rx="6" fill="#D9A441"/>
+<text x="180" y="377" font-size="21" font-weight="600" fill="#0E1726">Settings menu, console</text><text x="180" y="403" font-size="17" fill="#20304A">drawn over the game</text>
+<rect x="340" y="340" width="280" height="86" rx="6" fill="#35D0BA"/>
+<text x="480" y="377" font-size="21" font-weight="600" fill="#0E1726">ID table</text><text x="480" y="403" font-size="17" fill="#20304A">names to game addresses</text>
+<rect x="640" y="340" width="280" height="86" rx="6" fill="#DDAE52"/>
+<text x="780" y="377" font-size="21" font-weight="600" fill="#0E1726">Save data for mods</text><text x="780" y="403" font-size="17" fill="#20304A">one file per game save</text>
+<path d="M480 454V480" stroke="#93A3B8" stroke-width="2.5" marker-end="url(#a)"/><path d="M480 578V604" stroke="#93A3B8" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="24" y="490" width="912" height="82" rx="6" fill="#24405C" stroke="#4B6C8E" stroke-width="1.5"/>
+<text x="480" y="525" font-size="21" font-weight="600" fill="#F3E6CB">Sledgehammer, the shared runtime</text><text x="480" y="551" font-size="17" fill="#B9C6D6">loads FableExt, hooks functions, catches crashes, redirects file reads</text>
+<rect x="24" y="614" width="912" height="52" rx="6" fill="#0B1220" stroke="#3A5270" stroke-width="1.5"/><text x="480" y="647" font-size="21" font-weight="600" fill="#F3E6CB">Fable.exe on Steam</text></svg>
