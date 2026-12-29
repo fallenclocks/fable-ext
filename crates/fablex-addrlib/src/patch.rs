@@ -23,8 +23,9 @@
 
 use crate::error::with_fx_code;
 use crate::pe::PeImage;
+use crate::pinned;
 use crate::regen::NewBuild;
-use crate::table::IdTable;
+use crate::table::{IdKind, IdTable};
 
 pub use sledgehammer_discover::patch::{
     drill, Accept, ApplyPolicy, Baseline, DrillReport, DrillScore, PatchEntry, PatchOptions,
@@ -43,8 +44,9 @@ pub fn patch(
     old_image: Option<&PeImage<'_>>,
     options: &PatchOptions,
 ) -> Result<(IdTable, PatchReport), String> {
-    let (anchors, mut report) =
-        sledgehammer_discover::patch(&table.anchors(), build, new_image, old_image, options)?;
+    let (known, pinned) = pinned::split(table);
+    let (mut anchors, mut report) =
+        sledgehammer_discover::patch(&known, build, new_image, old_image, options)?;
     PATCH_REPORT_SCHEMA.clone_into(&mut report.schema);
     for entry in &mut report.ids {
         entry.attempts = std::mem::take(&mut entry.attempts)
@@ -52,6 +54,31 @@ pub fn patch(
             .map(with_fx_code)
             .collect();
     }
+    let baseline = report.baseline.as_ref().map(|b| b.exe_sha256.clone());
+    for (id, here, old_rva) in pinned.on(&build.exe_sha256, baseline.as_deref()) {
+        let status = if here.is_ok() {
+            PatchStatus::Unchanged
+        } else {
+            PatchStatus::Unresolved
+        };
+        *report.counts.entry(status).or_insert(0) += 1;
+        report.needs_attention += usize::from(status.needs_attention());
+        report.ids.push(PatchEntry {
+            id: id.clone(),
+            kind: IdKind::FieldOffset,
+            status,
+            old_rva,
+            new_rva: here.as_ref().ok().copied(),
+            signature: None,
+            checks: Vec::new(),
+            attempts: here.err().into_iter().collect(),
+            repair: None,
+            applied: None,
+            roads: None,
+        });
+    }
+    report.ids.sort_by(|a, b| a.id.cmp(&b.id));
+    pinned.join(&mut anchors);
     let updated = table.with_anchors(&anchors).map_err(|e| e.to_string())?;
     updated.validate().map_err(|e| e.to_string())?;
     Ok((updated, report))

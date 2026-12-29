@@ -189,7 +189,7 @@ fn audit(table: &super::IdTable, image: Option<&PeImage<'_>>, digest: Option<&st
     if !unchecked.is_empty() {
         for id in &unchecked {
             warnings.push(format!(
-                "{id}: mods can write through this field, but it has only one signature."
+                "{id}: mods can write through this field, but it has fewer than two different signatures."
             ));
         }
         blockers.push("Fields that mods can write need two different signatures.");
