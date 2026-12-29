@@ -492,9 +492,10 @@ The IDs above are made up. **`list`** is one of two kinds. `object` is a path as
 
 | Kind | For | Keys |
 | :-- | :-- | :-- |
-| `array` | One block of memory with an entry per record | `object`, `items` (a `ptr` field to the first entry), and either `count` (a whole number) or `end` (a `ptr` field just past the last entry). Entries are pointers to the records. Give `stride`, the size of one record in bytes, when the records themselves are in the block |
+| `array` | One block of memory with an entry per record | `object`, `items` (a `ptr` field to the first entry), and either `count` (a whole number) or `end` (a `ptr` field just past the last entry). Entries are pointers to the records. Give `stride`, the size of one record in bytes, when the records themselves are in the block. For a pool, also give `flags` and `free` |
 | `linked` | Records that point to the next one | `object`, `first` (a `ptr` field of the object) and `next` (a `ptr` field of the record) |
 
+- **A pool** is a block with a fixed number of places, and some are free. `count` is then the number of places. `flags` is a `ptr` field to a row of bytes, one for each place, and `free` is the bit that the byte of a free place has, for example `128`. A pool needs `stride` and `count`.
 - **`id`** is a whole-number field with the game's own ID. It must stay the same for the whole playthrough. `empty_id` is the ID of an unused entry, if the game has those.
 - **`fields`** are the values mods see. You choose the names. Use `name`, `job`, `trait`, `home`, `settlement`, `opinion` and `alive` for residents where they fit, so mods can rely on them. A name can have one dot: `reputation.generous` is `settlement.reputation.generous` in Lua.
 - **`path`** lists `ptr` fields to follow from the record first. `divide` works as in a gameplay recipe. `names` gives words to numbers.

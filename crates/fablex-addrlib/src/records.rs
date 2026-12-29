@@ -87,6 +87,13 @@ pub struct ArrayList {
     /// Without it, the array holds a pointer to each record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stride: Option<u32>,
+    /// For a pool, where `count` is the number of places and some are free: the `ptr` field
+    /// that points to a row of bytes, one for each place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flags: Option<String>,
+    /// The bit that the byte of a free place has, such as 128. Give it together with `flags`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free: Option<u8>,
 }
 
 /// A chain of records.
@@ -196,6 +203,7 @@ impl RecordList {
                 .chain(std::iter::once(&a.items))
                 .chain(&a.count)
                 .chain(&a.end)
+                .chain(&a.flags)
                 .collect(),
             Self::Linked(l) => l.object.iter().chain([&l.first, &l.next]).collect(),
         }
@@ -210,6 +218,15 @@ impl RecordList {
                     (Some(count), None) => check_whole(count, ids)?,
                     (None, Some(end)) => check_ptr(end, ids)?,
                     _ => return Err("the list needs either \"count\" or \"end\"".to_owned()),
+                }
+                match (&a.flags, a.free) {
+                    (None, None) => {}
+                    (Some(_), Some(0)) => return Err("\"free\" must be at least 1".to_owned()),
+                    (Some(_), Some(_)) if a.stride.is_none() || a.count.is_none() => {
+                        return Err("a pool needs \"stride\" and \"count\"".to_owned())
+                    }
+                    (Some(flags), Some(_)) => check_ptr(flags, ids)?,
+                    _ => return Err("\"flags\" and \"free\" go together".to_owned()),
                 }
                 match a.stride {
                     Some(s) if s == 0 || s > MAX_STRIDE => {
@@ -537,8 +554,20 @@ fn walk(addr: &dyn Addressing, list: &RecordList) -> Result<Vec<u64>, String> {
                     .checked_add(i as u64 * stride)
                     .ok_or_else(|| "the list runs past the end of memory".to_owned())
             };
+            // Which places of a pool are free.
+            let mut flags = vec![0u8; if a.flags.is_some() { count } else { 0 }];
+            if let Some(id) = &a.flags {
+                let row = int(addr, owner, id)? as u64;
+                memory
+                    .read(row, &mut flags)
+                    .map_err(|e| format!("'{id}' does not lead to {count} bytes: {e}"))?;
+            }
+            let free = a.free.unwrap_or_default();
             let mut out = Vec::with_capacity(count);
             for i in 0..count {
+                if flags.get(i).is_some_and(|flag| flag & free != 0) {
+                    continue;
+                }
                 let entry = at(i)?;
                 out.push(if a.stride.is_some() {
                     entry
