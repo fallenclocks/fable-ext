@@ -11,6 +11,9 @@ export default defineConfig({
       title: 'FableExt',
       description:
         'Open-source Fable (2027) modding framework, script extender and address library for PC (Steam), with Lua, Rust and C++ SDKs.',
+      // A PNG because Google Search doesn't list SVG among the favicon formats it accepts.
+      // Keep this address the same if the picture changes.
+      favicon: '/favicon-96x96.png',
       social: [
         {
           icon: 'github',
@@ -21,6 +24,7 @@ export default defineConfig({
       plugins: [starlightLinksValidator()],
       sidebar,
       head: [
+        { tag: 'link', attrs: { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' } },
         {
           tag: 'script',
           attrs: { type: 'application/ld+json' },
