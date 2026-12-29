@@ -14,6 +14,26 @@ Text to paste into FableExt's Nexus Mods page on release day (issue #66, epic #4
 | Permissions | Source available (link the repo). Asset use: "You may list FableExt as a requirement without asking"; no re-uploads of the runtime. |
 | Version | The release tag without the `v`, for example `0.1.0`. |
 
+## Images
+
+The images are in [`images/`](images). They're all original art in the logo's colors, with no pictures from the game.
+
+| Image | Size | Where it goes |
+| :--- | :--- | :--- |
+| `page-header.png` | 1300 × 372 | The page's header image. It has no words on purpose: Nexus prints the mod's name over the lower left and fades the bottom to black. |
+| `gallery-main.png` | 1920 × 1080 | The first image in the gallery, set as the main one. Nexus shows it in search results and mod lists. |
+| `header-*.png` (seven) | 2540 × 200 | The section headings in the description. Nexus shrinks them to fit the text, so they stay sharp on high-resolution screens. |
+
+`description.bbcode` has plain text headings, so the page works without the images. To add them:
+
+1. Paste the text and save the page as a draft.
+2. In the normal editor view (not `[BBCode]`), click at the start of a heading, drop in the image with the same name, then delete the text heading. Do this for all seven.
+3. Preview the page, then publish.
+
+Drop the files into Nexus's own editor instead of linking to GitHub or an image host. Vortex is being changed to show only description images stored on Nexus, and Imgur blocks visitors from the UK. If the editor won't take a dropped image, add it to the page's gallery and use its address in an `[img]` tag.
+
+Leave the install guide's headings as text. It's a list of steps, and people search it for the option they need.
+
 ## Files on the page
 
 Don't put `.exe` or `.cmd` files on the Nexus Mods **Files** tab. Nexus quarantines executables automatically and can hold an upload for 2–4 weeks, which would delay runtime updates and patch-day hotfixes. All player and mod-manager files are on this one `FableExt` Nexus page. Bundles with an `.exe` are on GitHub Releases and linked from the Description tab.
@@ -36,5 +56,5 @@ Paste the `SHA256SUMS.txt` lines for each uploaded file into its Nexus file desc
 - `install-guide.bbcode` recommends Fable Mod Manager and calls it an early test build. If a stable version is out by then, change that text here and on fablex.dev (search `docs/src/content/docs` for "test build" and "pre-alpha").
 - Remove any feature from the "For mod authors" list that doesn't work on the release build, especially mesh and texture replacement (#21, #23).
 - The console and the settings menu need the overlay, which is on by default. If the overlay check on Fable fails and the default is turned off for the release, change those two lines to say they are opt-in.
-- Screenshots: a banner at launch; real shots on release day (console, settings menu, MO2 check, a starter mod working).
+- Add real screenshots on release day, after `gallery-main.png`: the console, the settings menu, the MO2 check and a starter mod working.
 - Keep personal names out of the page. It is published from the FallenClocks account and signed "The FableExt maintainers".
