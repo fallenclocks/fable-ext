@@ -35,7 +35,7 @@ $rows = @()
 try {
     $results = "$mods/_runtime/selftest/results.jsonl"
     $until = (Get-Date).AddSeconds(90)
-    while (@(Read-JsonLines $results | Where-Object { $_.type -eq 'done' }).Count -eq 0) {
+    while (@((Read-JsonLines $results) | Where-Object { $_.type -eq 'done' }).Count -eq 0) {
         if ($game.HasExited -or (Get-Date) -gt $until) { throw 'the test game did not finish its own checks' }
         Start-Sleep -Milliseconds 500
     }
