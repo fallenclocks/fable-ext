@@ -7,10 +7,18 @@
 local SWORD = "flame-sword:flame_sword"
 
 local sword = fablex.content.get(SWORD)
-fablex.log.info(("Declared %s (copies %s, loot tier %s)"):format(
-  sword.name, sword.template, tostring(sword.ext["loot/tier"])))
+if sword then
+  fablex.log.info(("Declared %s (copies %s, loot tier %s)"):format(
+    sword.name, sword.template, tostring(sword.ext["loot/tier"])))
+else
+  -- FableExt leaves the item out when the game has no iron sword to copy.
+  fablex.log.warn("The Flame Sword was not created on this game build")
+end
 
 function on_world_ready()
+  if not sword then
+    return
+  end
   -- New items exist in the game only once FableExt has mapped its item table.
   if not (fablex.content.is_available() and fablex.inventory.is_available()) then
     fablex.log.warn("New items are not created on this game build yet")

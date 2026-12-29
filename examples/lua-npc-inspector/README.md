@@ -6,9 +6,9 @@ mods.
 
 **It only does its job in the mock game for now.** It uses the
 [RPG domains](https://fablex.dev/reference/rpg-domains/), which are on hold until the game has been
-mapped. In the real game FableExt reports `FX-E109` for this mod, because `manifest.json` lists two
-domains under `required_domains`. For a mod you plan to release, leave them out of the manifest and
-check for `nil` in the script.
+mapped. In the real game it still loads, logs a warning and carries on. Do the same in your own mods:
+check that a domain is there in the script, and don't list it under `required_domains` in
+`manifest.json`.
 
 ## Quick check in the mock game
 
@@ -19,7 +19,7 @@ fablex run examples/lua-npc-inspector
 ```
 
 The line to look for starts with `(world_ready) settlement=bowerstone`. To see what the script does
-when the domains are missing, add `--no-gameplay`.
+when the domains are missing, as in the real game today, add `--no-gameplay`.
 
 ## Settings
 

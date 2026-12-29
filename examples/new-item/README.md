@@ -19,7 +19,7 @@ Gave the player a Flame Sword (now 1)
 ## In the real game
 
 New items start working in the real game once its item table is mapped. Until then the sword isn't
-created. [New items and files](https://fablex.dev/reference/new-content/) explains what that depends
+created, and the script logs a warning. [New items and files](https://fablex.dev/reference/new-content/) explains what that depends
 on. When it's ready, try the mod with:
 
 ```bash
