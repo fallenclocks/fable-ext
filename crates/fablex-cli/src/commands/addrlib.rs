@@ -897,15 +897,6 @@ fn emit_field_into(
     Ok(())
 }
 
-/// The instruction whose displacement a `field_disp` signature reads.
-fn field_instruction(image: &PeImage<'_>, sig: &Signature) -> Option<Rva> {
-    let Signature::FieldDisp { offset, .. } = sig else {
-        return None;
-    };
-    let at = sig.code_anchor(image)?.ok()?;
-    at.0.checked_add_signed(*offset).map(Rva)
-}
-
 fn print_proposals(proposals: &[discover::Proposal], notes: &[String]) -> Result<(), String> {
     for p in proposals {
         println!(
@@ -1156,9 +1147,7 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
         let mut found = found.into_iter().map(|p| p.signature);
         let mut signatures: Vec<Signature> = found.by_ref().take(1).collect();
         if also.is_empty() {
-            if let Some((other, sig)) =
-                found.find_map(|sig| Some((field_instruction(&image, &sig)?, sig)))
-            {
+            if let Some((other, sig)) = found.find_map(|sig| Some((sig.field_site(&image)?, sig))) {
                 notes.push(format!(
                     "the second signature is from {other}, in the same function: check that it reads the same field. One from another function (--also) is a better check"
                 ));

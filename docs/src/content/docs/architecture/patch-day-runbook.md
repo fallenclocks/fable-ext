@@ -84,9 +84,9 @@ Don't promise players a date, in the notice or in replies. Never answer a report
 | :-- | :-- | :-- |
 | `unchanged`, `moved`, `added` | Signatures found it and every check passed. | None. |
 | `repaired` | Signatures broke; a repair was applied (`applied`: `auto` or `accepted`). | Glance at the new signatures in the diff. |
-| `suspect` | Signatures still match, but a check failed (signatures disagree, or not a function start). The recorded RVA is probably wrong. | Accept a candidate, or leave it out. |
+| `suspect` | Signatures still match, but a check failed (signatures disagree, not a function start, or other code has the field somewhere else). The recorded address or offset is probably wrong. | Accept a candidate, or leave it out. |
 | `needs_review` | Broken; candidates exist but none was clear enough. | Accept one, or leave it out. |
-| `unresolved` | Broken; no candidate. Every broken field offset ends up here, because repairs only look for functions and globals. | For a function, `fablex addrlib find --grep` with words from the ID's description. For a global, use `fablex addrlib find --globals <RVA>` on a function that uses it, then `--data <global>`. For a field, find an instruction that reads it on the new build and use `fablex addrlib find --rva <instruction> --field <offset>`. Add `--also <another instruction>` when mods can write it, or the table cannot be published. |
+| `unresolved` | Broken; no candidate. A field offset can only be repaired with `--old-exe`, from other code that uses the same object. | For a function, `fablex addrlib find --grep` with words from the ID's description. For a global, use `fablex addrlib find --globals <RVA>` on a function that uses it, then `--data <global>`. For a field, find an instruction that reads it on the new build and use `fablex addrlib find --rva <instruction> --field <offset>`. Add `--also <another instruction>` when mods can write it, or the table cannot be published. |
 
 Exit codes: 0 nothing needs review, 2 something does, anything else an error.
 
