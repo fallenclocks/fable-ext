@@ -1,7 +1,10 @@
 //! Regeneration diff tests on synthetic builds.
 
 use fablex_addrlib::testing::{sample_game, sample_table_json};
-use fablex_addrlib::{regenerate, DiffStatus, IdTable, NewBuild, PeImage, Rva};
+use fablex_addrlib::{
+    patch, regenerate, resolve, DiffStatus, IdTable, NewBuild, PatchOptions, PatchStatus, PeImage,
+    ResolveOptions, Rva,
+};
 
 const OLD: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const NEW: &str = "2222222222222222222222222222222222222222222222222222222222222222";
@@ -92,4 +95,69 @@ fn rejects_bad_hash() {
     )
     .unwrap_err();
     assert!(err.contains("SHA-256"));
+}
+
+/// The sample table, and a field that has only an offset on [`OLD`].
+fn with_a_pinned_field() -> IdTable {
+    let mut table: serde_json::Value = serde_json::from_str(sample_table_json()).unwrap();
+    table["ids"]["hero.age"] = serde_json::json!({
+        "kind": "field_offset", "signatures": [], "field": { "owner": "Hero", "type": "i32" },
+    });
+    table["builds"][OLD] = serde_json::json!({ "offsets": { "hero.age": "0x130" } });
+    IdTable::from_json(&table.to_string()).unwrap()
+}
+
+#[test]
+fn a_field_without_a_signature_keeps_its_offsets() {
+    let game = sample_game(0, false, false).builder.build_file();
+    let image = PeImage::from_file_bytes(&game).unwrap();
+    let table = with_a_pinned_field();
+
+    // The same build again: the scan cannot find it, and what is stored stays.
+    let (same, report) = regenerate(&table, &build(OLD, 100), &image).unwrap();
+    assert!(!report.has_broken(), "{report:#?}");
+    assert_eq!(report.count(DiffStatus::Unchanged), 1);
+    assert_eq!(same.builds[OLD].offsets["hero.age"], Rva(0x130));
+    assert_eq!(same.builds[OLD].offsets.len(), 6);
+
+    // A new build has no offset for it, and the old one keeps it.
+    let (new, report) = regenerate(&same, &build(NEW, 200), &image).unwrap();
+    let entry = report.entries.iter().find(|e| e.id == "hero.age").unwrap();
+    assert_eq!(
+        (entry.status, entry.old_rva),
+        (DiffStatus::Broken, Some(Rva(0x130)))
+    );
+    assert!(entry.attempts[0].contains("no signature"));
+    assert_eq!(new.builds[OLD], same.builds[OLD]);
+    assert!(!new.builds[NEW].offsets.contains_key("hero.age"));
+
+    let options = PatchOptions::default();
+    let (patched, report) = patch(&same, &build(NEW, 200), &image, None, &options).unwrap();
+    let entry = report.ids.iter().find(|e| e.id == "hero.age").unwrap();
+    assert_eq!(entry.status, PatchStatus::Unresolved);
+    assert_eq!(report.needs_attention, 1);
+    assert_eq!(patched.builds[OLD], same.builds[OLD]);
+}
+
+#[test]
+fn a_field_without_a_signature_works_on_listed_builds_only() {
+    let game = sample_game(0, false, false).builder.build_file();
+    let image = PeImage::from_file_bytes(&game).unwrap();
+    let table = with_a_pinned_field();
+    let options = ResolveOptions::default();
+    let found = resolve(&table, OLD, &image, &options);
+    assert_eq!(found.resolved["hero.age"].rva, Rva(0x130));
+    let found = resolve(&table, NEW, &image, &options);
+    assert!(found.failed["hero.age"].attempts[0].contains("no signature"));
+
+    // Without any offset nothing could ever find it. A function always needs a signature.
+    let mut none = table.clone();
+    none.builds.clear();
+    assert!(none.validate().is_err());
+    let mut function = table;
+    let id = "player.apply_damage";
+    function.ids.get_mut(id).unwrap().signatures.clear();
+    let build = function.builds.get_mut(OLD).unwrap();
+    build.offsets.insert(id.to_owned(), Rva(0x1000));
+    assert!(function.validate().is_err());
 }

@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fablex_addrlib::{IdEntry, IdTable, PeImage};
+use fablex_addrlib::{IdEntry, IdKind, IdTable, PeImage};
 
 /// Most signatures that an ID ends up with.
 const MOST_SIGNATURES: usize = 4;
@@ -26,7 +26,8 @@ pub struct MergeReport {
 }
 
 /// Adds the IDs of `more` to `table`. `more` holds offsets for the build with the hash `sha`,
-/// whose program file `image` is. Every signature is tried on it.
+/// whose program file `image` is. Every signature is tried on it. A field may come without
+/// one. Then only its offset goes in, and other builds do not have the ID.
 ///
 /// # Errors
 /// When `more` is for another game or build, or the result is no valid table.
@@ -59,7 +60,8 @@ pub fn merge(
             continue;
         };
         let wrong = (entry.signatures.iter()).find(|s| s.resolve(image) != Ok(offset));
-        if wrong.is_some() || entry.signatures.is_empty() {
+        let bare = entry.signatures.is_empty() && entry.kind != IdKind::FieldOffset;
+        if wrong.is_some() || bare {
             refuse(format!("its signatures do not all lead to {offset}"));
             continue;
         }
@@ -95,9 +97,12 @@ pub fn merge(
         } else {
             report.found.insert(id.clone());
         }
-        // A signature that finds nothing makes the whole ID fail on a new build.
+        // New ones take the place of those that find nothing here. Without new ones the old
+        // stay: they may still find the field in another build, and do no harm in this one.
         let mut signatures = before.signatures.clone();
-        signatures.retain(|s| s.resolve(image).is_ok());
+        if !entry.signatures.is_empty() {
+            signatures.retain(|s| s.resolve(image).is_ok());
+        }
         for signature in &entry.signatures {
             if signatures.len() < MOST_SIGNATURES && !signatures.contains(signature) {
                 signatures.push(signature.clone());
@@ -204,6 +209,29 @@ mod tests {
         );
         assert_eq!(after.builds[OLD], before.builds[OLD]);
         assert_eq!(after.builds[SHA].offsets["hero.gold"], Rva(0x130));
+    }
+
+    #[test]
+    fn a_field_without_a_signature_goes_by_its_offset() {
+        let more = table("hero.gold", "Hero", &[], (SHA, "0x130"));
+        let (after, report) = try_it(&IdTable::new("fable"), &more);
+        assert_eq!(report.added, ["hero.gold".to_owned()].into());
+        assert_eq!(after.builds[SHA].offsets["hero.gold"], Rva(0x130));
+        // One that the table has is found on the new build, and an old signature that works
+        // still has a say.
+        let old = table("hero.gold", "Hero", &[], (OLD, "0x120"));
+        let (after, report) = try_it(&old, &more);
+        assert_eq!(report.found, ["hero.gold".to_owned()].into());
+        assert_eq!(after.builds[OLD], old.builds[OLD]);
+        // One that finds nothing here stays for other builds.
+        let old = table("hero.gold", "Hero", &[3], (OLD, "0x120"));
+        let (after, report) = try_it(&old, &more);
+        assert_eq!(report.found.len(), 1);
+        assert_eq!(after.ids, old.ids);
+        let astray = table("hero.gold", "Hero", &[2], (OLD, "0x120"));
+        let (after, report) = try_it(&astray, &more);
+        assert!(report.refused["hero.gold"].contains("0x140"));
+        assert_eq!(after, astray);
     }
 
     #[test]

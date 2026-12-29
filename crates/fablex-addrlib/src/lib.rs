@@ -41,6 +41,8 @@ pub mod installed;
 pub mod mockworld;
 #[cfg(feature = "patch-tools")]
 pub mod patch;
+#[cfg(feature = "patch-tools")]
+mod pinned;
 pub mod records;
 #[cfg(feature = "patch-tools")]
 pub mod regen;

@@ -13,6 +13,10 @@ pub use sledgehammer_scan::resolver::{
 };
 
 fn with_fx_codes(mut failure: ResolveFailure) -> ResolveFailure {
+    if failure.attempts.is_empty() {
+        let why = "it has no signature, and the table has no offset for this build";
+        failure.attempts.push(why.to_owned());
+    }
     failure.attempts = failure.attempts.into_iter().map(with_fx_code).collect();
     failure
 }

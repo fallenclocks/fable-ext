@@ -933,8 +933,18 @@ impl IdTable {
                     "ID '{name}' has a \"success_return\" rule but its kind is not function"
                 ));
             }
-            if entry.signatures.is_empty() && !allow_offset_only {
-                return bad(format!("ID '{name}' needs at least one fallback signature"));
+            // A wrong offset of a field cannot be used on another build than the listed ones,
+            // so a field may do without.
+            let pinned = || is_field && self.has_offset(name, entry.module.as_deref());
+            if entry.signatures.is_empty() && !allow_offset_only && !pinned() {
+                return bad(format!(
+                    "ID '{name}' needs at least one fallback signature{}",
+                    if is_field {
+                        ", or an offset for a build"
+                    } else {
+                        ""
+                    }
+                ));
             }
             for (idx, sig) in entry.signatures.iter().enumerate() {
                 if let Err(why) = sig.validate() {
@@ -1081,6 +1091,16 @@ impl IdTable {
         out.table_version = part.table_version;
         out.validate()?;
         Ok(out)
+    }
+
+    /// Whether a build of the file that `id` is in has an offset for it.
+    fn has_offset(&self, id: &str, module: Option<&str>) -> bool {
+        let builds = match module {
+            None => Some(&self.builds),
+            Some(module) => self.module_builds.get(module),
+        };
+        let mut builds = builds.into_iter().flat_map(BTreeMap::values);
+        builds.any(|b| b.offsets.contains_key(id))
     }
 
     /// The IDs in the EXE itself.
