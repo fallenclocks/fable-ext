@@ -13,6 +13,7 @@
       "root": "world.player_singleton",
       "need": "must",
       "one": true,
+      "moves": true,
       "not": [
         "controller",
         "camera",

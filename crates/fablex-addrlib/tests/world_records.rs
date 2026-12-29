@@ -319,6 +319,28 @@ fn every_kind_of_list_gives_the_same_people() {
     let (_keep, r) = open(inline, with(list));
     assert_eq!(ids(&r, json!({})), people);
 
+    // A pool: the second place is free, whatever is left there.
+    let pool = game();
+    pool.memory.ptr(OWNER, RECORDS);
+    pool.memory.ptr(OWNER + 0x10, ITEMS);
+    pool.memory.put(ITEMS, &[0x03, 0x83, 0x01]);
+    let list = |extra: Value| {
+        let mut list = array(json!({ "count": "owner.count", "stride": SIZE }));
+        let more = extra.as_object().unwrap().clone();
+        list.as_object_mut().unwrap().extend(more);
+        with(list)
+    };
+    let (_keep, r) = open(pool, list(json!({ "flags": "owner.end", "free": 128 })));
+    assert_eq!(ids(&r, json!({})), ["7", "4294967294"]);
+    let lost = game();
+    lost.memory.ptr(OWNER, RECORDS);
+    lost.memory.ptr(OWNER + 0x10, 0);
+    let (_keep, r) = open(lost, list(json!({ "flags": "owner.end", "free": 128 })));
+    assert!(
+        r.records(KIND, &BTreeMap::new()).is_err(),
+        "nobody knows who is there"
+    );
+
     // An empty slot, and an entry the game marks as unused.
     let gaps = game();
     gaps.memory.ptr(ITEMS, 0);
@@ -389,6 +411,30 @@ fn tools_refuse_a_recipe_that_breaks_a_rule() {
     refused("/list/items", json!("owner.count"), "ptr");
     refused("/list/count", json!(null), "either");
     refused("/list/object", json!([]), "empty");
+    let list = |extra: &str| -> Value {
+        let list = r#"{ "kind": "array", "object": ["world.people"], "items": "owner.items", "#;
+        serde_json::from_str(&format!("{list}{extra} }}")).unwrap()
+    };
+    for (extra, expect) in [
+        (
+            r#""count": "owner.count", "stride": 128, "free": 128"#,
+            "go together",
+        ),
+        (
+            r#""count": "owner.count", "flags": "owner.end", "free": 128"#,
+            "stride",
+        ),
+        (
+            r#""count": "owner.count", "stride": 128, "flags": "owner.end", "free": 0"#,
+            "at least 1",
+        ),
+        (
+            r#""count": "owner.count", "stride": 128, "flags": "owner.count", "free": 1"#,
+            "ptr",
+        ),
+    ] {
+        refused("/list", list(extra), expect);
+    }
     refused("/fields/name/as", json!("std_wstring"), "cannot be read");
     refused(
         "/fields/opinion/field",
