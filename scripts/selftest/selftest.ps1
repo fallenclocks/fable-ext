@@ -185,6 +185,14 @@ function Get-Prop($obj, [string]$name, $default = $null) {
     return $p.Value
 }
 
+function Invoke-Tool([string]$exe, [string[]]$arguments, [switch]$withNotes) {
+    # Runs one of our programs and returns its output; $LASTEXITCODE says whether it worked.
+    # Windows PowerShell 5.1 takes a redirected note (stderr) for an error, and 'Stop' would
+    # end the script there although the program goes on.
+    $ErrorActionPreference = 'Continue'
+    if ($withNotes) { & $exe @arguments 2>&1 | ForEach-Object { "$_" } } else { & $exe @arguments 2>$null }
+}
+
 function HtmlEnc([string]$s) { return [System.Net.WebUtility]::HtmlEncode($s) }
 
 # ------------------------------------------------------------------------------------
@@ -804,7 +812,7 @@ function Install-Scratch($paths, [string]$exePath, [string]$scenario, [string]$n
         $out = 'not used: the ID table lists this build'
         $tableOk = $true
     } else {
-        $out = & (Join-Path $bin 'fablex.exe') addrlib standin-table --exe $exePath --out $table @script:dllArgs 2>&1
+        $out = @(Invoke-Tool (Join-Path $bin 'fablex.exe') (@('addrlib', 'standin-table', '--exe', $exePath, '--out', $table) + @($script:dllArgs)) -withNotes)
         $tableOk = ($LASTEXITCODE -eq 0)
     }
     Add-Content -LiteralPath (Join-Path $runDir 'orchestrator.log') -Value ("standin-table: " + ($out -join ' '))
@@ -1236,9 +1244,7 @@ function Get-CaseRows($launch) {
 function Get-BenchCompareRow([string]$fablex, [string]$report, [string]$history) {
     # What stopped working since the last good run in this game.
     if (-not (Test-Path -LiteralPath $report)) { return New-Row 'gameplay' 'bench.compare' 'FAIL' 'the game wrote no gameplay report' }
-    # 'Continue': Windows PowerShell 5.1 turns redirected native stderr into errors under 'Stop'.
-    $ErrorActionPreference = 'Continue'
-    $out = (& $fablex bench compare $report --history $history --json 2>$null) -join "`n"
+    $out = (Invoke-Tool $fablex @('bench', 'compare', $report, '--history', $history, '--json')) -join "`n"
     if (@(0, 2) -notcontains $LASTEXITCODE) { return New-Row 'gameplay' 'bench.compare' 'FAIL' "fablex bench compare failed (exit code $LASTEXITCODE)" }
     $c = $out | ConvertFrom-Json
     $detail = if (@($c.regressions).Count -gt 0) { "stopped working: $(@($c.regressions) -join '; ')" }
@@ -2099,7 +2105,7 @@ $paths = Get-InstallPaths (Split-Path $exePath)
 Assert-CanInstall $paths
 
 Write-Step 'Checking the game imports version.dll (how FableExt loads)'
-$recon = & (Join-Path $BundleDir 'bin\fablex.exe') recon $exePath --json 2>$null
+$recon = Invoke-Tool (Join-Path $BundleDir 'bin\fablex.exe') @('recon', $exePath, '--json')
 $imports = @()
 try { $imports = @((($recon -join "`n") | ConvertFrom-Json).pe_imports | ForEach-Object { $_.dll }) } catch { }
 $importsVersion = $imports -contains 'version.dll'

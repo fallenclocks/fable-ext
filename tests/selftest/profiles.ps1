@@ -438,6 +438,13 @@ Check 'settings: the own file comes back' ((Restore-Settings $sp) -and (Read-Sha
 Check 'settings: and only once' (-not (Restore-Settings $sp))
 Remove-Item -Recurse -Force $SettingsHome
 
+# A program that writes a note does not end the script (Windows PowerShell 5.1 takes it for an error).
+$shell = (Get-Process -Id $PID).Path
+$say = @('-NoProfile', '-Command', "[Console]::Error.WriteLine('a note'); 'the output'; exit 3")
+$heard = @(Invoke-Tool $shell $say -withNotes)
+Check 'tool: a note is no error' (($heard -contains 'a note') -and ($heard -contains 'the output') -and $LASTEXITCODE -eq 3)
+Check 'tool: notes are left out' ((@(Invoke-Tool $shell $say) -join '|') -eq 'the output' -and $LASTEXITCODE -eq 3)
+
 # A process that ended but is still listed does not count as the running game.
 $listed = @([pscustomobject]@{ Id = 1; Threads = @() }, [pscustomobject]@{ Id = 2; Threads = @(1, 2) })
 Check 'processes: one without threads is not running' ((@(Select-Running $listed) | ForEach-Object { $_.Id }) -eq 2)
