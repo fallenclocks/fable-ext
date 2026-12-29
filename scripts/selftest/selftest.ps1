@@ -476,7 +476,9 @@ function Set-Setting([string]$text, [string]$key, [string]$setting) {
 function Protect-Settings($prof) {
     # Keeps the player's own settings file until Restore-Settings. A copy that is already there
     # is from a run that was cut off, and is the real one.
+    if (-not $prof.SettingsFile) { return }
     $file = Expand-ProfilePath ([string]$prof.SettingsFile)
+    if (-not (Test-Path -LiteralPath $file)) { return }
     $copy = Join-Path $script:SettingsHome "$($prof.Key)-own-settings"
     if (Test-Path -LiteralPath $copy) { return }
     New-Item -ItemType Directory -Force -Path $script:SettingsHome | Out-Null
@@ -1638,14 +1640,12 @@ function Invoke-SwitchedLaunches($ctx) {
     # the player's settings back.
     $prof = $ctx.Profile
     $file = Expand-ProfilePath ([string]$prof.SettingsFile)
+    # As the game left it after the start before this one, in the format this version writes.
+    $base = Read-SharedText $file
     foreach ($run in @('framegen', 'upscaling', 'hdr' | Where-Object { $prof.SwitchedSettings.ContainsKey($_) })) {
         [void](Wait-GameGoneBeforeLaunch $prof)
-        [void](Restore-Settings $prof)
-        Protect-Settings $prof
-        $text = Read-SharedText $file
         $key, $want = $prof.SwitchedSettings[$run]
-        $text = Set-Setting $text $key $want
-        Write-Utf8 $file $text
+        Write-Utf8 $file (Set-Setting $base $key $want)
         $ctx['Switched'] = $run
         try { $l = Invoke-Launch $ctx 'overlay' @() @() 1 } finally { $ctx.Remove('Switched') }
         Add-Content -LiteralPath (Join-Path $ctx.RunDir 'orchestrator.log') -Value ("launch overlay with $run on: outcome=$($l.Outcome) note=$($l.Note) close=$($l.Close)")
@@ -2141,6 +2141,8 @@ $rows = @()
 $rows += New-Row 'setup' 'setup.recon_imports_version_dll' ($(if ($importsVersion) { 'PASS' } else { 'SKIP' })) ($(if ($importsVersion) { 'direct import' } else { 'not a direct import' }))
 
 try {
+    # Before the first start: a game can change its settings when it starts or loads a save.
+    Protect-Settings $prof
     if ($Scenario -contains 'overlay') {
         # Nobody may touch the PC for minutes, and a dark screen has no picture to check.
         try { Initialize-InputDriver; [FablexInput]::KeepScreenOn($true) } catch { Write-Warn2 'could not keep the screen on; please turn off the screen timeout' }

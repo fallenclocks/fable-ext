@@ -82,8 +82,8 @@ screen are not saved.
 
 In Cyberpunk 2077 the script then starts the game three more times: with frame generation,
 with upscaling and with HDR on, and looks at the overlay again. It writes these into the
-game's settings file. Your own settings are kept aside and come back at the end, also after
-a run that was cut off. HDR is only checked while it is on in Windows. Many games generate
+game's settings file. Your own settings are kept aside in every kind of run and come back
+at the end, also after a run that was cut off. HDR is only checked while it is on in Windows. Many games generate
 frames only in the world and not in their menus, so add -Save newest to check that there.
 
 If a check could not run, the game starts once more and the script asks you. Switch back to
