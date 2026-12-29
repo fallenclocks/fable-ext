@@ -1,9 +1,12 @@
-//! Adding IDs that another tool made for one build, such as `sledgehammer-discover
-//! living-world ids`, to the ID table.
+//! Adding IDs that another tool made for one build, such as `sledgehammer-discover library` or
+//! `living-world ids`, to the ID table.
 //!
 //! The two can come from different evidence: the table from the code of the build before, the
 //! IDs from what the objects in memory look like. So an ID that is in both is a check. When
 //! they say different places, nothing is changed for it.
+//!
+//! The recipes that use the IDs come along: the gameplay functions, the items, and the lists of
+//! residents and settlements. One that the table has already stays as it is.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,13 +24,16 @@ pub struct MergeReport {
     pub found: BTreeSet<String>,
     /// Both have the same offset.
     pub agreed: BTreeSet<String>,
-    /// Left as they were, with the reason.
+    /// Left as they were, with the reason. Recipes are here too, such as
+    /// `gameplay.functions.player.get_health`.
     pub refused: BTreeMap<String, String>,
+    /// Recipes that are new in the table.
+    pub recipes: BTreeSet<String>,
 }
 
 /// Adds the IDs of `more` to `table`. `more` holds offsets for the build with the hash `sha`,
-/// whose program file `image` is. Every signature is tried on it. A field may come without
-/// one. Then only its offset goes in, and other builds do not have the ID.
+/// whose program file `image` is. Every signature is tried on it. A field or a global may come
+/// without one. Then only its offset goes in, and other builds do not have the ID.
 ///
 /// # Errors
 /// When `more` is for another game or build, or the result is no valid table.
@@ -60,7 +66,7 @@ pub fn merge(
             continue;
         };
         let wrong = (entry.signatures.iter()).find(|s| s.resolve(image) != Ok(offset));
-        let bare = entry.signatures.is_empty() && entry.kind != IdKind::FieldOffset;
+        let bare = entry.signatures.is_empty() && entry.kind == IdKind::Function;
         if wrong.is_some() || bare {
             refuse(format!("its signatures do not all lead to {offset}"));
             continue;
@@ -121,11 +127,64 @@ pub fn merge(
     if entry.offsets.is_empty() && known.is_none() {
         out.builds.remove(sha);
     }
+    out.validate().map_err(|e| e.to_string())?;
+    recipes(&mut out, more, &mut report);
     if out != *table {
         out.table_version += 1;
     }
-    out.validate().map_err(|e| e.to_string())?;
     Ok((out, report))
+}
+
+/// Adds the recipes of `more` that the table has not, each on its own, so that a bad one does
+/// not stop the others.
+fn recipes(out: &mut IdTable, more: &IdTable, report: &mut MergeReport) {
+    let table = out.clone();
+    let mut one = |name: String, is_there: Option<bool>, add: &dyn Fn(&mut IdTable)| {
+        match is_there {
+            Some(true) => return,
+            Some(false) => {
+                let why = "the table has another recipe for it".to_owned();
+                report.refused.insert(name, why);
+                return;
+            }
+            None => {}
+        }
+        let mut with = out.clone();
+        add(&mut with);
+        match with.validate() {
+            Ok(()) => {
+                *out = with;
+                report.recipes.insert(name);
+            }
+            Err(why) => {
+                report.refused.insert(name, why.to_string());
+            }
+        }
+    };
+    for (name, recipe) in &more.gameplay.functions {
+        let there = table.gameplay.functions.get(name).map(|r| r == recipe);
+        one(format!("gameplay.functions.{name}"), there, &|t| {
+            t.gameplay.functions.insert(name.clone(), recipe.clone());
+        });
+    }
+    for (name, item) in &more.gameplay.items {
+        let there = table.gameplay.items.get(name).map(|i| i == item);
+        one(format!("gameplay.items.{name}"), there, &|t| {
+            t.gameplay.items.insert(name.clone(), item.clone());
+        });
+    }
+    if let Some(list) = &more.records.residents {
+        let there = table.records.residents.as_ref().map(|r| r == list);
+        one("records.residents".to_owned(), there, &|t| {
+            t.records.residents = Some(list.clone());
+        });
+    }
+    if let Some(list) = &more.records.settlements {
+        let there = table.records.settlements.as_ref().map(|r| r == list);
+        one("records.settlements".to_owned(), there, &|t| {
+            t.records.settlements = Some(list.clone());
+        });
+    }
 }
 
 fn same_thing(a: &IdEntry, b: &IdEntry) -> bool {
@@ -269,5 +328,123 @@ mod tests {
         assert!(merge(&before, &other, SHA, &image).is_err());
         let game = IdTable::new("other");
         assert!(merge(&game, &wrong, SHA, &image).is_err());
+    }
+
+    #[test]
+    fn recipes_come_with_their_ids() {
+        // What a scan of a game with unreadable code gives: places, and no signature.
+        let more = |field: &str, items: &str| {
+            let table = json!({
+                "format": 1, "game": "fable", "table_version": 1,
+                "ids": {
+                    "world.player": { "kind": "data", "signatures": [] },
+                    "world.people": { "kind": "data", "signatures": [] },
+                    "world.first": { "kind": "field_offset", "signatures": [],
+                        "field": { "owner": "World", "type": "ptr" } },
+                    "world.end": { "kind": "field_offset", "signatures": [],
+                        "field": { "owner": "World", "type": "ptr" } },
+                    "resident.id": { "kind": "field_offset", "signatures": [],
+                        "field": { "owner": "Npc", "type": "u32" } },
+                    "player.health": { "kind": "field_offset", "signatures": [],
+                        "field": { "owner": "Hero", "type": "f32" } },
+                },
+                "builds": { SHA: { "exe_version": "", "offsets": {
+                    "world.player": "0x3000", "world.people": "0x3008", "world.first": "0x20",
+                    "world.end": "0x28", "resident.id": "0x8", "player.health": "0x10",
+                } } },
+                "gameplay": { "functions": { "player.get_health": { "kind": "field",
+                    "object": ["world.player"], "field": field } } },
+                "records": { "residents": { "id": "resident.id", "fields": {}, "list": {
+                    "kind": "array", "object": ["world.people"], "items": items,
+                    "end": "world.end" } } },
+            });
+            table.to_string()
+        };
+        let good = IdTable::from_json(&more("player.health", "world.first")).unwrap();
+        let (after, report) = try_it(&IdTable::new("fable"), &good);
+        assert_eq!(
+            (report.added.len(), report.recipes.len()),
+            (6, 2),
+            "{report:?}"
+        );
+        assert!(report.refused.is_empty());
+        assert_eq!(
+            (&after.gameplay, &after.records),
+            (&good.gameplay, &good.records)
+        );
+        let (again, report) = try_it(&after, &good);
+        assert_eq!(
+            (report.recipes.len(), report.refused.len(), again),
+            (0, 0, after.clone())
+        );
+
+        // Another recipe for the same thing changes nothing.
+        let mut other = good.clone();
+        other.records.residents = None;
+        let recipe = r#"{ "kind": "field", "object": ["world.people"], "field": "player.health" }"#;
+        let recipe = serde_json::from_str(recipe).unwrap();
+        let functions = &mut other.gameplay.functions;
+        functions.insert("player.get_health".to_owned(), recipe);
+        let (still, report) = try_it(&after, &other);
+        assert!(report.refused["gameplay.functions.player.get_health"].contains("another"));
+        assert_eq!(still, after);
+    }
+
+    #[test]
+    fn a_function_needs_a_signature() {
+        let bare = r#"{ "format": 1, "game": "fable", "table_version": 1,
+            "ids": { "game.save_game": { "kind": "function", "signatures": [] } },
+            "builds": { "SHA": { "offsets": { "game.save_game": "0x1000" } } } }"#;
+        let bare = IdTable::from_json(&bare.replace("SHA", SHA));
+        assert!(bare.unwrap_err().to_string().contains("signature"));
+    }
+
+    /// `data/wanted-ids.json` tells Sledgehammer what to look for in the game. What it finds is
+    /// of no use when this table does not know the names.
+    #[test]
+    fn the_wanted_list_names_what_the_table_knows() {
+        let text = include_str!("../../../../../data/wanted-ids.json");
+        let wanted: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(wanted["schema"], "sledgehammer.wanted/1");
+        assert_eq!(wanted["game"], "fable");
+        let mut lists = BTreeSet::new();
+        for thing in wanted["things"].as_object().unwrap().values() {
+            lists.extend(thing["list"].as_str());
+        }
+        assert_eq!(lists, ["residents", "settlements"].into());
+        for id in ["game.world_loaded", "game.save_game", "game.load_game"] {
+            assert_eq!(wanted["functions"][id]["need"], "must");
+        }
+        let mut seen = 0;
+        for (id, value) in wanted["values"].as_object().unwrap() {
+            let recipe = json!({ "kind": "field", "object": ["world.root"], "field": id });
+            let gameplay = match (value["reads"].as_str(), value["item"].as_str()) {
+                (Some(name), _) => json!({ "functions": { name: recipe } }),
+                (_, Some(name)) => json!({ "items": { name: recipe } }),
+                _ => {
+                    assert!(value["record"].is_string(), "{id} goes nowhere");
+                    continue;
+                }
+            };
+            let kind = match id.as_str() {
+                "player.god_mode" => "bool",
+                "player.gold" => "i32",
+                _ => "f32",
+            };
+            let table = json!({
+                "format": 1, "game": "fable", "table_version": 1,
+                "ids": {
+                    "world.root": { "kind": "data", "signatures": [] },
+                    id: { "kind": "field_offset", "signatures": [],
+                        "field": { "owner": "Hero", "type": kind } },
+                },
+                "builds": { SHA: { "offsets": { "world.root": "0x3000", id: "0x10" } } },
+                "gameplay": gameplay,
+            });
+            let table = IdTable::from_json(&table.to_string());
+            assert!(table.is_ok(), "{id}: {:?}", table.err());
+            seen += 1;
+        }
+        assert_eq!(seen, 6);
     }
 }

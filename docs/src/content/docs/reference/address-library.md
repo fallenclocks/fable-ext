@@ -316,6 +316,8 @@ A field ID looks like this. Its stored per-build value is the offset, not an RVA
 
 **Many fields at once.** Sledgehammer's [`living-world`](https://github.com/fallenclocks/sledgehammer/blob/main/docs/LIVING-WORLD.md) maps the people and things in a running game's memory. Its `ids` command turns the values that you gave names to into a table of `field_offset` IDs, with signatures from up to three functions each, or with none where no function surely uses the value. Add them with `fablex addrlib merge --table fablex-ids.json --from ids.json --exe <game.exe>`, look at the result, and run it again with `--write`. After an update, Sledgehammer moves the names to the new version by what the things look like, and `patch` finds the fields by the code. When the two disagree about an ID, `merge` leaves it as it was and exits with 2.
 
+**The whole table from the install folder.** Sledgehammer's [`library`](https://github.com/fallenclocks/sledgehammer/blob/main/docs/LIBRARY.md) goes from the folder of the game to such a table: `sledgehammer-discover library "<game folder>" --want data/wanted-ids.json`. [`data/wanted-ids.json`](https://github.com/fallenclocks/fable-ext/blob/main/data/wanted-ids.json) lists what FableExt wants, such as the player, health, gold, residents and settlements. The result holds IDs and the [recipes](#gameplay-recipes) that use them, and `merge` takes both. A recipe that the table already has in another form is refused and stays as it was. The [release-day runbook](/architecture/release-day-runbook/#the-short-way-from-the-folder-to-a-candidate-table) says when to use it.
+
 ### Globals (`data` IDs)
 
 A `data` ID is a global, such as the pointer to the player object. `addrlib find` cannot propose one, so write its signature by hand. The two-signature rule for fields does not cover globals yet, so check these most carefully. In a disassembler, find an instruction that reads the global, such as `mov rbx, [rip+X]`. Copy its bytes and enough of the following ones to be unique, and put `??` for the four bytes of the distance:
@@ -331,6 +333,8 @@ A `data` ID is a global, such as the pointer to the player object. `addrlib find
 ```
 
 `disp_at` is where the distance starts in the instruction and `insn_len` is the instruction's length: 3 and 7 for this form. Also put `??` for the distance of every later `call`, jump or `[rip+X]` in the pattern. Then run `regen` and check that the offset it reports is the address of the global in the disassembler. The tools cannot check that for you.
+
+Like a field, a global may have an empty `signatures` list when a build in the table has an offset for it, and then works on exactly those builds. A `function` ID always needs a signature, because a hook in the wrong place crashes the game.
 
 ## Gameplay recipes
 

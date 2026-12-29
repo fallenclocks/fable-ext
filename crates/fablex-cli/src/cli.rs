@@ -1259,9 +1259,9 @@ pub enum AddrlibCommand {
         #[arg(long, value_name = "PATH")]
         report_json: Option<PathBuf>,
     },
-    /// Add IDs that `sledgehammer-discover living-world ids` made for one build to the table.
-    /// An ID that both have is a check: when they disagree, it is left as it was. Exits 2
-    /// when any ID is refused.
+    /// Add IDs that `sledgehammer-discover library` or `living-world ids` made for one build
+    /// to the table, with the recipes that use them. An ID that both have is a check: when
+    /// they disagree, it is left as it was. Exits 2 when anything is refused.
     Merge {
         /// Path to `fablex-ids.json`.
         #[arg(long)]

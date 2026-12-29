@@ -1,0 +1,379 @@
+{
+  "schema": "sledgehammer.wanted/1",
+  "game": "fable",
+  "things": {
+    "player": {
+      "about": "The player's character: the object that has or leads to the health and the gold.",
+      "words": [
+        "player",
+        "hero",
+        "player character",
+        "local player"
+      ],
+      "root": "world.player_singleton",
+      "need": "must",
+      "one": true,
+      "not": [
+        "controller",
+        "camera",
+        "input",
+        "settings",
+        "state machine",
+        "hud"
+      ]
+    },
+    "residents": {
+      "about": "Everyone who lives in the world, each with a name, a home, a job and an opinion.",
+      "words": [
+        "resident",
+        "npc",
+        "villager",
+        "citizen",
+        "townsperson",
+        "inhabitant",
+        "character"
+      ],
+      "root": "world.population",
+      "need": "should",
+      "list": "residents",
+      "not": [
+        "component",
+        "data",
+        "controller",
+        "spawner",
+        "animation"
+      ]
+    },
+    "settlements": {
+      "about": "Towns and villages.",
+      "words": [
+        "settlement",
+        "town",
+        "village"
+      ],
+      "root": "world.settlements",
+      "need": "should",
+      "list": "settlements",
+      "not": [
+        "component",
+        "ui",
+        "widget"
+      ]
+    },
+    "clock": {
+      "about": "The time of day in the world.",
+      "words": [
+        "clock",
+        "time of day",
+        "world time",
+        "game time",
+        "calendar"
+      ],
+      "root": "world.clock",
+      "need": "should",
+      "one": true,
+      "not": [
+        "ui",
+        "timer"
+      ]
+    }
+  },
+  "values": {
+    "character.health": {
+      "about": "The player's health right now.",
+      "of": "player",
+      "words": [
+        "health",
+        "hp",
+        "hit points",
+        "vitality"
+      ],
+      "need": "must",
+      "reads": "player.get_health",
+      "not": [
+        "max",
+        "maximum",
+        "base",
+        "regen",
+        "bar",
+        "ui",
+        "initial"
+      ]
+    },
+    "character.max_health": {
+      "about": "The most health that the player can have now.",
+      "of": "player",
+      "words": [
+        "max health",
+        "health max",
+        "maximum health",
+        "max hp",
+        "max hit points"
+      ],
+      "need": "should",
+      "reads": "player.get_max_health",
+      "not": [
+        "base",
+        "ui"
+      ]
+    },
+    "player.gold": {
+      "about": "The player's gold.",
+      "of": "player",
+      "words": [
+        "gold",
+        "money",
+        "coins",
+        "currency",
+        "cash"
+      ],
+      "need": "must",
+      "item": "fable:gold",
+      "not": [
+        "max",
+        "debt",
+        "spent",
+        "earned",
+        "total",
+        "ui"
+      ]
+    },
+    "player.damage_multiplier": {
+      "about": "A number that the player's damage is multiplied with.",
+      "of": "player",
+      "words": [
+        "damage multiplier",
+        "damage scale",
+        "damage modifier"
+      ],
+      "need": "nice",
+      "reads": "player.get_damage_multiplier"
+    },
+    "player.god_mode": {
+      "about": "Whether the player cannot be hurt.",
+      "of": "player",
+      "words": [
+        "god mode",
+        "invulnerable",
+        "invincible",
+        "immortal",
+        "no damage"
+      ],
+      "need": "nice",
+      "reads": "player.get_god_mode"
+    },
+    "world.time_of_day": {
+      "about": "The time of day, in hours. Seconds or minutes need \"divide\" in the table afterwards.",
+      "of": "clock",
+      "words": [
+        "hour",
+        "hours",
+        "time of day",
+        "current time",
+        "time"
+      ],
+      "need": "should",
+      "reads": "world.game_time_hours",
+      "not": [
+        "scale",
+        "speed",
+        "real",
+        "start",
+        "last"
+      ]
+    },
+    "resident.id": {
+      "about": "The number that tells one resident from every other, the same in the whole playthrough.",
+      "of": "residents",
+      "words": [
+        "id",
+        "entity id",
+        "guid",
+        "unique id"
+      ],
+      "need": "should",
+      "record": "id",
+      "not": [
+        "class",
+        "type",
+        "mesh",
+        "home",
+        "parent"
+      ]
+    },
+    "resident.name": {
+      "about": "The resident's name, as text.",
+      "of": "residents",
+      "words": [
+        "name",
+        "display name",
+        "full name",
+        "first name"
+      ],
+      "need": "should",
+      "record": "name",
+      "not": [
+        "class",
+        "type",
+        "debug",
+        "bone"
+      ]
+    },
+    "resident.job": {
+      "about": "The resident's job.",
+      "of": "residents",
+      "words": [
+        "job",
+        "occupation",
+        "profession",
+        "role"
+      ],
+      "need": "nice",
+      "record": "job"
+    },
+    "resident.trait": {
+      "about": "What the resident is like.",
+      "of": "residents",
+      "words": [
+        "trait",
+        "personality",
+        "temperament"
+      ],
+      "need": "nice",
+      "record": "trait"
+    },
+    "resident.opinion": {
+      "about": "What the resident thinks of the player.",
+      "of": "residents",
+      "words": [
+        "opinion",
+        "affinity",
+        "attitude",
+        "relationship",
+        "disposition",
+        "feeling"
+      ],
+      "need": "should",
+      "record": "opinion"
+    },
+    "resident.alive": {
+      "about": "Whether the resident lives.",
+      "of": "residents",
+      "words": [
+        "alive",
+        "dead",
+        "is dead"
+      ],
+      "need": "nice",
+      "record": "alive"
+    },
+    "resident.wage": {
+      "about": "What the resident earns.",
+      "of": "residents",
+      "words": [
+        "wage",
+        "salary",
+        "income",
+        "pay"
+      ],
+      "need": "nice",
+      "record": "wage"
+    },
+    "settlement.id": {
+      "about": "The number that tells one settlement from every other.",
+      "of": "settlements",
+      "words": [
+        "id",
+        "entity id",
+        "guid",
+        "unique id"
+      ],
+      "need": "should",
+      "record": "id",
+      "not": [
+        "class",
+        "type",
+        "mesh",
+        "parent"
+      ]
+    },
+    "settlement.name": {
+      "about": "The settlement's name, as text.",
+      "of": "settlements",
+      "words": [
+        "name",
+        "display name"
+      ],
+      "need": "should",
+      "record": "name",
+      "not": [
+        "class",
+        "type",
+        "debug"
+      ]
+    },
+    "settlement.prosperity": {
+      "about": "How well the settlement does.",
+      "of": "settlements",
+      "words": [
+        "prosperity",
+        "wealth",
+        "economy"
+      ],
+      "need": "nice",
+      "record": "prosperity"
+    },
+    "settlement.population": {
+      "about": "How many live there.",
+      "of": "settlements",
+      "words": [
+        "population",
+        "residents count",
+        "inhabitants"
+      ],
+      "need": "nice",
+      "record": "population"
+    }
+  },
+  "functions": {
+    "game.world_loaded": {
+      "about": "Finishes loading a world, a new game or a save. It runs once for each load.",
+      "words": [
+        "world loaded",
+        "on world loaded",
+        "finish load",
+        "load complete",
+        "level loaded"
+      ],
+      "need": "must"
+    },
+    "game.save_game": {
+      "about": "Writes a save file. One of its arguments is the path.",
+      "words": [
+        "save game",
+        "write save",
+        "save to file"
+      ],
+      "need": "must",
+      "not": [
+        "load",
+        "can",
+        "menu"
+      ]
+    },
+    "game.load_game": {
+      "about": "Reads a save file. One of its arguments is the path.",
+      "words": [
+        "load game",
+        "load save",
+        "read save",
+        "load save game"
+      ],
+      "need": "must",
+      "not": [
+        "can",
+        "menu"
+      ]
+    }
+  }
+}

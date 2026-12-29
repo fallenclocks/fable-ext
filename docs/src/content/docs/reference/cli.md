@@ -381,6 +381,8 @@ fablex addrlib sample --pair --out <dir>
 fablex addrlib preview-review --table <table> --exe <game.exe> --bundle <file> --selection <file> --review <file>
 ```
 
+`merge` adds what Sledgehammer's `library` or `living-world ids` found on one build: the IDs, and the recipes that use them. It shows what would change, and `--write` changes the table. An entry that the table has in another form stays as it was, and the exit code is then 2. See [the whole table from the install folder](/reference/address-library/#fields-field_offset-ids).
+
 `preview-review` prints a candidate table from a local offline review; see [Preview an offline review](/reference/address-library/#preview-an-offline-review).
 
 [Release evidence](/reference/address-library/#review-every-supported-build) is separate from offline verification. `record-evidence` reruns readiness and binds a manual review to the exact EXE, table and live report. `verify-release` checks all listed builds without a local executable. Mock and legacy reports remain usable with `verify-canary` only as offline diagnostics.

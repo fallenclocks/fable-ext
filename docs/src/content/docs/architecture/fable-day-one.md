@@ -29,6 +29,7 @@ The numbers are the runbook's step numbers. Each link opens the full instruction
 - [ ] **2.** [Inspect the game without starting it](/architecture/release-day-runbook/#step-2-t20-min-inspect-the-game-without-starting-it). Look for an anti-cheat and a packed EXE before anything is loaded into the game.
 - [ ] **3.** [Run the self-test](/architecture/release-day-runbook/#step-3-run-the-self-test). Read the `integrity.*` results first.
 - [ ] **4.** [Install by hand and look at the files the game opens](/architecture/release-day-runbook/#step-4-install-by-hand-and-look-at-the-files-the-game-opens). Then [fill in the profile](#fill-in-the-fable-profile).
+- [ ] **Try the short way first:** [one request to an AI assistant](/architecture/release-day-runbook/#the-short-way-from-the-folder-to-a-candidate-table) can bring most of steps 5 to 7. Have a checkout of Sledgehammer next to this one, with both built.
 - [ ] **5.** [Pick the lifecycle functions](/architecture/release-day-runbook/#step-5-t1-h-pick-the-lifecycle-functions): `game.world_loaded`, `game.save_game`, `game.load_game`. Set `success_return` if the save function's return value says whether the save worked.
 - [ ] **6.** [Pick the update function](/architecture/release-day-runbook/#step-6-pick-the-update-function), `game.update` (optional).
 - [ ] **7.** [Map health and gold](/architecture/release-day-runbook/#step-7-map-health-and-gold). The table cannot be published without them.
