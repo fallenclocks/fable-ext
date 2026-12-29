@@ -103,6 +103,9 @@ static LAST_WINDOW_FRAME_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_WINDOW_GEN: AtomicU64 = AtomicU64::new(0);
 static LAST_WINDOW_GEN_MS: AtomicU64 = AtomicU64::new(0);
 static WINDOW_FRAMES_DRAWN: AtomicU64 = AtomicU64::new(0);
+/// Key presses and mouse input that the game could see, in messages or raw packets.
+static KEYS_TO_GAME: AtomicU64 = AtomicU64::new(0);
+static MOUSE_TO_GAME: AtomicU64 = AtomicU64::new(0);
 /// Close every window when none has been drawn for this long.
 const WATCHDOG_MS: u64 = 3000;
 
@@ -651,6 +654,8 @@ pub(crate) fn status() -> crate::bridge::OverlayInputStatus {
             .unwrap_or_else(|e| e.into_inner())
             .len(),
         window_frames_drawn: WINDOW_FRAMES_DRAWN.load(Ordering::Acquire),
+        keys_to_game: KEYS_TO_GAME.load(Ordering::Acquire),
+        mouse_to_game: MOUSE_TO_GAME.load(Ordering::Acquire),
     }
 }
 
@@ -832,6 +837,7 @@ unsafe extern "system" fn overlay_wnd_proc(
     if let Some(r) = handle_message(msg, wparam, lparam) {
         return r;
     }
+    count_message_to_game(msg);
     let orig = ORIG_WNDPROC.load(Ordering::Acquire);
     if orig != 0 {
         // SAFETY: Transmuting saved original `WNDPROC` back for pass-through forwarding.
@@ -839,6 +845,43 @@ unsafe extern "system" fn overlay_wnd_proc(
         return unsafe { CallWindowProcW(orig_proc, hwnd, msg, wparam, lparam) };
     }
     LRESULT(0)
+}
+
+/// Counts a window message that goes on to the game. Releases always do, so they don't count.
+fn count_message_to_game(msg: u32) {
+    match msg {
+        WM_KEYDOWN | WM_SYSKEYDOWN => &KEYS_TO_GAME,
+        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+        | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => &MOUSE_TO_GAME,
+        _ => return,
+    }
+    .fetch_add(1, Ordering::Relaxed);
+}
+
+/// Counts a raw packet the game reads, after [`neuter_packet`].
+///
+/// # Safety
+/// `raw` must point to a complete `RAWINPUT` packet of at least its header's `dwSize`.
+unsafe fn count_packet_to_game(raw: *const RAWINPUT) {
+    // SAFETY: Caller guarantees a full packet; only the part its type names is read.
+    let says_something = match unsafe { (*raw).header.dwType } {
+        RIM_TYPEMOUSE => {
+            // SAFETY: Mouse packet per `dwType`; the button flags overlay `ulButtons`.
+            let m = unsafe { (*raw).data.mouse };
+            let buttons = unsafe { m.Anonymous.Anonymous }.usButtonFlags;
+            m.lLastX != 0 || m.lLastY != 0 || buttons & !RI_MOUSE_BUTTON_UPS != 0
+        }
+        RIM_TYPEKEYBOARD => {
+            // SAFETY: Keyboard packet per `dwType`.
+            unsafe { (*raw).data.keyboard }.Flags & RI_KEY_BREAK == 0
+        }
+        _ => false,
+    };
+    if says_something {
+        let mouse = unsafe { (*raw).header.dwType } == RIM_TYPEMOUSE;
+        let counter = if mouse { &MOUSE_TO_GAME } else { &KEYS_TO_GAME };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// Returns `Some` to consume the message, `None` to pass it to the game.
@@ -1166,8 +1209,7 @@ unsafe extern "system" fn get_raw_input_data_detour(
     let f = unsafe { core::mem::transmute::<usize, GetRawInputDataFn>(orig) };
     let read = unsafe { f(h, command, data, size, header_size) };
     let cap = get_capture_state();
-    if (cap.keyboard || cap.mouse)
-        && command == RID_INPUT.0
+    if command == RID_INPUT.0
         && !data.is_null()
         && read != u32::MAX
         && read as usize >= core::mem::size_of::<RAWINPUTHEADER>()
@@ -1186,7 +1228,11 @@ unsafe extern "system" fn get_raw_input_data_detour(
             _ => usize::MAX,
         };
         if read as usize >= need {
-            unsafe { neuter_packet(data.cast(), cap) };
+            // SAFETY: `need` bytes hold the header and the part its type names.
+            unsafe {
+                neuter_packet(data.cast(), cap);
+                count_packet_to_game(data.cast());
+            }
         }
     }
     read
@@ -1205,7 +1251,7 @@ unsafe extern "system" fn get_raw_input_buffer_detour(
     // Packets read here never become `WM_INPUT`, so this is the only place to see them.
     let feed = plugins_read_input();
     let raw_keys = feed && keys_are_raw_only();
-    if (feed || cap.keyboard || cap.mouse) && !data.is_null() && count != u32::MAX && count > 0 {
+    if !data.is_null() && count != u32::MAX && count > 0 {
         let mut p = data.cast::<u8>();
         for _ in 0..count {
             // SAFETY: The original call wrote `count` packets, each `dwSize` bytes, 8-byte
@@ -1218,7 +1264,10 @@ unsafe extern "system" fn get_raw_input_buffer_detour(
             if feed {
                 unsafe { feed_raw_packet(pkt, raw_keys) };
             }
-            unsafe { neuter_packet(pkt, cap) };
+            unsafe {
+                neuter_packet(pkt, cap);
+                count_packet_to_game(pkt);
+            }
             let next = (p as usize + dw_size + 7) & !7;
             p = next as *mut u8;
         }

@@ -516,14 +516,26 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
                     report.with_truth,
                     report.moved
                 );
-                for (name, s) in [
-                    ("all evidence", &report.full),
-                    ("bytes only", &report.bytes_only),
-                ] {
+                let print_scores = |full: &patch::DrillScore, bytes_only: &patch::DrillScore| {
+                    for (name, s) in [("all evidence", full), ("bytes only", bytes_only)] {
+                        println!(
+                            "{name:>12}: high {} (right {}), best candidate right {}, right one listed {}, nothing found {}",
+                            s.high, s.high_correct, s.top1_correct, s.in_candidates, s.no_candidate
+                        );
+                    }
+                };
+                print_scores(&report.full, &report.bytes_only);
+                let group = &report.without_string;
+                if group.known == 0 {
                     println!(
-                        "{name:>12}: high {} (right {}), best candidate right {}, right one listed {}, nothing found {}",
-                        s.high, s.high_correct, s.top1_correct, s.in_candidates, s.no_candidate
+                        "functions without a unique string: NOT CHECKED (no caller or vtable led to one whose new location is known)"
                     );
+                } else {
+                    println!(
+                        "functions without a unique string: true location known for {}, sampled {} ({} changed, {} moved)",
+                        group.known, group.sampled, group.changed, group.moved
+                    );
+                    print_scores(&group.full, &group.bytes_only);
                 }
                 println!(
                     "{}",
@@ -886,10 +898,60 @@ fn emit_field_into(
     Ok(())
 }
 
+fn print_proposals(proposals: &[discover::Proposal], notes: &[String]) -> Result<(), String> {
+    for p in proposals {
+        println!(
+            "  {}  ({})",
+            serde_json::to_string(&p.signature).map_err(|e| e.to_string())?,
+            p.note
+        );
+    }
+    for n in notes {
+        println!("  note: {n}");
+    }
+    Ok(())
+}
+
+/// `find --globals`: the writable globals that one function uses.
+fn list_globals(image: &PeImage<'_>, at: Rva, json: bool) -> Result<ExitCode, String> {
+    if !image.is_code(u64::from(at.0)) {
+        return Err(format!("{at} is not in a code section"));
+    }
+    let function = image.function_start(at.0).unwrap_or_else(|| {
+        eprintln!("warning: no unwind data covers {at}; treating it as the function start");
+        at
+    });
+    let globals = discover::globals_used_by(image, function);
+    if json {
+        print_json(&serde_json::json!({ "function": function, "globals": globals }))?;
+    } else {
+        println!("function {function}");
+        for g in &globals {
+            println!(
+                "  {}  uses global {}{}",
+                g.insn,
+                g.global,
+                if g.loads_pointer {
+                    "  (loads 8 bytes, as for a pointer)"
+                } else {
+                    ""
+                }
+            );
+        }
+        if globals.is_empty() {
+            println!("  uses no writable global directly; try a function that it calls");
+        } else {
+            println!("run again with --data <global> for its signatures");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 /// Writes `proposals` into `table_path` as `id` (creating the table if needed).
 fn emit_into(
     table_path: &Path,
     module: Option<&str>,
+    kind: IdKind,
     id: &str,
     description: &str,
     proposals: &[discover::Proposal],
@@ -907,16 +969,19 @@ fn emit_into(
     } else {
         IdTable::new("fable")
     };
-    // Keep metadata someone already worked out for this ID.
-    let previous_tier = table.ids.get(id).and_then(|e| e.tier);
-    let previous_path_arg = table.ids.get(id).and_then(|e| e.path_arg);
-    let previous_prototype = table.ids.get(id).and_then(|e| e.prototype.clone());
-    let previous_success_return = table.ids.get(id).and_then(|e| e.success_return);
+    // Keep metadata someone already worked out for this ID. What describes a function's
+    // arguments and result makes no sense on an ID that is now something else.
+    let old = table.ids.get(id);
+    let previous_tier = old.and_then(|e| e.tier);
+    let same_kind = old.filter(|e| e.kind == kind);
+    let previous_path_arg = same_kind.and_then(|e| e.path_arg);
+    let previous_prototype = same_kind.and_then(|e| e.prototype.clone());
+    let previous_success_return = same_kind.and_then(|e| e.success_return);
     let previous = table.ids.insert(
         id.to_owned(),
         IdEntry {
             module: module.map(str::to_owned),
-            kind: IdKind::Function,
+            kind,
             tier: previous_tier,
             description: description.to_owned(),
             signatures: proposals.iter().map(|p| p.signature.clone()).collect(),
@@ -929,10 +994,11 @@ fn emit_into(
     table.validate().map_err(|e| e.to_string())?;
     write_text(table_path, &table.to_json().map_err(|e| e.to_string())?)?;
     println!(
-        "{} {id} in {} ({} signatures). Run `fablex addrlib regen` on it to record this build's offset.",
+        "{} {id} in {} ({} signature{}). Run `fablex addrlib regen` on it to record this build's offset.",
         if previous.is_some() { "replaced" } else { "added" },
         table_path.display(),
-        proposals.len()
+        proposals.len(),
+        if proposals.len() == 1 { "" } else { "s" }
     );
     Ok(())
 }
@@ -945,6 +1011,8 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
         string,
         name,
         rva,
+        data,
+        globals,
         rtti,
         self_check,
         field,
@@ -1038,11 +1106,58 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    if let Some(text) = globals {
+        return list_globals(&image, parse_rva(text)?, *json);
+    }
+
+    if let Some(text) = data {
+        let global = parse_rva(text)?;
+        let (proposals, notes) = discover::propose_data_signatures(&image, global);
+        if *json {
+            print_json(&serde_json::json!({
+                "global": global,
+                "proposals": proposals,
+                "notes": notes,
+            }))?;
+        } else {
+            println!("global {global}");
+            print_proposals(&proposals, &notes)?;
+        }
+        if proposals.is_empty() {
+            return Ok(ExitCode::from(EXIT_BROKEN_IDS));
+        }
+        if let (Some(id), Some(path)) = (emit_id, into) {
+            emit_into(
+                path,
+                module_of(exe).as_deref(),
+                IdKind::Data,
+                id,
+                description,
+                &proposals,
+            )?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
     if let (Some(offset), Some(text)) = (field, rva) {
         let insn = parse_rva(text)?;
         let offset = parse_rva(offset)?.0;
         let mut instructions = vec![insn];
-        let mut signatures = vec![discover::propose_field_signature(&image, insn, offset)?];
+        // Without --also this looks for a second reader in the same function.
+        let (found, mut notes) = discover::propose_field_signatures(&image, insn, offset, &[])?;
+        let mut found = found.into_iter().map(|p| p.signature);
+        let mut signatures: Vec<Signature> = found.by_ref().take(1).collect();
+        if also.is_empty() {
+            if let Some((other, sig)) = found.find_map(|sig| Some((sig.field_site(&image)?, sig))) {
+                notes.push(format!(
+                    "the second signature is from {other}, in the same function: check that it reads the same field. One from another function (--also) is a better check"
+                ));
+                instructions.push(other);
+                signatures.push(sig);
+            }
+        } else {
+            notes.retain(|n| n == discover::LOOKALIKE_NOTE);
+        }
         for text in also {
             let other = parse_rva(text)?;
             let sig = discover::propose_field_signature(&image, other, offset)
@@ -1066,6 +1181,7 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
                 "offset": Rva(offset),
                 "signature": signatures[0],
                 "also": more,
+                "notes": notes,
             }))?;
         } else {
             for (insn, sig) in instructions.iter().zip(&signatures) {
@@ -1074,6 +1190,9 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
                     "  {}",
                     serde_json::to_string(sig).map_err(|e| e.to_string())?
                 );
+            }
+            for n in &notes {
+                println!("  note: {n}");
             }
         }
         if let (Some(id), Some(path)) = (emit_id, into) {
@@ -1147,7 +1266,8 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
         })
     } else {
         return Err(
-            "give one of --grep, --string, --name, --rva, --rtti or --self-check".to_owned(),
+            "give one of --grep, --string, --name, --rva, --data, --globals, --rtti or --self-check"
+                .to_owned(),
         );
     };
     for a in anchors {
@@ -1171,19 +1291,17 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
         }))?;
     } else {
         println!("function {function}");
-        for p in &proposals {
-            println!(
-                "  {}  ({})",
-                serde_json::to_string(&p.signature).map_err(|e| e.to_string())?,
-                p.note
-            );
-        }
-        for n in &notes {
-            println!("  note: {n}");
-        }
+        print_proposals(&proposals, &notes)?;
     }
     if let (Some(id), Some(path)) = (emit_id, into) {
-        emit_into(path, module_of(exe).as_deref(), id, description, &proposals)?;
+        emit_into(
+            path,
+            module_of(exe).as_deref(),
+            IdKind::Function,
+            id,
+            description,
+            &proposals,
+        )?;
     }
     Ok(if proposals.is_empty() {
         ExitCode::from(EXIT_BROKEN_IDS)

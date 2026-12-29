@@ -71,19 +71,24 @@ Run it
    your folder names, so only share it with people you trust).
 
 
-The overlay check (needs you watching, about 5 minutes)
--------------------------------------------------------
-Double-click Run-OverlayCheck.cmd. The game opens with the FableExt overlay on: a small
-"FableExt self-test" box in the top-left with a frame counter. Leave the game running,
-switch back to the black window with Alt+Tab and answer the questions (y/n). It will
-ask you to turn AMD FSR frame generation on and off in the game's graphics settings
-while the game runs. It then asks you to try the in-game console: press the key left
-of 1 (` or ~), type help and press Enter, use the Up arrow, move the mouse over it, and
-close it with Escape. The answers go into the same kind of report.
+The overlay check (about 5 minutes, then a few questions)
+---------------------------------------------------------
+Double-click Run-OverlayCheck.cmd and leave keyboard and mouse alone. The game opens with
+the FableExt overlay on: a small "FableExt self-test" box in the top-left with a frame
+counter. The script then uses the overlay by itself. It minimises the game and brings it
+back, opens the F10 menu and the console, types, scrolls, makes the window smaller and
+bigger again, and lets go of the right mouse button outside the window. Pictures of the
+screen are not saved.
 
-Before the questions, the script looks for the overlay on the screen by itself: leave the
-game in front while it does. The game is minimised and comes back once. Pictures of the
-screen are not saved. To run only this part, with nobody watching:
+In Cyberpunk 2077 the script then starts the game three more times: with frame generation,
+with upscaling and with HDR on, and looks at the overlay again. It writes these into the
+game's settings file. Your own settings are kept aside in every kind of run and come back
+at the end, also after a run that was cut off. HDR is only checked while it is on in Windows. Many games generate
+frames only in the world and not in their menus, so add -Save newest to check that there.
+
+If a check could not run, the game starts once more and the script asks you. Switch back to
+the black window with Alt+Tab to read each question and answer it (y/n). The answers go
+into the same report. To run without anybody at the PC:
     .\Run-OverlayCheck.cmd -NoQuestions
 
 

@@ -54,6 +54,7 @@ foreach ($n in $names) {
     }
     Check "$n SteamAppId is numeric" ($p.SteamAppId -match '^\d+$')
     Check "$n SaveArg is empty or has {0}" ((-not $p.SaveArg) -or ($p.SaveArg -like '*{0}*'))
+    Check "$n SwitchedSettings needs SettingsFile" (($p.SwitchedSettings.Count -eq 0) -or [bool]$p.SettingsFile)
     foreach ($k in @('Args', 'OtherModFiles', 'OtherModFilesNextToExe', 'OtherModDirsNonEmpty', 'ExeCandidates')) {
         Check "$n $k holds no TODO value" (@(@($p[$k]) | Where-Object { Test-Todo $_ }).Count -eq 0)
     }
@@ -321,6 +322,7 @@ $rows = @(Get-SaveLoadedRows $saveProf 'one' $alive (Get-Date).AddMinutes(-1) $r
 Check 'save: another save in the log is not enough' ($rows.Count -eq 1 -and $rows[0].Status -eq 'FAIL')
 $rows = @(Get-SaveLoadedRows $saveProf 'two words' $alive (Get-Date).AddMinutes(1) $res 0)
 Check 'save: a log from before the launch is not enough' ($rows[0].Status -eq 'FAIL')
+$cp.SettingsWaitSeconds = 0
 Check 'save: no log in the profile is a skip' (@(Get-SaveLoadedRows $cp 'x' $alive (Get-Date) $res 0)[0].Status -eq 'SKIP')
 
 # The overlay in a picture: magenta line above a green line in the top left.
@@ -367,7 +369,10 @@ if ($env:OS -eq 'Windows_NT') {
             Start-Sleep -Milliseconds 100
             $view = [FablexScreenCheck]::Look($form.Handle, $fromScreen)
         }
-        if ($view -ne $want) { [Console]::WriteLine("      saw '$view', window at $($form.Bounds)") }
+        if ($view -ne $want) {
+            $others = @(Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { "$($_.ProcessName) '$($_.MainWindowTitle)'" })
+            [Console]::WriteLine("      saw '$view', window at $($form.Bounds); open windows: $($others -join ', ')")
+        }
         return $view -eq $want
     }
     try {
@@ -384,6 +389,76 @@ if ($env:OS -eq 'Windows_NT') {
         Check 'window: missing when only one line is there' (Look-AtForm $true 'missing')
     } finally { $form.Dispose() }
 }
+
+# The right mouse button question reads what the native test plugin logged.
+$took = '{"message":"self-test mouse taken=true (Ok)"}'
+$down = '{"message":"self-test right button down"}'
+$up = '{"message":"self-test right button up"}'
+Check 'button: a release passes' ((Get-RightButtonResult ($took + $down + $up)).Status -eq 'PASS')
+Check 'button: still held fails' ((Get-RightButtonResult ($took + $down + $up + $down)).Status -eq 'FAIL')
+Check 'button: skipped without F7' ((Get-RightButtonResult ($down + $up)).Status -eq 'SKIP')
+Check 'button: skipped without a press' ((Get-RightButtonResult $took).Status -eq 'SKIP')
+
+# The overlay check asks only what the automatic checks did not settle.
+function Open([object[]]$done, [bool]$frameGen) {
+    $rows = @($done | ForEach-Object { [pscustomobject]@{ Id = $_[0]; Status = $_[1] } })
+    @(Get-OpenQuestions @{ FrameGenSetting = 'x'; HasFrameGen = $frameGen; SwitchedSettings = @{} } $rows) | ForEach-Object { $_ } | ForEach-Object { $_[0] }
+}
+$auto = @('notice.mods_off', 'menu.f10', 'console.opens', 'console.typing', 'console.history', 'console.mouse', 'console.closes',
+    'display.resize', 'input.button_outside', 'overlay.on_screen', 'overlay.steady', 'overlay.after_minimise') | ForEach-Object { , @($_, 'PASS') }
+Check 'questions: all of them when nothing was checked' (@(Open @() $true).Count -eq 18)
+Check 'questions: only the settings of the game are left' ((@(Open $auto $true) -join ' ') -eq 'overlay.visible_fg_on overlay.game_ok_fg_on overlay.toggle_ok console.fg_on display.hdr display.upscaling')
+Check 'questions: none about frame generation without it' ((@(Open $auto $false) -join ' ') -eq 'display.hdr display.upscaling')
+$one = @($auto | Where-Object { $_[0] -ne 'console.mouse' })
+Check 'questions: a failed check is not asked again' (@(Open ($one + , @('console.mouse', 'FAIL')) $false) -notcontains 'console.mouse')
+Check 'questions: a check that could not run is asked' (@(Open ($one + , @('console.mouse', 'SKIP')) $false) -contains 'console.mouse')
+
+# Switching the game's own settings changes only those, and puts everything back.
+$offText = @'
+{ "version": 1, "data": [
+  { "group_name": "/a", "options": [
+    { "name": "Gen", "type": "string_list", "is_dynamic": true, "value": "Off", "index": 0 },
+    { "name": "GenBool", "type": "bool", "value": false, "default_value": false },
+    { "name": "Sharp", "type": "float", "value": 0.0500000007, "default_value": 0.5 } ] },
+  { "group_name": "/b", "options": [ { "name": "Gen", "type": "string_list", "value": "Off", "index": 0, "values": ["Off", "On"] },
+    { "name": "HDR", "type": "string_list", "value": "None", "index": 0 } ] } ] }
+'@
+$onText = $offText.Replace('"is_dynamic": true, "value": "Off", "index": 0', '"is_dynamic": true, "value": "Fancy 3.1", "index": 12').Replace('"value": false', '"value": true')
+Check 'settings: reads a value with its place in the list' ((Get-Setting $onText '/a|Gen') -ceq '"Fancy 3.1"@12' -and (Get-Setting $onText '/b|Gen') -ceq '"Off"@0')
+$SettingsHome = New-Fake @()
+$own = Join-Path $SettingsHome 'game.json'
+Write-Utf8 $own $offText
+$sp = @{ Key = 'test'; SettingsFile = $own }
+$made = Set-Setting (Set-Setting $offText '/a|Gen' '"Fancy 3.1"@12') '/a|GenBool' 'true@'
+Check 'settings: writes the same file the game would' ($made -ceq $onText)
+Check 'settings: an unknown one changes nothing' ((Set-Setting $offText '/a|Gone' 'true@') -ceq $offText)
+Protect-Settings $sp
+Write-Utf8 $own $made
+Protect-Settings $sp
+Check 'settings: the own file comes back' ((Restore-Settings $sp) -and (Read-SharedText $own) -ceq $offText)
+Check 'settings: and only once' (-not (Restore-Settings $sp))
+Remove-Item -Recurse -Force $SettingsHome
+
+# A program that writes a note does not end the script (Windows PowerShell 5.1 takes it for an error).
+$shell = (Get-Process -Id $PID).Path
+$say = @('-NoProfile', '-Command', "[Console]::Error.WriteLine('a note'); 'the output'; exit 3")
+$heard = @(Invoke-Tool $shell $say -withNotes)
+Check 'tool: a note is no error' (($heard -contains 'a note') -and ($heard -contains 'the output') -and $LASTEXITCODE -eq 3)
+Check 'tool: notes are left out' ((@(Invoke-Tool $shell $say) -join '|') -eq 'the output' -and $LASTEXITCODE -eq 3)
+
+# A process that ended but is still listed does not count as the running game.
+$listed = @([pscustomobject]@{ Id = 1; Threads = @() }, [pscustomobject]@{ Id = 2; Threads = @(1, 2) })
+Check 'processes: one without threads is not running' ((@(Select-Running $listed) | ForEach-Object { $_.Id }) -eq 2)
+Check 'processes: none' (@(Select-Running @()).Count -eq 0)
+
+# The closing event counts only when the game closed by itself.
+$heard = '{"message":"self-test heard that the game closes"}'
+function Closing([string]$close, [string]$log) {
+    (Get-ClosingRow ([pscustomobject]@{ Scenario = 'full'; Outcome = 'done'; Close = $close }) $log).Status
+}
+Check 'closing: heard passes' ((Closing 'closed (WM_CLOSE)' $heard) -eq 'PASS')
+Check 'closing: not heard fails' ((Closing 'closed (WM_CLOSE)' '') -eq 'FAIL')
+Check 'closing: a killed game is skipped' ((Closing 'killed after WM_CLOSE timed out' '') -eq 'SKIP')
 
 # Store discovery needs Windows; elsewhere it must quietly find nothing.
 if ($env:OS -eq 'Windows_NT') {

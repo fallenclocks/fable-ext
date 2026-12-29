@@ -66,6 +66,16 @@
 
     # Wording for the overlay questions.
     FrameGenSetting = 'Settings > Graphics, AMD FSR frame generation'
+    # What the overlay check switches on by itself, each in a start of its own: the setting
+    # ("<group>|<name>" in the settings file) and what the game writes there ('<value>@<index>').
+    # The game offers these values on every graphics card (exe 3.0.88); HDR only while Windows
+    # has HDR on.
+    SettingsFile = '{LocalAppData}\CD Projekt Red\Cyberpunk 2077\UserSettings.json'
+    SwitchedSettings = @{
+        framegen  = @('/graphics/presets|FrameGeneration', '"FSR3"@1')
+        upscaling = @('/graphics/presets|ResolutionScaling', '"FSR2"@1')
+        hdr       = @('/video/display|HDRModes', '"HDR10_PQ"@1')
+    }
 
     # Release-day recon (recon.ps1). Search terms for the lifecycle functions FableExt
     # hooks; case-insensitive substrings of strings in the EXE. On the drill these are

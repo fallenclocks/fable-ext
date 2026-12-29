@@ -84,9 +84,9 @@ Don't promise players a date, in the notice or in replies. Never answer a report
 | :-- | :-- | :-- |
 | `unchanged`, `moved`, `added` | Signatures found it and every check passed. | None. |
 | `repaired` | Signatures broke; a repair was applied (`applied`: `auto` or `accepted`). | Glance at the new signatures in the diff. |
-| `suspect` | Signatures still match, but a check failed (signatures disagree, or not a function start). The recorded RVA is probably wrong. | Accept a candidate, or leave it out. |
+| `suspect` | Signatures still match, but a check failed (signatures disagree, not a function start, or other code has the field somewhere else). The recorded address or offset is probably wrong. | Accept a candidate, or leave it out. |
 | `needs_review` | Broken; candidates exist but none was clear enough. | Accept one, or leave it out. |
-| `unresolved` | Broken; no candidate. Every broken field offset ends up here, because repairs only look for functions and globals. | For a function, `fablex addrlib find --grep` with words from the ID's description. For a field, find an instruction that reads it on the new build and use `fablex addrlib find --rva <instruction> --field <offset>`. Add `--also <another instruction>` when mods can write it, or the table cannot be published. |
+| `unresolved` | Broken; no candidate. A field offset can only be repaired with `--old-exe`, from other code that uses the same object. | For a function, `fablex addrlib find --grep` with words from the ID's description. For a global, use `fablex addrlib find --globals <RVA>` on a function that uses it, then `--data <global>`. For a field, find an instruction that reads it on the new build and use `fablex addrlib find --rva <instruction> --field <offset>`. Add `--also <another instruction>` when mods can write it, or the table cannot be published. |
 
 Exit codes: 0 nothing needs review, 2 something does, anything else an error.
 
@@ -106,7 +106,7 @@ Before Fable ships, rehearse a real patch on two builds of Cyberpunk 2077:
 
 1. Get an older `Cyberpunk2077.exe` (only the EXE is needed). Either keep a copy of today's EXE outside the game folder and wait for the next update, or download an older build of the game's main depot with Steam's `download_depot` console command (find the depot and manifest IDs on [SteamDB's depot page for app 1091500](https://steamdb.info/app/1091500/depots/); the [REDmodding wiki](https://wiki.redmodding.org/cyberpunk-2077-modding/for-mod-users/users-modding-cyberpunk-2077/users-downgrading-preventing-auto-updates) explains the steps). The whole depot is large; copy the EXE out and delete the rest.
 2. Run `scripts\patchday\Run-PatchDrill.cmd -OldExe "D:\old\Cyberpunk2077.exe"`. It scores the repair matcher on 200 sampled functions with known answers, builds a local rehearsal table on the old build, and runs the whole patch day against your installed build, agent included, without a pull request.
-3. Post `local\patchday-drill\<time>\drill-summary.md` on the drill issue. The verdict must be PASS: every high-confidence answer right. A wrong high-confidence answer is a bug to fix before Feb 18. The drill only samples functions that use a text of their own, because that text is how it knows the right answer. A PASS says little about functions without one, such as near-identical template copies, so still look at those repairs yourself.
+3. Post `local\patchday-drill\<time>\drill-summary.md` on the drill issue. The verdict must be PASS: every high-confidence answer right. A wrong high-confidence answer is a bug to fix before Feb 18. The drill has two groups. The first is functions that use a text of their own, because that text shows where they went. The second is functions without one, such as near-identical template copies, and there the callers show it. If the summary says that the second group was not checked, a PASS says little about such functions, so look at those repairs yourself.
 
 `Run-PatchDrill.cmd -Synthetic` runs the same steps on the synthetic patch pair, to check the scripts on a new PC without any game. CI runs the synthetic version on every change to the patch-day code.
 

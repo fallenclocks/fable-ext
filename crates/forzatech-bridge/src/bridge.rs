@@ -421,6 +421,10 @@ pub struct OverlayInputStatus {
     pub legacy_messages_forced: usize,
     /// Overlay frames submitted with at least one interactive window drawn.
     pub window_frames_drawn: u64,
+    /// Key presses the game could see so far.
+    pub keys_to_game: u64,
+    /// Mouse movements, presses and wheel turns the game could see so far.
+    pub mouse_to_game: u64,
 }
 
 /// Only the host-owned overlay UI is exposed. The game-side domains keep the trait's default

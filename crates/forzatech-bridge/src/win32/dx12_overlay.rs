@@ -232,6 +232,8 @@ struct OverlayRenderer {
     last_draw: &'static str,
     /// Interactive windows drawn by the last `draw_frame`.
     windows_drawn: usize,
+    /// Pixels of window content outside the window's width in the last frame.
+    cut_off: f32,
     /// Windows closed by the last `draw_frame` because their callback panicked.
     window_panics: Vec<(String, String)>,
     /// When the previous overlay frame was built (ImGui delta time).
@@ -731,6 +733,15 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
             }
             (Ok(()), Ok(())) => {
                 let what = renderer.last_draw;
+                if what == "submitted" {
+                    crate::overlay_seen::note_frame(
+                        [desc1.Width, desc1.Height],
+                        hdr_active,
+                        renderer.windows_drawn,
+                        renderer.cut_off,
+                        &ctx.commands,
+                    );
+                }
                 if what == "submitted" && renderer.windows_drawn > 0 {
                     input::note_windows_drawn();
                 }
@@ -932,6 +943,7 @@ impl OverlayRenderer {
             consecutive_skips: 0,
             last_draw: "none",
             windows_drawn: 0,
+            cut_off: 0.0,
             window_panics: Vec::new(),
             last_frame_at: None,
             teardown_wait_ms: IDLE_WAIT_MS,
@@ -1149,10 +1161,12 @@ impl OverlayRenderer {
             crate::overlay_imgui::draw_panels(ui, panel_titles, commands, self.ui_scale);
         }
         self.windows_drawn = 0;
+        self.cut_off = 0.0;
         if let Some(reg) = registry {
             let drawn = crate::overlay_imgui::draw_windows_scaled(ui, reg, self.ui_scale);
             self.windows_drawn = drawn.drawn - drawn.panicked.len();
             self.window_panics = drawn.panicked;
+            self.cut_off = drawn.cut_off;
         }
         let pso = self.ensure_pso(format, mode)?;
         let draw_data = self.imgui_ctx.render();

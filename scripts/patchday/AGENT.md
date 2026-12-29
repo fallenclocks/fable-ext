@@ -54,6 +54,8 @@ Use the `fablex` command named in the task (read-only on the EXE files):
   you can compare the two functions' proposals and anchors.
 - `fablex addrlib find --exe <exe> --grep <text>` lists strings and the functions that
   use them. Useful when the ID's description names a feature.
+- `fablex addrlib find --exe <exe> --globals 0x...` lists the globals that a function
+  uses, and `--data 0x...` shows the signatures that would find one of them.
 - `fablex addrlib find --exe <exe> --rtti <Class>` lists a class's vtable slots.
 - `fablex addrlib patch --table <table> --exe <new> --old-exe <old> --apply none
   --accept ID=#N --report-json <run>/dry-run.json` checks what an accept would do.
@@ -77,9 +79,9 @@ You may read those outputs yourself. Do not paste them into your notes.
 - **unresolved** (no candidates): search with `--grep` using words from the ID's
   description. If you find exactly one function that matches, accept it as
   `ID=0xRVA` (function IDs only). Otherwise leave it out.
-- Data and vtable IDs can only be accepted by candidate number (`ID=#N`).
-- A broken `field_offset` ID never has candidates. Leave it out and name it in the notes, so the
-  maintainer can look for an instruction that reads the field on the new build.
+- Data, vtable and `field_offset` IDs can only be accepted by candidate number (`ID=#N`).
+- A broken `field_offset` ID often has no candidates. Leave it out and name it in the notes, so
+  the maintainer can look for an instruction that reads the field on the new build.
 
 ## Outputs (in the run folder)
 

@@ -401,6 +401,7 @@ pub struct ImguiWidgets<'ui> {
     ui: &'ui Ui,
     ui_scale: f32,
     escape_suppressed: bool,
+    cut_off: f32,
 }
 
 impl<'ui> ImguiWidgets<'ui> {
@@ -420,6 +421,7 @@ impl<'ui> ImguiWidgets<'ui> {
                 crate::overlay_layout::MAX_UI_SCALE,
             ),
             escape_suppressed: false,
+            cut_off: 0.0,
         }
     }
 
@@ -427,6 +429,11 @@ impl<'ui> ImguiWidgets<'ui> {
     #[must_use]
     pub const fn escape_suppressed(&self) -> bool {
         self.escape_suppressed
+    }
+
+    /// Notes how much of the window or child being filled lies outside its width.
+    fn note_cut_off(&mut self) {
+        self.cut_off = self.cut_off.max(self.ui.scroll_max_x());
     }
 }
 
@@ -603,6 +610,7 @@ impl WidgetUi for ImguiWidgets<'_> {
         let ui = self.ui;
         if let Some(_t) = ui.child_window(id).size(size).border(border).begin() {
             body(self);
+            self.note_cut_off();
         }
     }
     fn with_id(&mut self, id: &str, body: WidgetBody<'_>) {
@@ -686,12 +694,14 @@ fn fxhash(s: &str) -> u64 {
 static LAST_OPEN: Mutex<BTreeSet<UiWindowHandle>> = Mutex::new(BTreeSet::new());
 
 /// What [`draw_windows`] did this frame.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct WindowsDrawn {
     /// Windows drawn.
     pub drawn: usize,
     /// Windows closed because their draw callback panicked: `(window id, panic message)`.
     pub panicked: Vec<(String, String)>,
+    /// How many pixels of a window's content did not fit its width (the largest one).
+    pub cut_off: f32,
 }
 
 /// Draws every open registry window into the current ImGui frame at `1.0` scale.
@@ -761,14 +771,18 @@ pub fn draw_windows_scaled(ui: &Ui, registry: &OverlayUiRegistry, ui_scale: f32)
         }
         let cb = w.draw_cb.clone();
         let mut suppressed = false;
+        let mut cut_off = 0.0_f32;
         let result = catch_unwind(AssertUnwindSafe(|| {
             builder.build(|| {
                 let mut widgets = ImguiWidgets::with_scale(ui, ui_scale);
                 cb(&mut widgets);
+                widgets.note_cut_off();
                 suppressed = widgets.escape_suppressed();
+                cut_off = widgets.cut_off;
             })
         }));
         any_escape_suppressed |= suppressed;
+        out.cut_off = out.cut_off.max(cut_off);
         out.drawn += 1;
         match result {
             Ok(_) => {

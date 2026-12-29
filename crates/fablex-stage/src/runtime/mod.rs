@@ -3344,6 +3344,21 @@ fn selftest_tick_locked(rt: &StageRuntime, dt_seconds: f32) {
             frame: rt.frames_ticked,
         },
     );
+    if crate::selftest::watches_overlay() {
+        let open: Vec<String> = rt
+            .bridge
+            .overlay_ui()
+            .open_windows()
+            .iter()
+            .map(|w| w.spec.id.clone())
+            .collect();
+        crate::selftest::write_overlay_state(
+            &rt.mods_dir,
+            rt.frames_ticked,
+            &open,
+            rt.bridge.overlay_input_status(),
+        );
+    }
     crate::explorer_window::selftest_step(rt.frames_ticked);
     crate::integrity_canary::selftest_step(rt.frames_ticked);
     crate::hook_threads_selftest::selftest_step(

@@ -59,6 +59,8 @@ struct CliArgs {
     refuse_module: Option<String>,
     /// `--mode selftest`: hash this EXE's own code all the time, as anti-tamper would.
     hash_code: bool,
+    /// `--mode selftest`: afterwards stay open like a game, until the window is closed.
+    stay: bool,
     /// `--mode start-up`: parts to leave out.
     without: Vec<real_game::Part>,
 }
@@ -71,6 +73,7 @@ fn parse_cli_args() -> Result<CliArgs, String> {
     let mut open_file: Option<String> = None;
     let mut refuse_module: Option<String> = None;
     let mut hash_code = false;
+    let mut stay = false;
     let mut without = Vec::new();
 
     let mut iter = std::env::args().skip(1);
@@ -96,6 +99,8 @@ fn parse_cli_args() -> Result<CliArgs, String> {
             open_file = Some(iter.next().ok_or("missing value for --open-file")?);
         } else if flag == "--hash-code" {
             hash_code = true;
+        } else if flag == "--stay" {
+            stay = true;
         } else if flag == "--without" {
             let val = iter.next().ok_or("missing value for --without")?;
             without.push(real_game::Part::parse(&val)?);
@@ -124,6 +129,7 @@ fn parse_cli_args() -> Result<CliArgs, String> {
         open_file,
         refuse_module,
         hash_code,
+        stay,
         without,
     })
 }
@@ -135,7 +141,8 @@ mod win_host {
     use std::ffi::{c_void, OsStr};
     use std::fs;
     use std::os::windows::ffi::OsStrExt;
-    use std::time::Duration;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
 
     use windows::core::{s, w, IUnknown, Interface, PCWSTR};
     use windows::Win32::Foundation::{E_NOTIMPL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -163,8 +170,9 @@ mod win_host {
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, UnregisterClassW,
-        WINDOW_EX_STYLE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW,
+        RegisterClassExW, ShowWindow, TranslateMessage, UnregisterClassW, MSG, PM_REMOVE, SW_SHOW,
+        WINDOW_EX_STYLE, WM_CLOSE, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
     };
 
     use super::{real_game, CliArgs, HostMode};
@@ -699,6 +707,31 @@ mod win_host {
             Ok(())
         }
 
+        /// Runs on like a game in a window: takes input, follows its size, ends when closed.
+        fn stay_open(&mut self) -> Result<(), String> {
+            let _ = unsafe { ShowWindow(self.hwnd, SW_SHOW) };
+            let until = Instant::now() + Duration::from_secs(240);
+            while !CLOSED.load(Ordering::Relaxed) && Instant::now() < until {
+                let mut msg = MSG::default();
+                while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    let _ = unsafe { TranslateMessage(&msg) };
+                    unsafe { DispatchMessageW(&msg) };
+                }
+                let size = NEW_SIZE.swap(0, Ordering::Relaxed);
+                if size != 0 {
+                    self.resize_format(
+                        size & 0xFFFF,
+                        size >> 16,
+                        DXGI_FORMAT_R8G8B8A8_UNORM,
+                        DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                    )?;
+                }
+                self.submit_both_queues_and_present(1)?;
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Ok(())
+        }
+
         fn wait_queue(&mut self, queue: &ID3D12CommandQueue) -> Result<(), String> {
             self.fence_val = self.fence_val.saturating_add(1);
             unsafe {
@@ -726,13 +759,23 @@ mod win_host {
         }
     }
 
+    /// Set by the window procedure, for [`WarpDx12Harness::stay_open`].
+    static CLOSED: AtomicBool = AtomicBool::new(false);
+    /// Client size, width in the low half; 0 once it is applied or the window is minimised.
+    static NEW_SIZE: AtomicU32 = AtomicU32::new(0);
+
     unsafe extern "system" fn host_wnd_proc(
         hwnd: HWND,
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        match msg {
+            WM_CLOSE => CLOSED.store(true, Ordering::Relaxed),
+            WM_SIZE => NEW_SIZE.store(lparam.0 as u32, Ordering::Relaxed),
+            _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+        LRESULT(0)
     }
 
     pub fn run(args: &CliArgs) -> Result<(), String> {
@@ -1077,6 +1120,9 @@ mod win_host {
                         break;
                     }
                 }
+                if done && args.stay {
+                    dx12.stay_open()?;
+                }
                 println!(
                     "dummy-dx12-host: selftest done={done}, frames ticked={}",
                     unsafe { (core.frames_ticked)() }
@@ -1393,7 +1439,7 @@ fn main() {
             args.expect_module,
             args.refuse_module
         );
-        let _ = (&args.open_file, args.hash_code, &args.without);
+        let _ = (&args.open_file, args.hash_code, args.stay, &args.without);
     }
 }
 

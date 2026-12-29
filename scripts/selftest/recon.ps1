@@ -121,6 +121,8 @@ function Invoke-Step([string]$id, [string]$title, [scriptblock]$body) {
 }
 
 function Invoke-Fablex([string[]]$argv, [switch]$AllowNonZero) {
+    # Windows PowerShell 5.1 turns a redirected note (stderr) into an error under 'Stop'.
+    $ErrorActionPreference = 'Continue'
     $out = & $Fablex @argv 2>$null
     $code = $LASTEXITCODE
     if ($code -ne 0 -and -not $AllowNonZero) { throw "fablex $($argv[0]) $($argv[1]) exited with $code" }

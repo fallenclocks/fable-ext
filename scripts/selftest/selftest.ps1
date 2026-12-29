@@ -135,6 +135,8 @@ $ResultsRel = '_runtime\selftest\results.jsonl'
 $LoadSaveSeconds = 600
 # gameplay: the last good run of each game, kept between bundles.
 $BenchHistory = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'FableExt\bench'
+# overlay: the player's own settings file of a game, while a run has changed it.
+$SettingsHome = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'FableExt\selftest-settings'
 
 # ------------------------------------------------------------------------------------
 # Small helpers (Windows PowerShell 5.1 compatible)
@@ -183,6 +185,14 @@ function Get-Prop($obj, [string]$name, $default = $null) {
     return $p.Value
 }
 
+function Invoke-Tool([string]$exe, [string[]]$arguments, [switch]$withNotes) {
+    # Runs one of our programs and returns its output; $LASTEXITCODE says whether it worked.
+    # Windows PowerShell 5.1 takes a redirected note (stderr) for an error, and 'Stop' would
+    # end the script there although the program goes on.
+    $ErrorActionPreference = 'Continue'
+    if ($withNotes) { & $exe @arguments 2>&1 | ForEach-Object { "$_" } } else { & $exe @arguments 2>$null }
+}
+
 function HtmlEnc([string]$s) { return [System.Net.WebUtility]::HtmlEncode($s) }
 
 # ------------------------------------------------------------------------------------
@@ -210,7 +220,7 @@ function Import-GameProfile([string]$name) {
         OtherModHint = 'other mod tools'; VersionDllOwnerHint = 'another mod loader'
         StorePackagePattern = ''; StoreFolderName = ''; StoreExeRel = ''; CrashMayHang = $false
         CrashReporterHint = ''; WorldReadyAfterFrames = 900; FrameGenSetting = "the game's graphics settings"; Todo = @()
-        HasFrameGen = $true; SettingsChecks = @(); RefuseScenarios = @{}; RequireFirewallBlock = $false; FirewallBlockAlso = @()
+        HasFrameGen = $true; SettingsFile = ''; SwitchedSettings = @{}; SettingsWaitSeconds = 60; SettingsChecks = @(); RefuseScenarios = @{}; RequireFirewallBlock = $false; FirewallBlockAlso = @()
         # Between launches: other processes of the game to wait for (besides the EXE),
         # how long WM_CLOSE gets, how long to wait for everything to exit, and a pause
         # after that so Steam and the game's launcher notice the game has gone.
@@ -417,6 +427,74 @@ function Test-SettingsChecks($prof) {
         $out += @{ Status = $(if ($ok) { 'ok' } else { 'wrong' }); File = $file; Message = [string]$c.Message }
     }
     return , $out
+}
+
+# ------------------------------------------------------------------------------------
+# The game's own graphics settings (overlay scenario; profiles with SettingsFile)
+# ------------------------------------------------------------------------------------
+# The overlay check writes what the profile names (SwitchedSettings) into the game's settings
+# file before a start, and puts the player's own file back afterwards.
+
+function Get-SettingSpan([string]$text, [string]$key) {
+    # Where a setting is in the file: @(start, length) of its value and of its index (length 0
+    # without one). $key is "<group>|<name>". Returns nothing when it is not there. The text is
+    # changed in place, because reading and writing it as JSON would change its other numbers.
+    $group, $name = $key -split '\|', 2
+    $g = [regex]::Match($text, '"group_name"\s*:\s*"' + [regex]::Escape($group) + '"')
+    if (-not $g.Success) { return }
+    $next = [regex]::new('"group_name"\s*:').Match($text, $g.Index + $g.Length)
+    $end = if ($next.Success) { $next.Index } else { $text.Length }
+    $n = [regex]::new('"name"\s*:\s*"' + [regex]::Escape($name) + '"').Match($text, $g.Index, $end - $g.Index)
+    if (-not $n.Success) { return }
+    $after = [regex]::new('"name"\s*:').Match($text, $n.Index + $n.Length, $end - $n.Index - $n.Length)
+    if ($after.Success) { $end = $after.Index }
+    $from = $n.Index + $n.Length
+    $v = [regex]::new('"value"\s*:\s*("(?:[^"\\]|\\.)*"|[^,\s}\]]+)').Match($text, $from, $end - $from)
+    if (-not $v.Success) { return }
+    $i = [regex]::new('"index"\s*:\s*(\d+)').Match($text, $from, $end - $from)
+    return @($v.Groups[1].Index, $v.Groups[1].Length, $i.Groups[1].Index, $i.Groups[1].Length)
+}
+
+function Get-Setting([string]$text, [string]$key) {
+    # The value as written in the file, with its index: '"Off"@0', 'true@'. '' when not there.
+    $at = Get-SettingSpan $text $key
+    if ($null -eq $at) { return '' }
+    return $text.Substring($at[0], $at[1]) + '@' + $text.Substring($at[2], $at[3])
+}
+
+function Set-Setting([string]$text, [string]$key, [string]$setting) {
+    $at = Get-SettingSpan $text $key
+    if ($null -eq $at) { return $text }
+    $cut = $setting.LastIndexOf('@')
+    $edits = @([pscustomobject]@{ At = $at[0]; Length = $at[1]; New = $setting.Substring(0, $cut) })
+    if ($at[3] -gt 0) { $edits += [pscustomobject]@{ At = $at[2]; Length = $at[3]; New = $setting.Substring($cut + 1) } }
+    # From the back, so that the first edit does not move the second.
+    foreach ($e in @($edits | Sort-Object At -Descending)) { $text = $text.Remove($e.At, $e.Length).Insert($e.At, $e.New) }
+    return $text
+}
+
+function Protect-Settings($prof) {
+    # Keeps the player's own settings file until Restore-Settings. A copy that is already there
+    # is from a run that was cut off, and is the real one.
+    if (-not $prof.SettingsFile) { return }
+    $file = Expand-ProfilePath ([string]$prof.SettingsFile)
+    if (-not (Test-Path -LiteralPath $file)) { return }
+    $copy = Join-Path $script:SettingsHome "$($prof.Key)-own-settings"
+    if (Test-Path -LiteralPath $copy) { return }
+    New-Item -ItemType Directory -Force -Path $script:SettingsHome | Out-Null
+    # Under another name first, so that a half-written copy is never taken for the real one.
+    Copy-Item -LiteralPath $file -Destination "$copy.part" -Force
+    Move-Item -LiteralPath "$copy.part" -Destination $copy
+}
+
+function Restore-Settings($prof) {
+    # Puts the player's own settings back. True when there was something to put back.
+    if (-not $prof.SettingsFile) { return $false }
+    $copy = Join-Path $script:SettingsHome "$($prof.Key)-own-settings"
+    if (-not (Test-Path -LiteralPath $copy)) { return $false }
+    Copy-Item -LiteralPath $copy -Destination (Expand-ProfilePath ([string]$prof.SettingsFile)) -Force
+    Remove-Item -LiteralPath $copy -Force
+    return $true
 }
 
 # ------------------------------------------------------------------------------------
@@ -736,7 +814,7 @@ function Install-Scratch($paths, [string]$exePath, [string]$scenario, [string]$n
         $out = 'not used: the ID table lists this build'
         $tableOk = $true
     } else {
-        $out = & (Join-Path $bin 'fablex.exe') addrlib standin-table --exe $exePath --out $table @script:dllArgs 2>&1
+        $out = @(Invoke-Tool (Join-Path $bin 'fablex.exe') (@('addrlib', 'standin-table', '--exe', $exePath, '--out', $table) + @($script:dllArgs)) -withNotes)
         $tableOk = ($LASTEXITCODE -eq 0)
     }
     Add-Content -LiteralPath (Join-Path $runDir 'orchestrator.log') -Value ("standin-table: " + ($out -join ' '))
@@ -772,6 +850,10 @@ enabled = true
     if ($scenario -eq 'crash') {
         Write-Utf8 (Join-Path $mods '_config\fablex_selftest_native.toml') "fault_on_tick = true`r`n"
     }
+    if ($scenario -eq 'overlay') {
+        # For the question about the right mouse button.
+        Write-Utf8 (Join-Path $mods '_config\fablex_selftest_native.toml') "watch_right_button = true`r`n"
+    }
 
     $cases = @()
     if ($scenario -eq 'crash') {
@@ -783,6 +865,7 @@ enabled = true
         cases    = $cases
         exclude  = @($exclude)
         budgets  = $script:prof.FrameBudgets
+        watch_overlay = $scenario -eq 'overlay'
     }
     if ($gameplay) {
         $plan.throwaway_save = [bool]$ThrowawaySave
@@ -865,11 +948,17 @@ function Stop-LeftoverGame($prof, [string]$exePath, [datetime]$after) {
     return $null
 }
 
+function Select-Running($processes) {
+    # Windows can go on listing a process that ended long ago, while another program still
+    # refers to it. It has no threads left.
+    return @($processes | Where-Object { $_ -and $_.Threads.Count -gt 0 })
+}
+
 function Get-GameProcesses($prof) {
     # Every running process of the game: its EXE (whoever started it) and its helpers.
     $found = @()
     foreach ($n in (@($prof.ProcessName) + @($prof.HelperProcesses) | Where-Object { $_ })) {
-        $found += @(Get-Process -Name $n -ErrorAction SilentlyContinue)
+        $found += @(Select-Running @(Get-Process -Name $n -ErrorAction SilentlyContinue))
     }
     return $found
 }
@@ -898,8 +987,12 @@ function Wait-GameGoneBeforeLaunch($prof) {
 
 function Close-Game($proc, [int]$closeSeconds = 30) {
     if ($null -eq $proc -or $proc.HasExited) { return 'already exited' }
-    try { [void]$proc.CloseMainWindow() } catch { }
-    if ($proc.WaitForExit($closeSeconds * 1000)) { return 'closed (WM_CLOSE)' }
+    # Ask again every few seconds: a game that is loading can miss the first time.
+    $until = (Get-Date).AddSeconds($closeSeconds)
+    while ((Get-Date) -lt $until) {
+        try { $proc.Refresh(); [void]$proc.CloseMainWindow() } catch { }
+        if ($proc.WaitForExit(5000)) { return 'closed (WM_CLOSE)' }
+    }
     # Kill only the process this script launched.
     Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
     [void]$proc.WaitForExit(10000)
@@ -909,7 +1002,8 @@ function Close-Game($proc, [int]$closeSeconds = 30) {
 function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$dropMods, [int]$attempt) {
     $prof = $ctx.Profile
     $nonce = [guid]::NewGuid().ToString('N')
-    $launchDir = Join-Path $ctx.RunDir ("{0}-{1}" -f $scenario, $attempt)
+    $switched = [string]$ctx['Switched']
+    $launchDir = Join-Path $ctx.RunDir ("{0}{1}-{2}" -f $scenario, $(if ($switched) { "-$switched" }), $attempt)
     New-Item -ItemType Directory -Force -Path $launchDir | Out-Null
     $stillRunning = @(Wait-GameGoneBeforeLaunch $prof)
     if ($stillRunning.Count -gt 0) {
@@ -925,7 +1019,9 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
     $resultsPath = Join-Path $ctx.Paths.Mods $ResultsRel
 
     $gameArgs = @($prof.Args)
-    if ($Save) { $gameArgs += @(Get-SaveArgs $prof $Save) }
+    # The overlay check works at the game's menu. Only frame generation needs the world.
+    $withSave = $Save -and ($scenario -ne 'overlay' -or $switched -eq 'framegen')
+    if ($withSave) { $gameArgs += @(Get-SaveArgs $prof $Save) }
     if ($scenario -eq 'late-boot') { $env:FABLEX_PROXY_FORCE_FALLBACK = '1' }
     $started = Get-Date
     Write-Host "    launching $($prof.Name) ($scenario, attempt $attempt)..."
@@ -976,7 +1072,12 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
             if ($scenario -ne 'crash') {
                 $outcome = 'done'
                 # The game is still running: look at what the checks inside it cannot see.
-                if ($scenario -eq 'overlay') { $extra += Get-OverlayScreenRows $proc }
+                if ($scenario -eq 'overlay' -and $switched) {
+                    $extra += Get-SwitchedRows $proc $ctx.Paths.Mods $switched ([int]$(if ($withSave) { $prof.SettingsWaitSeconds }))
+                } elseif ($scenario -eq 'overlay') {
+                    $extra += Get-OverlayScreenRows $proc
+                    $extra += Get-OverlayInputRows $proc $ctx.Paths.Mods
+                }
                 if ($Save -and $scenario -eq 'full') { $extra += Get-SaveLoadedRows $prof $Save $proc $started $resultsPath }
                 break
             }
@@ -1149,9 +1250,7 @@ function Get-CaseRows($launch) {
 function Get-BenchCompareRow([string]$fablex, [string]$report, [string]$history) {
     # What stopped working since the last good run in this game.
     if (-not (Test-Path -LiteralPath $report)) { return New-Row 'gameplay' 'bench.compare' 'FAIL' 'the game wrote no gameplay report' }
-    # 'Continue': Windows PowerShell 5.1 turns redirected native stderr into errors under 'Stop'.
-    $ErrorActionPreference = 'Continue'
-    $out = (& $fablex bench compare $report --history $history --json 2>$null) -join "`n"
+    $out = (Invoke-Tool $fablex @('bench', 'compare', $report, '--history', $history, '--json')) -join "`n"
     if (@(0, 2) -notcontains $LASTEXITCODE) { return New-Row 'gameplay' 'bench.compare' 'FAIL' "fablex bench compare failed (exit code $LASTEXITCODE)" }
     $c = $out | ConvertFrom-Json
     $detail = if (@($c.regressions).Count -gt 0) { "stopped working: $(@($c.regressions) -join '; ')" }
@@ -1231,6 +1330,10 @@ function Get-ScenarioRows($scenario, $launches, $ctx) {
     if ($scenario -eq 'gameplay') {
         $rows += Get-BenchCompareRow (Join-Path $BundleDir 'bin\fablex.exe') (Join-Path $last.Dir 'bench-report.json') $BenchHistory
     }
+    if (@('full', 'late-boot', 'overlay') -contains $scenario) {
+        $log = Join-Path $last.Dir 'logs\fablex.jsonl'
+        $rows += Get-ClosingRow $last $(if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' })
+    }
     if ($Runtime -eq 'sledgehammer' -and $scenario -ne 'gamepass') {
         # The run only counts for the runtime that ships if FableExt really booted on it:
         # FX-I001 names the runtime, FX-W004 means it fell back to its own plumbing.
@@ -1255,6 +1358,11 @@ function Get-ScenarioRows($scenario, $launches, $ctx) {
 function Initialize-ScreenCheck {
     if ('FablexScreenCheck' -as [type]) { return }
     Add-Type -TypeDefinition (Get-Content -LiteralPath (Join-Path $script:BundleDir 'screen-check.cs') -Raw)
+}
+
+function Initialize-InputDriver {
+    if ('FablexInput' -as [type]) { return }
+    Add-Type -TypeDefinition (Get-Content -LiteralPath (Join-Path $script:BundleDir 'input-driver.cs') -Raw)
 }
 
 function Get-OverlayView($proc) {
@@ -1317,6 +1425,269 @@ function Get-OverlayScreenRows($proc) {
     New-OverlayRow 'overlay.after_minimise' $view "test panel $view after the game was minimised and restored"
 }
 
+function Read-OverlayState([string]$mods) {
+    # What the overlay does right now, written by FableExt about ten times a second.
+    try { return (Read-SharedText (Join-Path $mods '_runtime\selftest\overlay.json')) | ConvertFrom-Json } catch { return $null }
+}
+
+function Wait-OverlayState([string]$mods, [scriptblock]$until, [int]$seconds = 5) {
+    # Waits until $until holds for the state ($_). Returns the last state and whether it held.
+    $end = (Get-Date).AddSeconds($seconds)
+    $state = $null
+    while ($true) {
+        $new = Read-OverlayState $mods
+        if ($null -ne $new) {
+            $state = $new
+            if (@($state | Where-Object $until).Count -gt 0) { return @{ Ok = $true; State = $state } }
+        }
+        if ((Get-Date) -ge $end) { return @{ Ok = $false; State = $state } }
+        Start-Sleep -Milliseconds 100
+    }
+}
+
+function Get-OverlayInputRows($proc, [string]$mods) {
+    # Uses the overlay like a player: presses keys, types, moves the mouse and resizes the
+    # window. The game says what arrived. Results have the IDs of the questions they answer.
+    $ids = [System.Collections.ArrayList]@('notice.mods_off', 'menu.f10', 'console.opens', 'console.typing', 'console.history', 'console.mouse',
+        'console.closes', 'display.resize', 'input.button_outside')
+    $row = { param($id, $ok, $detail) New-Row 'overlay' $id $(if ($ok) { 'PASS' } else { 'FAIL' }) "automatic: $detail" }
+    $skipRest = { param($from, $why) foreach ($id in $ids[$ids.IndexOf($from)..($ids.Count - 1)]) { New-Row 'overlay' $id 'SKIP' $why } }
+
+    $s = (Wait-OverlayState $mods { $_.attached -and $_.drawn -gt 0 } 10).State
+    if ($null -eq $s) { & $skipRest 'notice.mods_off' 'FableExt wrote no overlay state'; return }
+    # The two broken test mods cause this message (FX-E407).
+    & $row 'notice.mods_off' (@($s.notices) -contains 'FX-E407') "messages drawn: $(@($s.notices) -join ', ')"
+
+    try { Initialize-InputDriver } catch {
+        & $skipRest 'menu.f10' "Windows could not run the input check: $($_.Exception.Message)"
+        return
+    }
+    $proc.Refresh()
+    $window = $proc.MainWindowHandle
+    if (-not [FablexInput]::BringToFront($window)) {
+        & $skipRest 'menu.f10' 'the game window did not come to the front'
+        return
+    }
+    Write-Host '    pressing keys and moving the mouse in the game; please leave keyboard and mouse alone...'
+
+    # The menu.
+    [void][FablexInput]::Tap(0x79)
+    $menu = Wait-OverlayState $mods { @($_.open) -contains 'fablex.settings' -and $_.windows_drawn -gt 0 }
+    if (-not $menu.Ok) {
+        & $row 'menu.f10' $false 'F10 did not open the menu'
+    } else {
+        Start-Sleep -Milliseconds 500
+        $wide = [double](Read-OverlayState $mods).cut_off
+        [void][FablexInput]::Tap(0x1B)
+        $shut = Wait-OverlayState $mods { @($_.open).Count -eq 0 }
+        $detail = if ($wide -gt 1) { "$([int]$wide) pixels of its text are cut off" } elseif (-not $shut.Ok) { 'Escape did not close it' } else { 'opened, all text fits, closed with Escape' }
+        & $row 'menu.f10' ($wide -le 1 -and $shut.Ok) $detail
+    }
+
+    # The console: open it, type, bring the line back, scroll, close it.
+    [void][FablexInput]::TapPlace(0x29)
+    $open = Wait-OverlayState $mods { @($_.open) -contains 'fablex.console' -and $_.windows_drawn -gt 0 -and $_.keyboard_taken -and $_.mouse_taken }
+    if (-not $open.Ok) {
+        & $row 'console.opens' $false 'the key left of 1 did not open the console'
+        foreach ($id in 'console.typing', 'console.history', 'console.mouse', 'console.closes') { New-Row 'overlay' $id 'SKIP' 'the console did not open' }
+    } else {
+        & $row 'console.opens' $true 'the key left of 1 opened it'
+        Start-Sleep -Milliseconds 500
+        $before = Read-OverlayState $mods
+        # Often enough to fill a console on a 4K screen, so that there is something to scroll.
+        foreach ($i in 1..15) {
+            foreach ($c in 'HELP'.ToCharArray()) { [void][FablexInput]::Tap([int]$c) }
+            [void][FablexInput]::Tap(0x0D)
+            Start-Sleep -Milliseconds 150
+        }
+        $typed = Wait-OverlayState $mods { $_.console_last_line -eq 'help' }
+        $leak = [long]$typed.State.keys_to_game - [long]$before.keys_to_game
+        $detail = if (-not $typed.Ok) { "the console did not run the typed line (it has '$($typed.State.console_last_line)')" } elseif ($leak) { "the game saw $leak of the key presses" } else { 'help ran, and the game saw none of the keys' }
+        & $row 'console.typing' ($typed.Ok -and $leak -eq 0) $detail
+
+        [void][FablexInput]::Tap(0x26)
+        $back = Wait-OverlayState $mods { $_.console_input -eq 'help' }
+        & $row 'console.history' $back.Ok "after the Up arrow the input line says '$($back.State.console_input)'"
+        # Run it, so that the input line is empty again.
+        [void][FablexInput]::Tap(0x0D)
+        [void](Wait-OverlayState $mods { $_.console_input -eq '' })
+
+        $before = Read-OverlayState $mods
+        # Over the console, also when it kept its size from a smaller picture of the game.
+        [void][FablexInput]::MoveInside($window, 0.1, 0.1)
+        foreach ($i in 1..10) { [void][FablexInput]::MoveBy(2, 1); Start-Sleep -Milliseconds 20 }
+        foreach ($i in 1..5) { [void][FablexInput]::Wheel(1); Start-Sleep -Milliseconds 50 }
+        $scrolled = Wait-OverlayState $mods { -not $_.console_at_bottom }
+        $leak = [long]$scrolled.State.mouse_to_game - [long]$before.mouse_to_game
+        $detail = if (-not $scrolled.Ok) { 'the wheel did not scroll the console' } elseif ($leak) { "the game saw $leak mouse movements" } else { 'the console scrolled, and the game saw none of it' }
+        & $row 'console.mouse' ($scrolled.Ok -and $leak -eq 0) $detail
+    }
+
+    # Another size, with the console still open. A game that fills one monitor also gets an
+    # outside this way, for the check of the mouse button.
+    $place = [FablexInput]::Place($window)
+    $old = Read-OverlayState $mods
+    $smaller = @($place[0], $place[1], [int]($place[2] * 0.75), [int]($place[3] * 0.75))
+    [void][FablexInput]::SetPlace($window, $smaller)
+    $resized = Wait-OverlayState $mods { $_.width -ne $old.width -or $_.height -ne $old.height } 8
+    if ($resized.Ok) {
+        $still = Wait-OverlayState $mods { $_.windows_drawn -gt 0 }
+        $size = "$($resized.State.width)x$($resized.State.height)"
+    }
+
+    if ($open.Ok) {
+        [void][FablexInput]::Tap(0x1B)
+        $shut = Wait-OverlayState $mods { @($_.open).Count -eq 0 -and -not $_.keyboard_taken -and -not $_.mouse_taken }
+        # F13 does nothing in games. It must arrive now, and so must the mouse.
+        [void][FablexInput]::Tap(0x7C)
+        foreach ($i in 1..5) { [void][FablexInput]::MoveBy(2, 1); Start-Sleep -Milliseconds 20 }
+        $given = Wait-OverlayState $mods { $_.keys_to_game -gt $shut.State.keys_to_game -and $_.mouse_to_game -gt $shut.State.mouse_to_game }
+        $detail = if (-not $shut.Ok) { 'Escape did not close the console' } elseif (-not $given.Ok) { 'keys or mouse did not reach the game afterwards' } else { 'closed with Escape, and the game gets keys and mouse again' }
+        & $row 'console.closes' ($shut.Ok -and $given.Ok) $detail
+    }
+
+    # The console covers the test panel, so look for the panel once it is closed.
+    if ($resized.Ok) { $view = Wait-OverlayView $proc 10 }
+
+    Get-ButtonOutsideRow $window $mods
+
+    [void][FablexInput]::SetPlace($window, $place)
+    if (-not $resized.Ok) {
+        New-Row 'overlay' 'display.resize' 'SKIP' 'the game kept its picture size when its window was made smaller'
+        return
+    }
+    $full = Wait-OverlayState $mods { $_.width -eq $old.width -and $_.height -eq $old.height } 8
+    $again = Wait-OverlayView $proc 10
+    $detail = "overlay $view at $size, $again at $($full.State.width)x$($full.State.height) again"
+    if ($view -eq 'unreadable' -or $again -eq 'unreadable') {
+        New-Row 'overlay' 'display.resize' 'SKIP' 'Windows gave no picture of the game window'
+    } else {
+        & $row 'display.resize' ($view -eq 'visible' -and $again -eq 'visible' -and $full.Ok -and (-not $open.Ok -or $still.Ok)) $detail
+    }
+}
+
+function Get-SwitchedRows($proc, [string]$mods, [string]$switched, [int]$wait = 0) {
+    # The overlay in a game started with frame generation, upscaling or HDR on.
+    # $wait: how long the game gets to load the save, because some games only generate frames
+    # in the world and not in their menus.
+    $row = { param($id, $ok, $detail) New-Row 'overlay' $id $(if ($ok) { 'PASS' } else { 'FAIL' }) "automatic: $detail" }
+    if ($wait -gt 0) {
+        Write-Host "    giving the game $wait s to load the save..."
+        Start-Sleep -Seconds $wait
+    }
+    try { Initialize-ScreenCheck; Initialize-InputDriver } catch { return New-Row 'overlay' 'launch.note' 'SKIP' "Windows could not run the checks: $($_.Exception.Message)" }
+    if ($proc.HasExited) { return New-Row 'overlay' "overlay.$switched" 'FAIL' 'the game closed' }
+    $proc.Refresh()
+    $window = $proc.MainWindowHandle
+    [void][FablexInput]::BringToFront($window)
+    $view = Wait-OverlayView $proc 10
+    $looks = 40
+    $seen = 0
+    $first = Read-OverlayState $mods
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    for ($i = 0; $i -lt $looks; $i++) {
+        if ((Get-OverlayView $proc) -eq 'visible') { $seen++ }
+        Start-Sleep -Milliseconds 100
+    }
+    $last = Read-OverlayState $mods
+    $rate = [int](([long](Get-Prop $last 'drawn' 0) - [long](Get-Prop $first 'drawn' 0)) / $watch.Elapsed.TotalSeconds)
+    $where = if ($wait -gt 0) { 'in the save' } else { "at the game's menu" }
+    $steady = "visible in $seen of $looks pictures, $rate drawn per second, $where"
+
+    # The console: it opens, takes typing and is drawn. The Escape at the end closes it.
+    $typed = @{ Ok = $false }
+    if ([FablexInput]::BringToFront($window)) {
+        Write-Host '    typing into the console; please leave keyboard and mouse alone...'
+        [void][FablexInput]::TapPlace(0x29)
+        $open = Wait-OverlayState $mods { @($_.open) -contains 'fablex.console' -and $_.windows_drawn -gt 0 -and $_.keyboard_taken }
+        if ($open.Ok) {
+            foreach ($c in 'MODS'.ToCharArray()) { [void][FablexInput]::Tap([int]$c) }
+            [void][FablexInput]::Tap(0x0D)
+            $typed = Wait-OverlayState $mods { $_.console_last_line -eq 'mods' }
+        }
+        if ($open.Ok) { [void][FablexInput]::Tap(0x1B) }
+        [void](Wait-OverlayState $mods { @($_.open).Count -eq 0 })
+        # The console covers the test panel, so look for the panel once it is closed.
+        $afterwards = Wait-OverlayView $proc 5
+        $console = if (-not $open.Ok) { 'the console did not open' } elseif (-not $typed.Ok) { 'the console did not run the typed line' } else { "the console ran a typed line, overlay $afterwards afterwards" }
+    } else {
+        $afterwards = 'unreadable'
+        $console = 'the game window did not come to the front'
+    }
+    $s = Wait-OverlayState $mods { @($_.open).Count -eq 0 }
+    $drawing = [long](Get-Prop $s.State 'drawn' 0) -gt [long](Get-Prop $last 'drawn' 0) -and -not $proc.HasExited
+
+    if ($switched -eq 'framegen') {
+        if ($view -eq 'unreadable') { New-OverlayRow 'overlay.visible_fg_on' $view '' }
+        else { & $row 'overlay.visible_fg_on' ($seen -eq $looks) $steady }
+        & $row 'overlay.game_ok_fg_on' $drawing $(if ($drawing) { 'the game kept running and drawing (nobody judged its looks)' } else { 'the game stopped drawing' })
+        if ($afterwards -eq 'unreadable') { New-Row 'overlay' 'console.fg_on' 'SKIP' $console }
+        else { & $row 'console.fg_on' ($typed.Ok -and $afterwards -eq 'visible') $console }
+        return
+    }
+    $ok = $seen -eq $looks -and $typed.Ok -and $afterwards -eq 'visible'
+    if ($switched -eq 'upscaling') {
+        if ($view -eq 'unreadable') { New-OverlayRow 'display.upscaling' $view '' }
+        else { & $row 'display.upscaling' $ok "$steady; $console" }
+    }
+    if ($switched -eq 'hdr') {
+        # Windows turns an HDR picture into an ordinary one before the script sees it, so
+        # missing colours there can be Windows' doing: a person must look then.
+        if (-not (Get-Prop $last 'hdr' $false)) { New-Row 'overlay' 'display.hdr' 'SKIP' 'the game did not draw in HDR (is HDR on in Windows?)' }
+        elseif ($ok) { & $row 'display.hdr' $true "colours found in the HDR picture; $steady; $console" }
+        else { New-Row 'overlay' 'display.hdr' 'SKIP' "the script could not judge the HDR picture: $steady; $console" }
+    }
+}
+
+function Invoke-SwitchedLaunches($ctx) {
+    # Starts the game with the settings switched on and looks at the overlay. The caller puts
+    # the player's settings back.
+    $prof = $ctx.Profile
+    $file = Expand-ProfilePath ([string]$prof.SettingsFile)
+    # As the game left it after the start before this one, in the format this version writes.
+    $base = Read-SharedText $file
+    foreach ($run in @('framegen', 'upscaling', 'hdr' | Where-Object { $prof.SwitchedSettings.ContainsKey($_) })) {
+        [void](Wait-GameGoneBeforeLaunch $prof)
+        $key, $want = $prof.SwitchedSettings[$run]
+        Write-Utf8 $file (Set-Setting $base $key $want)
+        $ctx['Switched'] = $run
+        try { $l = Invoke-Launch $ctx 'overlay' @() @() 1 } finally { $ctx.Remove('Switched') }
+        Add-Content -LiteralPath (Join-Path $ctx.RunDir 'orchestrator.log') -Value ("launch overlay with $run on: outcome=$($l.Outcome) note=$($l.Note) close=$($l.Close)")
+        Write-Host "    outcome with $($run): $($l.Outcome) $($l.Note)"
+        # A game that does not know a value, or can't use it here, puts another one in its file.
+        # The number after the @ is a place in a list that depends on the graphics card.
+        $now = Get-Setting (Read-SharedText $file) $key
+        if ($l.Outcome -ne 'done') {
+            New-Row 'overlay' "overlay.start_with_$run" 'FAIL' "with $run on the game did not finish the checks ($($l.Outcome); $($l.Note))"
+        } elseif (($now -replace '@.*$') -ne ($want -replace '@.*$')) {
+            New-Row 'overlay' "overlay.start_with_$run" 'SKIP' "the game changed the setting to $now, so nothing was checked with it"
+        } else { @(Get-Prop $l 'Extra' @()) }
+    }
+}
+
+function Get-ButtonOutsideRow([IntPtr]$window, [string]$mods) {
+    $title = 'input.button_outside'
+    $log = Join-Path $mods '_runtime\logs\fablex.jsonl'
+    $result = { Get-RightButtonResult $(if (Test-Path -LiteralPath $log) { Read-SharedText $log } else { '' }) }
+    [void][FablexInput]::MoveInside($window, 0.5, 0.5)
+    # F7 makes the native test plugin take the mouse, so that the game does not hold it inside.
+    [void][FablexInput]::Tap(0x76)
+    Start-Sleep -Milliseconds 500
+    [void][FablexInput]::RightButton($true)
+    try {
+        Start-Sleep -Milliseconds 300
+        $out = [FablexInput]::MoveOutside($window)
+        Start-Sleep -Milliseconds 300
+    } finally { [void][FablexInput]::RightButton($false) }
+    Start-Sleep -Seconds 1
+    $r = & $result
+    # Back to the game, in case the button opened a menu of another program.
+    [void][FablexInput]::BringToFront($window)
+    [void][FablexInput]::Tap(0x76)
+    if (-not $out) { return New-Row 'overlay' $title 'SKIP' 'the game covers every monitor, so there is no outside' }
+    return New-Row 'overlay' $title $r.Status "automatic: $($r.Detail)"
+}
+
 function Get-LastHeartbeatFrame([string]$resultsPath) {
     $hb = @((Read-JsonLines $resultsPath) | Where-Object { $_.type -eq 'heartbeat' }) | Select-Object -Last 1
     return [int64](Get-Prop $hb 'frame' 0)
@@ -1326,7 +1697,12 @@ function Get-SaveLoadedRows($prof, [string]$save, $proc, [datetime]$started, [st
     # Whether the game loaded the save given with -Save, read from the game's own log, and
     # whether it goes on with all test mods. The save's name stays out of the report.
     if (-not $prof.SaveLoadedLog -or -not $prof.SaveLoadedPattern) {
-        return New-Row 'full' 'save.loaded' 'SKIP' 'the profile does not say how the game shows that a save is loaded (SaveLoadedLog, SaveLoadedPattern)'
+        New-Row 'full' 'save.loaded' 'SKIP' 'the profile does not say how the game shows that a save is loaded (SaveLoadedLog, SaveLoadedPattern)'
+        # It still gets the time to load, so that a crash there would show.
+        Write-Host "    giving the game $($prof.SettingsWaitSeconds) s to load the save..."
+        Start-Sleep -Seconds ([int]$prof.SettingsWaitSeconds)
+        Get-KeepsRunningRow $proc $resultsPath $watchSeconds
+        return
     }
     $log = Expand-ProfilePath ([string]$prof.SaveLoadedLog)
     $pattern = ([string]$prof.SaveLoadedPattern).Replace('{0}', [regex]::Escape($save))
@@ -1346,23 +1722,60 @@ function Get-SaveLoadedRows($prof, [string]$save, $proc, [datetime]$started, [st
         return New-Row 'full' 'save.loaded' 'FAIL' $why
     }
     New-Row 'full' 'save.loaded' 'PASS' "the game's log says the save is loaded"
+    Get-KeepsRunningRow $proc $resultsPath $watchSeconds
+}
+
+function Get-KeepsRunningRow($proc, [string]$resultsPath, [int]$watchSeconds) {
     $before = Get-LastHeartbeatFrame $resultsPath
     Start-Sleep -Seconds $watchSeconds
     $frames = (Get-LastHeartbeatFrame $resultsPath) - $before
     $ok = $frames -gt 0 -and -not $proc.HasExited
-    New-Row 'full' 'save.keeps_running' ($(if ($ok) { 'PASS' } else { 'FAIL' })) "$frames frames in $watchSeconds s with the save loaded"
+    return New-Row 'full' 'save.keeps_running' ($(if ($ok) { 'PASS' } else { 'FAIL' })) "$frames frames in $watchSeconds s after the time to load the save"
 }
 
-function Invoke-OverlayQuestions($ctx, $done) {
-    # $done: the rows of the automatic checks. What they showed is not asked again.
-    $rows = @()
-    $seen = @{ 'overlay.visible_fg_off' = 'overlay.on_screen'; 'display.minimise' = 'overlay.after_minimise' }
-    $passed = @($done | Where-Object { $_.Status -eq 'PASS' } | ForEach-Object { $_.Id })
-    Write-Host ''
-    Write-Host '  The game is running with the FableExt overlay on. Answer y or n for each question.' -ForegroundColor Yellow
-    Write-Host '  Switch to the game with Alt+Tab to look, then come back to this window.' -ForegroundColor Yellow
-    $fg = $ctx.Profile.FrameGenSetting
+function Get-RightButtonResult([string]$log) {
+    # What the native test plugin logged about the right mouse button (F7 takes the mouse).
+    $lines = @([regex]::Matches($log, 'self-test (mouse taken=\w+|right button \w+)') | ForEach-Object { $_.Groups[1].Value })
+    if ($lines -notcontains 'mouse taken=true') { return @{ Status = 'SKIP'; Detail = 'F7 was not pressed in the game' } }
+    $button = @($lines | Where-Object { $_ -like 'right button*' })
+    if ($button -notcontains 'right button down') { return @{ Status = 'SKIP'; Detail = 'the right button was not pressed in the game' } }
+    if ($button[-1] -eq 'right button up') { return @{ Status = 'PASS'; Detail = 'the release arrived' } }
+    return @{ Status = 'FAIL'; Detail = 'the right button still counts as held' }
+}
+
+function Invoke-RightButtonQuestion($ctx) {
+    $title = 'A right mouse button let go outside the game window does not stay held'
+    Write-Host '  This one needs a second monitor and the game in a window or borderless.' -ForegroundColor Yellow
+    Write-Host '  In the game: press F7 (the mouse is now free), hold the RIGHT mouse button over the game,'
+    Write-Host '  move onto the second monitor, let go there, and come back to this window with Alt+Tab.'
+    $a = (Read-Host '  Press Enter when done [s = skip]').Trim().ToLower()
+    if ($a -eq 's') { return New-Row 'overlay' 'input.button_outside' 'SKIP' 'manual: skipped' $false $title }
+    Start-Sleep -Seconds 1
+    $log = Join-Path $ctx.Paths.Mods '_runtime\logs\fablex.jsonl'
+    $r = Get-RightButtonResult $(if (Test-Path -LiteralPath $log) { Read-SharedText $log } else { '' })
+    Write-Host "    $($r.Status): $($r.Detail)"
+    Write-Host '  Press F7 in the game once more to give the mouse back.'
+    return New-Row 'overlay' 'input.button_outside' $r.Status $r.Detail $false $title
+}
+
+function Get-ClosingRow($launch, [string]$log) {
+    # The mod event "the game closes" is only sent when the game closes by itself.
+    if ($launch.Outcome -ne 'done' -or $launch.Close -notlike 'closed*') {
+        return New-Row $launch.Scenario 'close.event' 'SKIP' 'the game did not close by itself'
+    }
+    $heard = $log -match 'self-test heard that the game closes'
+    return New-Row $launch.Scenario 'close.event' ($(if ($heard) { 'PASS' } else { 'FAIL' })) ($(if ($heard) { 'a mod heard it' } else { 'no mod heard it' }))
+}
+
+function Get-OpenQuestions($prof, $done) {
+    # The questions nothing answered yet. $done: the rows of the automatic checks. A check that
+    # failed is not asked again either; one that could not run is.
+    $seen = @{ 'overlay.visible_fg_off' = 'overlay.on_screen'; 'overlay.no_flicker_fg_off' = 'overlay.steady'; 'display.minimise' = 'overlay.after_minimise' }
+    $settled = @($done | Where-Object { $_.Status -eq 'PASS' -or $_.Status -eq 'FAIL' } | ForEach-Object { $_.Id })
+    $fg = $prof.FrameGenSetting
     $questions = @(
+        @('notice.mods_off', 'When the first pictures of the game came up, did a message on screen say that mods are switched off because of a problem? (Two test mods are broken on purpose.)'),
+        @('menu.f10', 'Press F10. Does the FableExt menu open, does all its text fit, and does the button for the support summary have its own place? Close it with Escape.'),
         @('overlay.visible_fg_off', 'With frame generation OFF in the game settings: is the FableExt overlay visible?'),
         @('overlay.no_flicker_fg_off', 'With frame generation OFF: is the overlay steady (no flicker or tearing)?'),
         @('overlay.visible_fg_on', "Now turn frame generation ON ($fg). Is the overlay still visible and steady?"),
@@ -1379,17 +1792,26 @@ function Invoke-OverlayQuestions($ctx, $done) {
         @('display.upscaling', 'Keep the console open and switch upscaling (DLSS, FSR or XeSS) on, then off. Is the console still steady and sharp?'),
         @('console.closes', 'Press Escape. Does the console close, and do keyboard, mouse and camera work normally again (no stuck keys)?')
     )
+    # The script starts the game with frame generation on instead of switching it while it runs.
+    if ($prof.SwitchedSettings.Count -gt 0) { $settled += 'overlay.toggle_ok' }
     # Asked only when the game has frame generation.
     $fgOnly = @('overlay.visible_fg_on', 'overlay.game_ok_fg_on', 'overlay.toggle_ok', 'console.fg_on')
+    $open = @($questions | Where-Object {
+        $by = if ($seen.ContainsKey($_[0])) { $seen[$_[0]] } else { $_[0] }
+        ($settled -notcontains $by) -and ($prof.HasFrameGen -or $fgOnly -notcontains $_[0])
+    })
+    # The text of the last one is in Invoke-RightButtonQuestion.
+    if ($settled -notcontains 'input.button_outside') { $open += , @('input.button_outside', '') }
+    return , $open
+}
+
+function Invoke-OverlayQuestions($ctx, $questions) {
+    $rows = @()
+    Write-Host ''
+    Write-Host '  The game is running with the FableExt overlay on. Answer y or n for each question.' -ForegroundColor Yellow
+    Write-Host '  Switch to the game with Alt+Tab to look, then come back to this window.' -ForegroundColor Yellow
     foreach ($q in $questions) {
-        if ($seen.ContainsKey($q[0]) -and $passed -contains $seen[$q[0]]) {
-            $rows += New-Row 'overlay' $q[0] 'SKIP' "checked automatically ($($seen[$q[0]]))" $false $q[1]
-            continue
-        }
-        if ((-not $ctx.Profile.HasFrameGen) -and ($fgOnly -contains $q[0])) {
-            $rows += New-Row 'overlay' $q[0] 'SKIP' "the game has no frame generation" $false $q[1]
-            continue
-        }
+        if ($q[0] -eq 'input.button_outside') { $rows += Invoke-RightButtonQuestion $ctx; continue }
         $a = ''
         while ($a -notin @('y', 'n', 's')) { $a = (Read-Host "  $($q[1]) [y = yes, n = no, s = skip]").Trim().ToLower() }
         $st = @{ y = 'PASS'; n = 'FAIL'; s = 'SKIP' }[$a]
@@ -1493,11 +1915,31 @@ $script:Catalogue = @{
     'hotreload.lua' = 'Editing a Lua file reloads it in-game'
     'native.hook_roundtrip' = 'Hook install and remove on real game code'
     'native.input' = 'A native plugin keeps the keyboard from the game and gives it back'
+    'native.own_lua' = 'A mod''s Lua script calls a function of the mod''s own native plugin'
+    'close.event' = 'Mods hear that the game closes'
+    'input.button_outside' = 'A right mouse button let go outside the game window does not stay held'
     'console.window' = 'Console window registered and its toggle key hooked'
     'console.lua' = 'Console runs a Lua line typed into it'
     'console.capture' = 'Opening the console takes game input; closing gives it back'
     'overlay.on_screen' = 'The overlay is on the screen (seen in a picture of the game window)'
     'overlay.steady' = 'The overlay is in every one of many pictures taken in a row'
+    'notice.mods_off' = 'A message on screen says that broken mods are switched off'
+    'menu.f10' = 'F10 opens the menu, its text fits, and Escape closes it'
+    'console.opens' = 'The key left of 1 opens the console'
+    'console.typing' = 'A line typed into the console runs, and the game sees none of the keys'
+    'console.history' = 'The Up arrow brings the last line back'
+    'console.mouse' = 'The mouse scrolls the console, and the game sees none of it'
+    'overlay.visible_fg_on' = 'The overlay is steady with frame generation on'
+    'overlay.game_ok_fg_on' = 'The game keeps running with frame generation on'
+    'overlay.toggle_ok' = 'The game goes on when its graphics settings are switched'
+    'overlay.start_with_framegen' = 'The game starts with frame generation on'
+    'overlay.start_with_hdr' = 'The game starts with HDR on'
+    'overlay.start_with_upscaling' = 'The game starts with upscaling on'
+    'console.fg_on' = 'The console works with frame generation on'
+    'display.hdr' = 'The overlay is right in HDR'
+    'display.upscaling' = 'The overlay and the console work with upscaling on'
+    'console.closes' = 'Escape closes the console, and the game gets keys and mouse again'
+    'display.resize' = 'The overlay is there after the game picture changes its size, and back'
     'overlay.after_minimise' = 'The overlay is back after the game was minimised and restored'
     'save.loaded' = 'The game loaded a save with FableExt and the test mods running'
     'save.keeps_running' = 'The game goes on after the save is loaded'
@@ -1629,7 +2071,7 @@ Write-Ok "game EXE found: $($exe.Rel)$(if ($steamBuild) { " (Steam build $steamB
 $exeHash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLower()
 
 Write-Step 'Safety checks'
-if (Get-Process -Name $prof.ProcessName -ErrorAction SilentlyContinue) {
+if (@(Select-Running @(Get-Process -Name $prof.ProcessName -ErrorAction SilentlyContinue)).Count -gt 0) {
     Stop-WithMessage "$($prof.Name) is already running. Quit it first."
 }
 if ($prof.RequireFirewallBlock) {
@@ -1676,7 +2118,7 @@ $paths = Get-InstallPaths (Split-Path $exePath)
 Assert-CanInstall $paths
 
 Write-Step 'Checking the game imports version.dll (how FableExt loads)'
-$recon = & (Join-Path $BundleDir 'bin\fablex.exe') recon $exePath --json 2>$null
+$recon = Invoke-Tool (Join-Path $BundleDir 'bin\fablex.exe') @('recon', $exePath, '--json')
 $imports = @()
 try { $imports = @((($recon -join "`n") | ConvertFrom-Json).pe_imports | ForEach-Object { $_.dll }) } catch { }
 $importsVersion = $imports -contains 'version.dll'
@@ -1705,11 +2147,19 @@ if ($Save) {
     Write-Ok "the game will load '$Save'; your saves were copied to $saveBackup"
 }
 
+if (Restore-Settings $prof) { Write-Ok "put the game's own settings back, which an earlier run had changed" }
+
 $ctx = @{ Profile = $prof; ExePath = $exePath; Paths = $paths; RunDir = $runDir; SteamRoot = $steamRoot; GamePass = $isGamePassRun; StoreAumid = $storeAumid }
 $rows = @()
 $rows += New-Row 'setup' 'setup.recon_imports_version_dll' ($(if ($importsVersion) { 'PASS' } else { 'SKIP' })) ($(if ($importsVersion) { 'direct import' } else { 'not a direct import' }))
 
 try {
+    # Before the first start: a game can change its settings when it starts or loads a save.
+    Protect-Settings $prof
+    if ($Scenario -contains 'overlay') {
+        # Nobody may touch the PC for minutes, and a dark screen has no picture to check.
+        try { Initialize-InputDriver; [FablexInput]::KeepScreenOn($true) } catch { Write-Warn2 'could not keep the screen on; please turn off the screen timeout' }
+    }
     foreach ($sc in $Scenario) {
         Write-Step "Scenario: $sc"
         $launches = @()
@@ -1732,13 +2182,26 @@ try {
         } else {
             Write-Host "    outcome: $($first.Outcome) $($first.Note)"
         }
-        if ($sc -eq 'overlay' -and $first.Outcome -eq 'done' -and -not $NoQuestions) {
+        $auto = @(Get-Prop $first 'Extra' @())
+        $questions = @()
+        if ($sc -eq 'overlay' -and $first.Outcome -eq 'done') {
+            if ($prof.SettingsFile -and (Test-Path -LiteralPath (Expand-ProfilePath ([string]$prof.SettingsFile)))) {
+                $more = @(Invoke-SwitchedLaunches $ctx)
+                $rows += $more
+                $auto += $more
+            }
+            $questions = Get-OpenQuestions $prof $auto
+        }
+        if ($questions.Count -gt 0 -and -not $NoQuestions) {
             # Keep the game open for the questions: relaunch interactively.
-            Write-Host '    starting the game again for the overlay questions...'
+            Write-Host "    starting the game again for $($questions.Count) questions the script can't answer..."
+            if ($questions[0][0] -eq 'notice.mods_off') {
+                Write-Host '    Watch the first pictures of the game: a message about switched-off mods should show for 15 seconds.' -ForegroundColor Yellow
+            }
             [void](Wait-GameGoneBeforeLaunch $prof)
             [void](Install-Scratch $paths $exePath 'overlay' ([guid]::NewGuid().ToString('N')) @() @() $runDir)
             $p = Start-Game $ctx @($prof.Args) (Get-Date)
-            $rows += Invoke-OverlayQuestions $ctx (Get-Prop $first 'Extra' @())
+            $rows += Invoke-OverlayQuestions $ctx $questions
             [void](Close-Game $p ([int]$prof.CloseSeconds))
             [void](Wait-GameExit $prof ([int]$prof.ExitWaitSeconds))
             Start-Sleep -Seconds 2
@@ -1751,6 +2214,8 @@ try {
         $rows += Get-ScenarioRows $sc $launches $ctx
     }
 } finally {
+    if ('FablexInput' -as [type]) { [FablexInput]::KeepScreenOn($false) }
+    if (Restore-Settings $prof) { Write-Ok "put the game's own settings back" }
     if (-not $KeepInstalled) {
         Uninstall-Scratch $paths
         Write-Ok 'removed the self-test files from the game folder'

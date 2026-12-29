@@ -13,10 +13,13 @@
 //! * `native.tick`: `on_tick` fires.
 //! * `native.input`: the plugin reads input, keeps the keyboard from the game for a moment
 //!   and gives it back (skipped with the overlay off).
+//! * `native.own_lua`: reported by the mod's Lua script, which calls [`INTERFACE`] here.
 //! * `canary.native`: always FAIL.
 //!
 //! With `fault_on_tick = true` in `_config/fablex_selftest_native.toml` it raises an
-//! access violation on its 30th tick instead, for the crash-dump launch.
+//! access violation on its 30th tick instead, for the crash-dump launch. With
+//! `watch_right_button = true` F7 takes the mouse from the game and gives it back, and each
+//! change of the right button is logged, for a question of the overlay check.
 
 #![allow(unsafe_code)]
 
@@ -26,7 +29,8 @@ use std::sync::Mutex;
 
 use fablex_abi::{
     FablexHostApi, FablexInputState, FablexLogLevel, FablexPluginVTable, FablexStatus, FablexStr,
-    FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR, FABLEX_INPUT_KEYBOARD,
+    FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR, FABLEX_INPUT_KEYBOARD, FABLEX_INPUT_MOUSE,
+    FABLEX_MOUSE_RIGHT,
 };
 
 /// Mod ID of this plugin (matches its folder and manifest).
@@ -46,6 +50,42 @@ unsafe impl Send for HostCopy {}
 static HOST: Mutex<Option<HostCopy>> = Mutex::new(None);
 static TICKS: AtomicU32 = AtomicU32::new(0);
 static FAULT_ON_TICK: AtomicBool = AtomicBool::new(false);
+static WATCH_RIGHT_BUTTON: AtomicBool = AtomicBool::new(false);
+
+/// Interface that the mod's own Lua script calls, as `fablex_selftest_native/math`.
+pub const INTERFACE: &str = "math";
+
+/// `twice(n)`: the only method of [`INTERFACE`].
+unsafe extern "C" fn interface_call(
+    _ctx: *mut c_void,
+    method: FablexStr,
+    args_json: FablexStr,
+    out_buf: *mut u8,
+    buf_cap: usize,
+    out_len: *mut usize,
+) -> FablexStatus {
+    // SAFETY: The host passes strings that live for the call.
+    let (method, args) = unsafe { (method.as_str(), args_json.as_str()) };
+    if method != Ok("twice") {
+        return FablexStatus::ErrNotFound;
+    }
+    let Some(n) = args.ok().and_then(|a| a.trim().parse::<i32>().ok()) else {
+        return FablexStatus::ErrInvalidArg;
+    };
+    let answer = (i64::from(n) * 2).to_string();
+    if out_len.is_null() {
+        return FablexStatus::ErrInvalidArg;
+    }
+    // SAFETY: `out_len` is writable, and `out_buf` holds `buf_cap` bytes.
+    unsafe {
+        *out_len = answer.len();
+        if out_buf.is_null() || buf_cap < answer.len() {
+            return FablexStatus::ErrBufferTooSmall;
+        }
+        core::ptr::copy_nonoverlapping(answer.as_ptr(), out_buf, answer.len());
+    }
+    FablexStatus::Ok
+}
 
 fn host() -> Option<FablexHostApi> {
     HOST.lock()
@@ -182,6 +222,37 @@ fn input_check(h: &FablexHostApi, tick: u32) {
             finish("FAIL", &format!("stuck at step {step}, captured={held}"));
         }
         _ => {}
+    }
+}
+
+/// Whether F7 and the right button were down on the last tick.
+static WATCHED: (AtomicBool, AtomicBool) = (AtomicBool::new(false), AtomicBool::new(false));
+
+/// F7 takes the mouse from the game, so the cursor can leave its window, and gives it back.
+/// The self-test script looks for the lines about the right button.
+fn watch_right_button(h: &FablexHostApi) {
+    const F7: usize = 0x76;
+    let (Some(state), Some(capture)) = (h.input_state, h.input_capture) else {
+        return;
+    };
+    let me = FablexStr::from_str(MOD_ID);
+    let mut now = FablexInputState::empty();
+    // SAFETY: `now` is writable and says its own size.
+    if unsafe { state(h.host_ctx, me, &mut now) } != FablexStatus::Ok {
+        return;
+    }
+    let key = now.keys_down[F7 / 64] >> (F7 % 64) & 1 != 0;
+    if key && !WATCHED.0.swap(key, Ordering::Relaxed) {
+        let take = now.captured & FABLEX_INPUT_MOUSE == 0;
+        // SAFETY: The string lives for the call.
+        let st = unsafe { capture(h.host_ctx, me, if take { FABLEX_INPUT_MOUSE } else { 0 }) };
+        log(h, &format!("self-test mouse taken={take} ({st:?})"));
+    }
+    WATCHED.0.store(key, Ordering::Relaxed);
+    let right = now.buttons_down >> FABLEX_MOUSE_RIGHT & 1 != 0;
+    if right != WATCHED.1.swap(right, Ordering::Relaxed) {
+        let how = if right { "down" } else { "up" };
+        log(h, &format!("self-test right button {how}"));
     }
 }
 
@@ -395,15 +466,35 @@ unsafe extern "C" fn on_register(_ctx: *mut c_void, host: *const FablexHostApi) 
         let cfg = read_buf(|buf, cap, len| unsafe {
             f(h.host_ctx, FablexStr::from_str(MOD_ID), buf, cap, len)
         });
-        let fault = cfg.is_some_and(|t| {
-            t.lines()
-                .map(|l| l.split('#').next().unwrap_or("").replace(' ', ""))
-                .any(|l| l == "fault_on_tick=true")
-        });
-        FAULT_ON_TICK.store(fault, Ordering::Relaxed);
+        let is_on = |key: &str| {
+            cfg.as_deref().is_some_and(|t| {
+                t.lines()
+                    .map(|l| l.split('#').next().unwrap_or("").replace(' ', ""))
+                    .any(|l| l.strip_prefix(key) == Some("=true"))
+            })
+        };
+        FAULT_ON_TICK.store(is_on("fault_on_tick"), Ordering::Relaxed);
+        WATCH_RIGHT_BUTTON.store(is_on("watch_right_button"), Ordering::Relaxed);
     }
     if FAULT_ON_TICK.load(Ordering::Relaxed) {
         log(&h, "crash launch: will fault on purpose on tick 30");
+    }
+    if let Some(provide) = h.provide_interface {
+        // SAFETY: Strings live for the call; the handler is a function of this DLL.
+        let st = unsafe {
+            provide(
+                h.host_ctx,
+                FablexStr::from_str(MOD_ID),
+                FablexStr::from_str(INTERFACE),
+                FablexStr::from_str("1.0.0"),
+                Some(interface_call),
+                core::ptr::null_mut(),
+                core::ptr::null(),
+            )
+        };
+        if st != FablexStatus::Ok {
+            log(&h, &format!("provide_interface returned {st:?}"));
+        }
     }
     run_register_checks(&h);
     FablexStatus::Ok
@@ -419,6 +510,9 @@ unsafe extern "C" fn on_tick(_ctx: *mut c_void, _dt: f32) -> FablexStatus {
     if !FAULT_ON_TICK.load(Ordering::Relaxed) {
         if let Some(h) = host() {
             input_check(&h, n);
+            if WATCH_RIGHT_BUTTON.load(Ordering::Relaxed) {
+                watch_right_button(&h);
+            }
         }
     }
     if n == FAULT_TICK && FAULT_ON_TICK.load(Ordering::Relaxed) {
@@ -457,6 +551,22 @@ mod tests {
         assert_eq!(st, FablexStatus::Ok);
         assert_eq!(unsafe { vt.mod_id.as_str() }.unwrap(), MOD_ID);
         assert!(vt.on_register.is_some() && vt.on_tick.is_some());
+    }
+
+    #[test]
+    fn the_interface_doubles_a_number_and_asks_for_room() {
+        let call = |method: &str, args: &str, cap: usize| {
+            let (mut buf, mut len) = ([0u8; 16], 0usize);
+            let (m, a) = (FablexStr::from_str(method), FablexStr::from_str(args));
+            let st = unsafe {
+                interface_call(core::ptr::null_mut(), m, a, buf.as_mut_ptr(), cap, &mut len)
+            };
+            (st, String::from_utf8_lossy(&buf[..len]).into_owned())
+        };
+        assert_eq!(call("twice", "21", 16), (FablexStatus::Ok, "42".to_owned()));
+        assert_eq!(call("twice", "21", 1).0, FablexStatus::ErrBufferTooSmall);
+        assert_eq!(call("twice", "null", 16).0, FablexStatus::ErrInvalidArg);
+        assert_eq!(call("other", "21", 16).0, FablexStatus::ErrNotFound);
     }
 
     #[test]

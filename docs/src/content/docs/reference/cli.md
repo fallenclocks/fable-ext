@@ -368,7 +368,7 @@ fablex addrlib readiness --table <table> [--exe <game.exe> [--report <canary.jso
 fablex addrlib scan  --table <table> --exe <game.exe> [--json]
 fablex addrlib regen --table <table> --exe <game.exe> --steam-build-id <id> [--exe-version <v>] [--write] [--report-md <file>] [--report-json <file>]
 fablex addrlib merge --table <table> --from <ids.json> --exe <game.exe> [--write]
-fablex addrlib find  --exe <game.exe> (--grep <text> | --string <text> | --rva <hex> [--field <offset> [--also <hex>]...] | --rtti <class> | --self-check [N]) [--json]
+fablex addrlib find  --exe <game.exe> (--grep <text> | --string <text> | --name <name> | --rva <hex> [--field <offset> [--also <hex>]...] | --data <hex> | --globals <hex> | --rtti <class> | --self-check [N]) [--json]
 fablex addrlib standin-table --exe <game.exe> --out <table> [--dll <game.dll>]...
 fablex addrlib sample --out <dir> [--variant 0|1|2]
 fablex addrlib patch --table <table> --exe <new.exe> [--old-exe <old.exe>] [--apply high|none] [--accept ID=#N|ID=0xRVA] [--write] [--report-json <file>] [--report-md <file>]
@@ -407,7 +407,9 @@ fablex addrlib preview-review --table <table> --exe <game.exe> --bundle <file> -
 | `--string <text>` | The same for one exact string. When exactly one function uses it, proposes signatures for that function. |
 | `--name <name>` | The function the game itself registers under this name in one of its own lists, such as a script function or console command (a hash as `0x...`), and signatures for it. If the name leads to more than one function, lists them (exit 2). |
 | `--rva <hex>` | Proposes signatures for the function containing that address. Add `--anchor <string>` (repeatable) for strings used inside it. |
-| `--rva <hex> --field <offset>` | For a field ID: `--rva` is an instruction that reads the field and `--field` its offset (both hex). Proposes a `field_disp` signature with the displacement wildcarded, checked to resolve back to the offset. `--also <hex>` (repeatable) adds the signature of another instruction that reads the same field, which [fields that mods can write](/reference/address-library/#fields-field_offset-ids) need. With `--emit-id`, also give `--owner <type>` and `--type <f32, i32, ptr, ...>`. |
+| `--rva <hex> --field <offset>` | For a field ID: `--rva` is an instruction that reads the field and `--field` its offset (both hex). Proposes a `field_disp` signature with the displacement wildcarded, checked to resolve back to the offset. `--also <hex>` (repeatable) adds the signature of another instruction that reads the same field, which [fields that mods can write](/reference/address-library/#fields-field_offset-ids) need. Without `--also`, `find` looks for a second one in the same function. With `--emit-id`, also give `--owner <type>` and `--type <f32, i32, ptr, ...>`. |
+| `--globals <hex>` | The writable globals that the function containing that address uses, with the instruction for each and whether it loads 8 bytes, as code does for a pointer. |
+| `--data <hex>` | Proposes signatures for the global at that address, from two functions that use it when possible. `--emit-id` writes a [`data` ID](/reference/address-library/#globals-data-ids). Exit 2 if no signature works. |
 | `--rtti <class>` | The primary vtable of an MSVC RTTI class (`Player`, `ns::Player` or `.?AVPlayer@@`) and its slots (`--slots`). |
 | `--self-check [N]` | Tests the finder on this EXE: each of N sample functions must get at least one signature that resolves back to it, and at least 80% must get a byte pattern (a few functions have bytes that repeat elsewhere, such as identical template copies). Exit 2 if not. |
 
