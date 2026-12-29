@@ -1439,7 +1439,7 @@ fn main() {
             args.expect_module,
             args.refuse_module
         );
-        let _ = (&args.open_file, args.hash_code, &args.without);
+        let _ = (&args.open_file, args.hash_code, args.stay, &args.without);
     }
 }
 
