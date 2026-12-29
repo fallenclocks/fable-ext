@@ -91,7 +91,7 @@ The Sledgehammer gate is a set of test runs: the self-test and the overlay check
 | `overlay.*` with frame generation on, `console.fg_on` | Automatic | SKIP: RDR2 has no frame generation | Asked | Asked |
 | `display.hdr`, `display.upscaling` | Automatic. HDR is asked when the script can't judge the picture | Asked | Asked | Asked |
 | `overlay.on_screen`, `overlay.steady`, `overlay.after_minimise` | Expected PASS | Expected PASS | Expected PASS | Expected PASS |
-| `close.event` | PASS, or SKIP if the game does not close by itself when asked | Same | Same | Same |
+| `close.event` | PASS, also in the overlay check, or SKIP if the game does not close by itself when asked | Same | Same | Same |
 | `notice.mods_off`, `menu.f10`, `input.button_outside` | Asked. The last one needs a second monitor | Same | Same | Same |
 | `overlay.visible_fg_off`, `overlay.no_flicker_fg_off`, `display.minimise`, `display.resize`, `notice.mods_off`, `menu.f10`, `input.button_outside`, `console.opens`, `console.typing`, `console.history`, `console.mouse`, `console.closes` | Asked only when the automatic check did not pass | Same | Same | Same |
 | `gamepass.*` | Run on its own when owned on Game Pass | Refused (no Store copy) | Refused (account risk) | Run on its own |

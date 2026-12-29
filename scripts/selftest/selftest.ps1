@@ -987,8 +987,12 @@ function Wait-GameGoneBeforeLaunch($prof) {
 
 function Close-Game($proc, [int]$closeSeconds = 30) {
     if ($null -eq $proc -or $proc.HasExited) { return 'already exited' }
-    try { [void]$proc.CloseMainWindow() } catch { }
-    if ($proc.WaitForExit($closeSeconds * 1000)) { return 'closed (WM_CLOSE)' }
+    # Ask again every few seconds: a game that is loading can miss the first time.
+    $until = (Get-Date).AddSeconds($closeSeconds)
+    while ((Get-Date) -lt $until) {
+        try { $proc.Refresh(); [void]$proc.CloseMainWindow() } catch { }
+        if ($proc.WaitForExit(5000)) { return 'closed (WM_CLOSE)' }
+    }
     # Kill only the process this script launched.
     Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
     [void]$proc.WaitForExit(10000)
@@ -1326,7 +1330,7 @@ function Get-ScenarioRows($scenario, $launches, $ctx) {
     if ($scenario -eq 'gameplay') {
         $rows += Get-BenchCompareRow (Join-Path $BundleDir 'bin\fablex.exe') (Join-Path $last.Dir 'bench-report.json') $BenchHistory
     }
-    if ($scenario -eq 'full' -or $scenario -eq 'late-boot') {
+    if (@('full', 'late-boot', 'overlay') -contains $scenario) {
         $log = Join-Path $last.Dir 'logs\fablex.jsonl'
         $rows += Get-ClosingRow $last $(if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' })
     }
@@ -1693,7 +1697,12 @@ function Get-SaveLoadedRows($prof, [string]$save, $proc, [datetime]$started, [st
     # Whether the game loaded the save given with -Save, read from the game's own log, and
     # whether it goes on with all test mods. The save's name stays out of the report.
     if (-not $prof.SaveLoadedLog -or -not $prof.SaveLoadedPattern) {
-        return New-Row 'full' 'save.loaded' 'SKIP' 'the profile does not say how the game shows that a save is loaded (SaveLoadedLog, SaveLoadedPattern)'
+        New-Row 'full' 'save.loaded' 'SKIP' 'the profile does not say how the game shows that a save is loaded (SaveLoadedLog, SaveLoadedPattern)'
+        # It still gets the time to load, so that a crash there would show.
+        Write-Host "    giving the game $($prof.SettingsWaitSeconds) s to load the save..."
+        Start-Sleep -Seconds ([int]$prof.SettingsWaitSeconds)
+        Get-KeepsRunningRow $proc $resultsPath $watchSeconds
+        return
     }
     $log = Expand-ProfilePath ([string]$prof.SaveLoadedLog)
     $pattern = ([string]$prof.SaveLoadedPattern).Replace('{0}', [regex]::Escape($save))
@@ -1713,11 +1722,15 @@ function Get-SaveLoadedRows($prof, [string]$save, $proc, [datetime]$started, [st
         return New-Row 'full' 'save.loaded' 'FAIL' $why
     }
     New-Row 'full' 'save.loaded' 'PASS' "the game's log says the save is loaded"
+    Get-KeepsRunningRow $proc $resultsPath $watchSeconds
+}
+
+function Get-KeepsRunningRow($proc, [string]$resultsPath, [int]$watchSeconds) {
     $before = Get-LastHeartbeatFrame $resultsPath
     Start-Sleep -Seconds $watchSeconds
     $frames = (Get-LastHeartbeatFrame $resultsPath) - $before
     $ok = $frames -gt 0 -and -not $proc.HasExited
-    New-Row 'full' 'save.keeps_running' ($(if ($ok) { 'PASS' } else { 'FAIL' })) "$frames frames in $watchSeconds s with the save loaded"
+    return New-Row 'full' 'save.keeps_running' ($(if ($ok) { 'PASS' } else { 'FAIL' })) "$frames frames in $watchSeconds s after the time to load the save"
 }
 
 function Get-RightButtonResult([string]$log) {

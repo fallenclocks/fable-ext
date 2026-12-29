@@ -322,6 +322,7 @@ $rows = @(Get-SaveLoadedRows $saveProf 'one' $alive (Get-Date).AddMinutes(-1) $r
 Check 'save: another save in the log is not enough' ($rows.Count -eq 1 -and $rows[0].Status -eq 'FAIL')
 $rows = @(Get-SaveLoadedRows $saveProf 'two words' $alive (Get-Date).AddMinutes(1) $res 0)
 Check 'save: a log from before the launch is not enough' ($rows[0].Status -eq 'FAIL')
+$cp.SettingsWaitSeconds = 0
 Check 'save: no log in the profile is a skip' (@(Get-SaveLoadedRows $cp 'x' $alive (Get-Date) $res 0)[0].Status -eq 'SKIP')
 
 # The overlay in a picture: magenta line above a green line in the top left.
