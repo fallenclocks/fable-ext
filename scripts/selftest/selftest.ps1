@@ -1482,10 +1482,11 @@ function Get-OverlayInputRows($proc, [string]$mods) {
         & $row 'console.opens' $true 'the key left of 1 opened it'
         Start-Sleep -Milliseconds 500
         $before = Read-OverlayState $mods
-        foreach ($i in 1..3) {
+        # Often enough to fill a console on a 4K screen, so that there is something to scroll.
+        foreach ($i in 1..15) {
             foreach ($c in 'HELP'.ToCharArray()) { [void][FablexInput]::Tap([int]$c) }
             [void][FablexInput]::Tap(0x0D)
-            Start-Sleep -Milliseconds 300
+            Start-Sleep -Milliseconds 150
         }
         $typed = Wait-OverlayState $mods { $_.console_last_line -eq 'help' }
         $leak = [long]$typed.State.keys_to_game - [long]$before.keys_to_game
@@ -1514,7 +1515,6 @@ function Get-OverlayInputRows($proc, [string]$mods) {
     [void][FablexInput]::SetPlace($window, $smaller)
     $resized = Wait-OverlayState $mods { $_.width -ne $old.width -or $_.height -ne $old.height } 8
     if ($resized.Ok) {
-        $view = Wait-OverlayView $proc 10
         $still = Wait-OverlayState $mods { $_.windows_drawn -gt 0 }
         $size = "$($resized.State.width)x$($resized.State.height)"
     }
@@ -1529,6 +1529,9 @@ function Get-OverlayInputRows($proc, [string]$mods) {
         $detail = if (-not $shut.Ok) { 'Escape did not close the console' } elseif (-not $given.Ok) { 'keys or mouse did not reach the game afterwards' } else { 'closed with Escape, and the game gets keys and mouse again' }
         & $row 'console.closes' ($shut.Ok -and $given.Ok) $detail
     }
+
+    # The console covers the test panel, so look for the panel once it is closed.
+    if ($resized.Ok) { $view = Wait-OverlayView $proc 10 }
 
     Get-ButtonOutsideRow $window $mods
 
@@ -1586,11 +1589,13 @@ function Get-SwitchedRows($proc, [string]$mods, [string]$switched, [int]$wait = 
             [void][FablexInput]::Tap(0x0D)
             $typed = Wait-OverlayState $mods { $_.console_last_line -eq 'help' }
         }
-        $withConsole = Get-OverlayView $proc
         if ($open.Ok) { [void][FablexInput]::Tap(0x1B) }
-        $console = if (-not $open.Ok) { 'the console did not open' } elseif (-not $typed.Ok) { 'the console did not run the typed line' } else { "the console ran a typed line, overlay $withConsole" }
+        [void](Wait-OverlayState $mods { @($_.open).Count -eq 0 })
+        # The console covers the test panel, so look for the panel once it is closed.
+        $afterwards = Wait-OverlayView $proc 5
+        $console = if (-not $open.Ok) { 'the console did not open' } elseif (-not $typed.Ok) { 'the console did not run the typed line' } else { "the console ran a typed line, overlay $afterwards afterwards" }
     } else {
-        $withConsole = 'unreadable'
+        $afterwards = 'unreadable'
         $console = 'the game window did not come to the front'
     }
     $s = Wait-OverlayState $mods { @($_.open).Count -eq 0 }
@@ -1600,11 +1605,11 @@ function Get-SwitchedRows($proc, [string]$mods, [string]$switched, [int]$wait = 
         if ($view -eq 'unreadable') { New-OverlayRow 'overlay.visible_fg_on' $view '' }
         else { & $row 'overlay.visible_fg_on' ($seen -eq $looks) $steady }
         & $row 'overlay.game_ok_fg_on' $drawing $(if ($drawing) { 'the game kept running and drawing (nobody judged its looks)' } else { 'the game stopped drawing' })
-        if ($withConsole -eq 'unreadable') { New-Row 'overlay' 'console.fg_on' 'SKIP' $console }
-        else { & $row 'console.fg_on' ($typed.Ok -and $withConsole -eq 'visible') $console }
+        if ($afterwards -eq 'unreadable') { New-Row 'overlay' 'console.fg_on' 'SKIP' $console }
+        else { & $row 'console.fg_on' ($typed.Ok -and $afterwards -eq 'visible') $console }
         return
     }
-    $ok = $seen -eq $looks -and $typed.Ok -and $withConsole -eq 'visible'
+    $ok = $seen -eq $looks -and $typed.Ok -and $afterwards -eq 'visible'
     if ($switched -eq 'upscaling') {
         if ($view -eq 'unreadable') { New-OverlayRow 'display.upscaling' $view '' }
         else { & $row 'display.upscaling' $ok "$steady; $console" }
