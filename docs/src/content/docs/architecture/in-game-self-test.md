@@ -79,7 +79,7 @@ The Sledgehammer gate is a set of test runs: the self-test and the overlay check
 | `native.hook_roundtrip`, `native.hook_outside_exe_refused` | PASS | Expected PASS. Risk: RDR2's code protection may notice a hook on its entry point | Expected PASS. Risk: FH6's anti-tamper may notice it | Expected PASS |
 | `frame.*` | PASS | Expected PASS on DirectX 12 only (the profile refuses Vulkan) | Expected PASS | Expected PASS |
 | `integrity.*` | PASS (vtable case: or SKIP without RTTI) | Expected PASS. The detail shows whether the game reads its own code | Same as RDR2 | The first thing to read on release day |
-| `mods.*`, `hotreload.lua`, `lua.*` (but `lua.addr`), `native.handshake`, `native.build_info`, `native.tick`, canaries | PASS (canaries FAIL) | Expected PASS | Expected PASS | Expected PASS |
+| `mods.*`, `hotreload.lua`, `lua.*` (but `lua.addr`), `native.handshake`, `native.build_info`, `native.tick`, `native.own_lua`, canaries | PASS (canaries FAIL) | Expected PASS | Expected PASS | Expected PASS |
 | `console.*`, `native.input` | SKIP outside the overlay scenario, PASS in it | Same | Same | Same |
 | `explorer.index` | PASS | PASS, or SKIP if the EXE has no MSVC RTTI | Expected PASS (ForzaTech has RTTI) | Expected PASS |
 | `world.ready`, `lua.world_ready`, `cosave.disk_roundtrip` | PASS (frame-count stand-in) | Expected PASS (frame-count stand-in) | Expected PASS (frame-count stand-in) | Expected PASS (frame-count stand-in) |
@@ -89,6 +89,8 @@ The Sledgehammer gate is a set of test runs: the self-test and the overlay check
 | `crash.*` | PASS (`CrashMayHang`) | Expected PASS (`CrashMayHang` until confirmed) | Expected PASS (`CrashMayHang` until confirmed) | Expected PASS |
 | `overlay.*` frame generation questions, `console.fg_on` | Asked | SKIP: RDR2 has no frame generation | Asked | Asked |
 | `overlay.on_screen`, `overlay.steady`, `overlay.after_minimise` | Expected PASS | Expected PASS | Expected PASS | Expected PASS |
+| `close.event` | PASS, or SKIP if the game does not close by itself when asked | Same | Same | Same |
+| `notice.mods_off`, `menu.f10`, `input.button_outside` | Asked. The last one needs a second monitor | Same | Same | Same |
 | `overlay.no_flicker_fg_off`, other `console.*` questions | Asked | Asked | Asked | Asked |
 | `overlay.visible_fg_off`, `display.minimise` | Asked only when the automatic check did not pass | Same | Same | Same |
 | `gamepass.*` | Run on its own when owned on Game Pass | Refused (no Store copy) | Refused (account risk) | Run on its own |

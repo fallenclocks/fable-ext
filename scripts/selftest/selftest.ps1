@@ -772,6 +772,10 @@ enabled = true
     if ($scenario -eq 'crash') {
         Write-Utf8 (Join-Path $mods '_config\fablex_selftest_native.toml') "fault_on_tick = true`r`n"
     }
+    if ($scenario -eq 'overlay') {
+        # For the question about the right mouse button.
+        Write-Utf8 (Join-Path $mods '_config\fablex_selftest_native.toml') "watch_right_button = true`r`n"
+    }
 
     $cases = @()
     if ($scenario -eq 'crash') {
@@ -1231,6 +1235,10 @@ function Get-ScenarioRows($scenario, $launches, $ctx) {
     if ($scenario -eq 'gameplay') {
         $rows += Get-BenchCompareRow (Join-Path $BundleDir 'bin\fablex.exe') (Join-Path $last.Dir 'bench-report.json') $BenchHistory
     }
+    if ($scenario -eq 'full' -or $scenario -eq 'late-boot') {
+        $log = Join-Path $last.Dir 'logs\fablex.jsonl'
+        $rows += Get-ClosingRow $last $(if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' })
+    }
     if ($Runtime -eq 'sledgehammer' -and $scenario -ne 'gamepass') {
         # The run only counts for the runtime that ships if FableExt really booted on it:
         # FX-I001 names the runtime, FX-W004 means it fell back to its own plumbing.
@@ -1353,6 +1361,40 @@ function Get-SaveLoadedRows($prof, [string]$save, $proc, [datetime]$started, [st
     New-Row 'full' 'save.keeps_running' ($(if ($ok) { 'PASS' } else { 'FAIL' })) "$frames frames in $watchSeconds s with the save loaded"
 }
 
+function Get-RightButtonResult([string]$log) {
+    # What the native test plugin logged about the right mouse button (F7 takes the mouse).
+    $lines = @([regex]::Matches($log, 'self-test (mouse taken=\w+|right button \w+)') | ForEach-Object { $_.Groups[1].Value })
+    if ($lines -notcontains 'mouse taken=true') { return @{ Status = 'SKIP'; Detail = 'F7 was not pressed in the game' } }
+    $button = @($lines | Where-Object { $_ -like 'right button*' })
+    if ($button -notcontains 'right button down') { return @{ Status = 'SKIP'; Detail = 'the right button was not pressed in the game' } }
+    if ($button[-1] -eq 'right button up') { return @{ Status = 'PASS'; Detail = 'the release arrived' } }
+    return @{ Status = 'FAIL'; Detail = 'the right button still counts as held' }
+}
+
+function Invoke-RightButtonQuestion($ctx) {
+    $title = 'A right mouse button let go outside the game window does not stay held'
+    Write-Host '  This one needs a second monitor and the game in a window or borderless.' -ForegroundColor Yellow
+    Write-Host '  In the game: press F7 (the mouse is now free), hold the RIGHT mouse button over the game,'
+    Write-Host '  move onto the second monitor, let go there, and come back to this window with Alt+Tab.'
+    $a = (Read-Host '  Press Enter when done [s = skip]').Trim().ToLower()
+    if ($a -eq 's') { return New-Row 'overlay' 'input.button_outside' 'SKIP' 'manual: skipped' $false $title }
+    Start-Sleep -Seconds 1
+    $log = Join-Path $ctx.Paths.Mods '_runtime\logs\fablex.jsonl'
+    $r = Get-RightButtonResult $(if (Test-Path -LiteralPath $log) { Read-SharedText $log } else { '' })
+    Write-Host "    $($r.Status): $($r.Detail)"
+    Write-Host '  Press F7 in the game once more to give the mouse back.'
+    return New-Row 'overlay' 'input.button_outside' $r.Status $r.Detail $false $title
+}
+
+function Get-ClosingRow($launch, [string]$log) {
+    # The mod event "the game closes" is only sent when the game closes by itself.
+    if ($launch.Outcome -ne 'done' -or $launch.Close -notlike 'closed*') {
+        return New-Row $launch.Scenario 'close.event' 'SKIP' 'the game did not close by itself'
+    }
+    $heard = $log -match 'self-test heard that the game closes'
+    return New-Row $launch.Scenario 'close.event' ($(if ($heard) { 'PASS' } else { 'FAIL' })) ($(if ($heard) { 'a mod heard it' } else { 'no mod heard it' }))
+}
+
 function Invoke-OverlayQuestions($ctx, $done) {
     # $done: the rows of the automatic checks. What they showed is not asked again.
     $rows = @()
@@ -1363,6 +1405,8 @@ function Invoke-OverlayQuestions($ctx, $done) {
     Write-Host '  Switch to the game with Alt+Tab to look, then come back to this window.' -ForegroundColor Yellow
     $fg = $ctx.Profile.FrameGenSetting
     $questions = @(
+        @('notice.mods_off', 'When the first pictures of the game came up, did a message on screen say that mods are switched off because of a problem? (Two test mods are broken on purpose.)'),
+        @('menu.f10', 'Press F10. Does the FableExt menu open, does all its text fit, and does the button for the support summary have its own place? Close it with Escape.'),
         @('overlay.visible_fg_off', 'With frame generation OFF in the game settings: is the FableExt overlay visible?'),
         @('overlay.no_flicker_fg_off', 'With frame generation OFF: is the overlay steady (no flicker or tearing)?'),
         @('overlay.visible_fg_on', "Now turn frame generation ON ($fg). Is the overlay still visible and steady?"),
@@ -1397,6 +1441,7 @@ function Invoke-OverlayQuestions($ctx, $done) {
         if ($a -eq 'n') { $note = (Read-Host '  What did you see? (one line, optional)') }
         $rows += New-Row 'overlay' $q[0] $st ("manual: " + $note) $false $q[1]
     }
+    $rows += Invoke-RightButtonQuestion $ctx
     return , $rows
 }
 
@@ -1493,6 +1538,9 @@ $script:Catalogue = @{
     'hotreload.lua' = 'Editing a Lua file reloads it in-game'
     'native.hook_roundtrip' = 'Hook install and remove on real game code'
     'native.input' = 'A native plugin keeps the keyboard from the game and gives it back'
+    'native.own_lua' = 'A mod''s Lua script calls a function of the mod''s own native plugin'
+    'close.event' = 'Mods hear that the game closes'
+    'input.button_outside' = 'A right mouse button let go outside the game window does not stay held'
     'console.window' = 'Console window registered and its toggle key hooked'
     'console.lua' = 'Console runs a Lua line typed into it'
     'console.capture' = 'Opening the console takes game input; closing gives it back'
@@ -1735,6 +1783,7 @@ try {
         if ($sc -eq 'overlay' -and $first.Outcome -eq 'done' -and -not $NoQuestions) {
             # Keep the game open for the questions: relaunch interactively.
             Write-Host '    starting the game again for the overlay questions...'
+            Write-Host '    Watch the first pictures of the game: a message about switched-off mods should show for 15 seconds.' -ForegroundColor Yellow
             [void](Wait-GameGoneBeforeLaunch $prof)
             [void](Install-Scratch $paths $exePath 'overlay' ([guid]::NewGuid().ToString('N')) @() @() $runDir)
             $p = Start-Game $ctx @($prof.Args) (Get-Date)

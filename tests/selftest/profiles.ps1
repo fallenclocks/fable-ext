@@ -385,6 +385,24 @@ if ($env:OS -eq 'Windows_NT') {
     } finally { $form.Dispose() }
 }
 
+# The right mouse button question reads what the native test plugin logged.
+$took = '{"message":"self-test mouse taken=true (Ok)"}'
+$down = '{"message":"self-test right button down"}'
+$up = '{"message":"self-test right button up"}'
+Check 'button: a release passes' ((Get-RightButtonResult ($took + $down + $up)).Status -eq 'PASS')
+Check 'button: still held fails' ((Get-RightButtonResult ($took + $down + $up + $down)).Status -eq 'FAIL')
+Check 'button: skipped without F7' ((Get-RightButtonResult ($down + $up)).Status -eq 'SKIP')
+Check 'button: skipped without a press' ((Get-RightButtonResult $took).Status -eq 'SKIP')
+
+# The closing event counts only when the game closed by itself.
+$heard = '{"message":"self-test heard that the game closes"}'
+function Closing([string]$close, [string]$log) {
+    (Get-ClosingRow ([pscustomobject]@{ Scenario = 'full'; Outcome = 'done'; Close = $close }) $log).Status
+}
+Check 'closing: heard passes' ((Closing 'closed (WM_CLOSE)' $heard) -eq 'PASS')
+Check 'closing: not heard fails' ((Closing 'closed (WM_CLOSE)' '') -eq 'FAIL')
+Check 'closing: a killed game is skipped' ((Closing 'killed after WM_CLOSE timed out' '') -eq 'SKIP')
+
 # Store discovery needs Windows; elsewhere it must quietly find nothing.
 if ($env:OS -eq 'Windows_NT') {
     $fbNoStore = Import-GameProfile 'fable'

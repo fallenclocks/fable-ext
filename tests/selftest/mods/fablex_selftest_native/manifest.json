@@ -5,9 +5,13 @@
   "version": "0.1.0",
   "abi_version": "0.3",
   "author": "FableExt Contributors",
-  "description": "Tier 3 native test plugin for the in-game self-test. The DLL is built by CI and placed in plugins/ by the bundle; it is not in the repository. Not for players.",
+  "description": "Tier 3 native test plugin for the in-game self-test, with a script that calls it. The DLL is built by CI and placed in plugins/ by the bundle; it is not in the repository. Not for players.",
   "license": "MIT OR Apache-2.0",
+  "provides": {
+    "math": "1.0.0"
+  },
   "tiers": {
+    "scripts": ["scripts/main.lua"],
     "plugins": ["plugins/fablex_selftest_native.dll"]
   }
 }

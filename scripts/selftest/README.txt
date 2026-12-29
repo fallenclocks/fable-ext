@@ -80,6 +80,9 @@ ask you to turn AMD FSR frame generation on and off in the game's graphics setti
 while the game runs. It then asks you to try the in-game console: press the key left
 of 1 (` or ~), type help and press Enter, use the Up arrow, move the mouse over it, and
 close it with Escape. The answers go into the same kind of report.
+It also asks about the message for switched-off mods, which shows for 15 seconds when the
+game's first pictures come up, about the F10 menu, and about letting go of the right mouse
+button on a second monitor (skip that one if you have only one).
 
 Before the questions, the script looks for the overlay on the screen by itself: leave the
 game in front while it does. The game is minimised and comes back once. Pictures of the

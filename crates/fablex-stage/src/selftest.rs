@@ -441,6 +441,12 @@ pub const CATALOGUE: &[CaseDef] = &[
         Gate::Live,
         Source::Native,
     ),
+    case(
+        "native.own_lua",
+        "A mod's Lua script calls a function of the mod's own native plugin",
+        Gate::Live,
+        Source::Native,
+    ),
     canary(
         "canary.native",
         "Native canary (must FAIL)",
