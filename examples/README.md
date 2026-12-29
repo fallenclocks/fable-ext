@@ -10,16 +10,42 @@ fablex run examples/first-lua-mod                      # run one yourself
 
 The `first-*-mod` folders are the finished code of the [tutorials](https://fablex.dev/tutorials/),
 and the docs [gallery page](https://fablex.dev/examples/gallery/) is generated from
-`gallery.toml`. To add an example, make a mod folder, add an `[[example]]` entry with the log
-lines that prove it works, and run `check_examples.py --write-docs`.
+`gallery.toml`. To add an example, make a mod folder with a `README.md`, add an `[[example]]` entry
+with the log lines that prove it works, and run `check_examples.py --write-docs`.
 
-## The original starter mods
+## Get the tools
 
-| Starter mod | Tier | Summary |
+The commands use `fablex`, which comes in the SDK zip on the
+[releases page](https://fablex.dev/releases/). To build it from a checkout of this repository:
+
+```bash
+cargo build -p fablex-cli
+cargo build -p fablex-stage --features mockgame --bin fablex-mock
+```
+
+Both programs land in `target/debug/`. Add that folder to your `PATH`, or type
+`target/debug/fablex` where the READMEs say `fablex`.
+
+The mock game is a quick check. Test your mod in the real game with `fablex dev` before you release
+it.
+
+## The examples
+
+| Example | Made with | What it does |
 | :--- | :--- | :--- |
-| [`bxml-economy-rebalance`](./bxml-economy-rebalance/) | **Tier 1** (data and patches) | A hand-made binary `Media/Data/Economy.bxml` and a `.patch.json` that changes it with `multiply`, `add`, `set` and `upsert`. |
-| [`lua-npc-inspector`](./lua-npc-inspector/) | **Tier 2** (Lua 5.4) | Subscribes to `fablex.events`, waits for `world_ready`, and checks that `fablex.domains.npc_social` and `fablex.domains.ui` are available before using them. |
-| [`hero-morph-unlocker`](./hero-morph-unlocker/) | **Tier 3** (native Rust) | A Rust `cdylib` that implements `FablexPlugin`, uses `export_fablex_plugin!`, and has unit tests for the Character domain with `MockEngineBridge`. |
+| [`first-lua-mod`](./first-lua-mod/) | Lua | God mode, more damage and a few potions, set from config. Start here. |
+| [`first-rust-mod`](./first-rust-mod/) | Rust | Counts play time and keeps the total with the save. |
+| [`first-cpp-mod`](./first-cpp-mod/) | C++ | Announces each second of play to other mods. |
+| [`lua-timers-and-saves`](./lua-timers-and-saves/) | Lua | Timers, work spread over frames, and a value kept with the save. |
+| [`lua-npc-inspector`](./lua-npc-inspector/) | Lua | Checks that a part of the game is available before using it. |
+| [`lua-muscle-morph`](./lua-muscle-morph/) | Lua | The hero gets more muscular as strength goes up. |
+| [`hero-morph-unlocker`](./hero-morph-unlocker/) | Rust | Changes the hero's body and wardrobe, with unit tests. |
+| [`bxml-economy-rebalance`](./bxml-economy-rebalance/) | Patch | Changes shop prices without replacing the game file. |
+| [`new-item`](./new-item/) | JSON and Lua | Adds a new sword next to the originals. |
+| [`guild-hud-toolkit`](./guild-hud-toolkit/) | Lua | An overlay window with settings, a keybind, tests and an installer. |
+| [`bounty-board`](./bounty-board/) | Lua | A library that other mods call. |
+| [`bounty-hunter`](./bounty-hunter/) | Lua | Uses the Bounty Board library. |
+| [`market-day`](./market-day/) | Patch, Lua and Rust | All three in one mod, with slow work on its own thread. |
 
 ## Commands to try
 
