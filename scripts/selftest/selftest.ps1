@@ -1498,7 +1498,8 @@ function Get-OverlayInputRows($proc, [string]$mods) {
         & $row 'console.history' $back.Ok "after the Up arrow the input line says '$($back.State.console_input)'"
 
         $before = Read-OverlayState $mods
-        [void][FablexInput]::MoveInside($window, 0.2, 0.2)
+        # Over the console, also when it kept its size from a smaller picture of the game.
+        [void][FablexInput]::MoveInside($window, 0.1, 0.1)
         foreach ($i in 1..10) { [void][FablexInput]::MoveBy(2, 1); Start-Sleep -Milliseconds 20 }
         foreach ($i in 1..5) { [void][FablexInput]::Wheel(1); Start-Sleep -Milliseconds 50 }
         $scrolled = Wait-OverlayState $mods { -not $_.console_at_bottom }
