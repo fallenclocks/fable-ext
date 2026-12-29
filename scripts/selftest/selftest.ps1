@@ -1496,6 +1496,9 @@ function Get-OverlayInputRows($proc, [string]$mods) {
         [void][FablexInput]::Tap(0x26)
         $back = Wait-OverlayState $mods { $_.console_input -eq 'help' }
         & $row 'console.history' $back.Ok "after the Up arrow the input line says '$($back.State.console_input)'"
+        # Run it, so that the input line is empty again.
+        [void][FablexInput]::Tap(0x0D)
+        [void](Wait-OverlayState $mods { $_.console_input -eq '' })
 
         $before = Read-OverlayState $mods
         # Over the console, also when it kept its size from a smaller picture of the game.
@@ -1586,9 +1589,9 @@ function Get-SwitchedRows($proc, [string]$mods, [string]$switched, [int]$wait = 
         [void][FablexInput]::TapPlace(0x29)
         $open = Wait-OverlayState $mods { @($_.open) -contains 'fablex.console' -and $_.windows_drawn -gt 0 -and $_.keyboard_taken }
         if ($open.Ok) {
-            foreach ($c in 'HELP'.ToCharArray()) { [void][FablexInput]::Tap([int]$c) }
+            foreach ($c in 'MODS'.ToCharArray()) { [void][FablexInput]::Tap([int]$c) }
             [void][FablexInput]::Tap(0x0D)
-            $typed = Wait-OverlayState $mods { $_.console_last_line -eq 'help' }
+            $typed = Wait-OverlayState $mods { $_.console_last_line -eq 'mods' }
         }
         if ($open.Ok) { [void][FablexInput]::Tap(0x1B) }
         [void](Wait-OverlayState $mods { @($_.open).Count -eq 0 })
