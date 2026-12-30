@@ -74,6 +74,13 @@ Every answer needs a `why`. To look closer at a kind: `& $tool living-world show
 
 Then let the number change by playing, such as by buying something, and pass the new one. When one place is left, the command prints the answer to copy. This also tells which thing is the player.
 
+**Look at what nobody asked for.** The command also names the systems of the game, such as relationships, crime or skills, in `$work\systems.md`. Read all of it, the part "Found, and not identified" too.
+
+1. For a system that is sure or likely, check that its classes and values mean what the name says. Then take its values into the table with `--accept <system>`. They stay leads until the screen shows the same number.
+2. For a hint, look at the kinds it names with `living-world show` before you take anything.
+3. When the screen shows a number that no list has, pass it by its label: `--shown skill_points=3`.
+4. `report.md` says which systems this framework expects and the command did not find. Name those in your report.
+
 - **Begin with the gold and the clock**, if the screen shows them. They change easily.
 - **Pass them as the screen shows them:** `--shown player.gold=41.25`, `--shown world.time_of_day=12:16`. The tool also looks for money in cents and for a clock of 12 hours. Time has to run while you pass a time, because the tool watches which places run on like a clock.
 - **The number has to change.** The same one again tells nothing new.
@@ -130,8 +137,9 @@ Tell the person, in this order:
 1. How many IDs the candidate table has, and whether `validate` passed.
 2. Which are **proven**, which stand **at a proven place** and which are only **leads**. Take the words and numbers from `report.md`. Do not call a lead found.
 3. What is missing, first of all the three functions, health and gold.
-4. What `readiness` still blocks.
-5. The next step: [step 8 of the runbook](../../../docs/src/content/docs/architecture/release-day-runbook.md), trying the table in the game.
+4. Which systems of the game were found, how sure each is, and which are missing.
+5. What `readiness` still blocks.
+6. The next step: [step 8 of the runbook](../../../docs/src/content/docs/architecture/release-day-runbook.md), trying the table in the game.
 
 Copy the table to `data/addrlib/fablex-ids.json` and open a pull request only when the person says so.
 
