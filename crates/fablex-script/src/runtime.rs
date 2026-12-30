@@ -912,6 +912,7 @@ impl HostShared {
             let _guard = vm.quota.enter_call();
             call(&vm)
         };
+        vm.quota.note_out_of_memory(&result);
         // A reentrant reload invalidates this result and its accounting.
         if !vm.alive.load(Ordering::Acquire) {
             return Err(unavailable());
@@ -1027,6 +1028,7 @@ impl HostShared {
             let _guard = vm.quota.enter_call();
             call(&vm)
         };
+        vm.quota.note_out_of_memory(&result);
         // A reentrant reload invalidates this result and its accounting.
         if !vm.alive.load(Ordering::Acquire) {
             return None;
@@ -1050,9 +1052,12 @@ impl HostShared {
             // sticky bits for that guard to classify as a single fault.
             return None;
         }
-        let slow_run = vm.quota.take_slow_run_trip()
+        // Lua collects garbage over and over close to the memory limit, so a call that runs out
+        // of memory can be slow too. Out of memory is the worse of the two.
+        let slow_run = (vm.quota.take_slow_run_trip()
             || (vm.quota.max_run_ms > 0
-                && took >= std::time::Duration::from_millis(vm.quota.max_run_ms));
+                && took >= std::time::Duration::from_millis(vm.quota.max_run_ms)))
+            && !vm.quota.tripped_memory.load(Ordering::Acquire);
         if slow_run {
             let diag = Diagnostic::new(
                 ErrorCode::FxE402,

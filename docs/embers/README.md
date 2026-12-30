@@ -13,6 +13,7 @@ and commits the new module to the pull request.
 
 To try a change on your own machine, run `docs/embers/build.sh`. It needs `clang` and `wasm-ld`. On Linux x86-64 it
 downloads the right version of Blood; elsewhere, install that version first.
+Your file can differ from CI's, because Clang versions differ. CI's is the one that ends up in git.
 
 Blood is early and changes without backward compatibility, so `build.sh` pins one version. A newer one may need edits to
 the source.

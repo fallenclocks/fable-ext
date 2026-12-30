@@ -56,6 +56,10 @@ waived.
   `docs/`, `docs/src/data/fx-codes.json`, and the count in `tests/e2e/test_harness_selfcheck.py`.
 - **A new or changed Lua function** needs the generated reference:
   `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`.
+- **The API list** (`/reference/api/`) is built from the Lua reference and the C header. After
+  0.1.0 is released, add each new Lua or host function to `docs/src/data/api-added.json` with the
+  version that adds it, such as `"fablex.player.jump": "0.2.0"`. A host function that does nothing
+  in Fable yet also goes in `NATIVE_STATUS` in `docs/src/lib/api-index.mjs`.
 - **A new host function** is a field added at the end of `FablexHostApi` in
   `crates/fablex-abi/src/vtable.rs`. It needs no ABI bump, because plugins check `struct_size`.
   `sdk-types/fablex_sdk.h` is generated from that crate: run

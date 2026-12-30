@@ -8,6 +8,7 @@ import { getCollection, type CollectionEntry } from 'astro:content';
 import { sidebar } from '../sidebar.mjs';
 import { supportedBuildsMarkdown } from './builds';
 import { howItWorksMarkdown } from './how-it-works.mjs';
+import { apiIndexMarkdown } from './api-index.mjs';
 
 export const SITE = 'https://fablex.dev';
 
@@ -99,6 +100,7 @@ export function pageMarkdown(doc: Doc): string {
     body = body.replace(/<SupportedBuilds\s*\/>/g, () => supportedBuildsMarkdown());
     body = body.replace(/<HowItWorks\s*\/>/g, () => howItWorksMarkdown());
     body = body.replace(/<ArchEmbers\s*\/>\s*/g, '');
+    body = body.replace(/<ApiIndex\s*\/>/g, () => apiIndexMarkdown());
     body = body.replace(
       /<LogReader\s*\/>/g,
       '(Interactive tool: open this page in a browser and drop a log file on it.)',

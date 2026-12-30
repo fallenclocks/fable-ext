@@ -27,7 +27,8 @@ concurrency:
 jobs:
   build:
     name: Test and compile the embers
-    runs-on: ubuntu-latest
+    # Fixed, because another Clang version compiles the same source to a different file.
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       changed: ${{ steps.compare.outputs.changed }}
