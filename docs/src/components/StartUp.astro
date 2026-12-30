@@ -1,0 +1,303 @@
+---
+// What happens between starting the game and playing with mods, as a short animation.
+// The markup is the finished picture with every step listed. That is what people see without
+// JavaScript or with reduced motion. The script adds `live` and plays it once on scroll.
+import { steps } from '../lib/start-up.mjs';
+interface Props { still?: boolean }
+const { still = false } = Astro.props;
+
+const ids = [
+  ['player.apply_damage', '0x1A4F20'],
+  ['game.world_loaded', '0x3C08B0'],
+  ['game.update', '0x72D610'],
+];
+const mods = [
+  ['Data mod', 'data', 'in place'],
+  ['C++ plugin', 'plugin', 'running'],
+  ['Lua script', 'lua', 'running'],
+];
+---
+<div class="fx-start on1 on2 on3 on4 on5 not-content" data-still={still ? '' : undefined}>
+  <svg viewBox="0 0 360 410" role="img" aria-label="Three mods at the top, FableExt with its ID table in the middle, and the game at the bottom. Lines connect them as each one starts.">
+    <defs>
+      <linearGradient id="fx-start-sky" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#1d4a5c" /><stop offset=".55" stop-color="#e2a24a" /><stop offset="1" stop-color="#f6d08a" />
+      </linearGradient>
+      <clipPath id="fx-start-game"><rect x="8" y="262" width="344" height="140" rx="8" /></clipPath>
+    </defs>
+
+    <text x="8" y="14" class="dim">Your mods</text>
+    {mods.map(([name, kind, done], i) => (
+      <g class={`mod ${kind}`} transform={`translate(${8 + i * 118} 22)`}>
+        <rect width="108" height="50" rx="6" />
+        <text x="54" y="21" class="strong">{name}</text>
+        <text x="54" y="39" class="state found">installed</text>
+        <text x="54" y="39" class="state ok" style={`--d:${0.6 + i * 0.5}s`}>checked</text>
+        <text x="54" y="39" class="state run">{done}</text>
+      </g>
+    ))}
+
+    <path class="line data" pathLength="1" d="M62 72V100" />
+    <path class="line plugin" pathLength="1" d="M180 72V100" />
+    <path class="line lua" pathLength="1" d="M298 72V100" />
+
+    <g class="core">
+      <rect class="ghost" x="8" y="100" width="344" height="128" rx="8" />
+      <g class="body">
+        <rect class="frame" x="8" y="100" width="344" height="128" rx="8" />
+        <g transform="translate(18 107) scale(.11)">
+          <path fill="#d9a441" d="M44 210V132A84 84 0 0 1 212 132V210H174V132A46 46 0 0 0 82 132V210Z" />
+          <path fill="#35d0ba" stroke="#16283f" stroke-width="8" d="M98 40H158L140 98H116Z" />
+        </g>
+        <text x="50" y="126" class="name">FableExt</text>
+        <text x="342" y="125" class="dim end">ID table</text>
+        {ids.map(([name, address], i) => (
+          <g transform={`translate(18 ${141 + i * 27})`} style={`--d:${0.3 + i * 0.7}s`}>
+            <rect class="row" width="324" height="23" rx="4" />
+            <text x="8" y="16" class="mono">{name}</text>
+            <text x="316" y="16" class="mono end unknown">?</text>
+            <text x="316" y="16" class="mono end address">{address}</text>
+          </g>
+        ))}
+      </g>
+    </g>
+
+    <g clip-path="url(#fx-start-game)">
+      <rect x="8" y="262" width="344" height="140" fill="#0b1220" />
+      <g class="world">
+        <rect x="8" y="262" width="344" height="140" fill="url(#fx-start-sky)" />
+        <circle cx="300" cy="346" r="13" fill="#fff3d6" />
+        <path fill="#2f6b66" d="M8 356Q90 338 180 352T352 350V402H8Z" />
+        <path fill="#1f4a50" d="M8 382Q100 366 200 376T352 374V402H8Z" />
+        <path fill="#f3ddaa" d="M272 402Q306 386 295 368Q314 386 312 402Z" />
+        <path fill="#d9a441" d="M250 402V338A43 43 0 0 1 336 338V402H317V338A24 24 0 0 0 269 338V402Z" />
+        <path fill="#35d0ba" d="M282 290H304L299 316H287Z" />
+      </g>
+      <text x="293" y="336" class="dim mid wait">Loading</text>
+      <rect class="panel" x="18" y="290" width="88" height="102" rx="6" />
+      <rect class="panel" x="118" y="290" width="112" height="102" rx="6" />
+    </g>
+    <rect class="edge" x="8" y="262" width="344" height="140" rx="8" />
+    <text x="342" y="281" class="strong end">Fable.exe</text>
+    <text x="26" y="307" class="dim">Files</text>
+    <text x="222" y="307" class="dim end">Code</text>
+    {[0, 1, 2].map((i) => (
+      <g transform={`translate(${32 + i * 22} ${336 + (i % 2) * 14})`}>
+        <path class:list={['file', { swap: i === 1 }]} d="M0 0H10L16 6V22H0Z" />
+      </g>
+    ))}
+    {[0, 1, 2, 3, 4, 5].map((r) => (
+      <path class="code" d={`M128 ${320 + r * 12}h${[26, 40, 18, 44, 30, 22][r]}m8 0h${[40, 20, 44, 12, 36, 46][r]}`} />
+    ))}
+    {[[138, 320], [158, 344], [178, 368]].map(([x, y], i) => (
+      <g class="hit" style={`--d:${0.3 + i * 0.7}s`}>
+        <path class="line find" pathLength="1" d={`M${x} 228V${y}`} />
+        <rect x={x - 10} y={y - 4} width="20" height="8" rx="2" />
+      </g>
+    ))}
+    <path class="line serve" pathLength="1" d="M62 228V348" />
+    <path class="line load" pathLength="1" d="M293 262V228" />
+  </svg>
+
+  <div class="side">
+    <ol>
+      {steps.map(([name, what], i) => (
+        <li>
+          <button type="button" data-go={i + 1}><span class="n">{i + 1}</span>{name}</button>
+          <p>{what}</p>
+        </li>
+      ))}
+    </ol>
+    <div class="bar">
+      <button type="button" data-do="back">Back</button>
+      <button type="button" data-do="play">Play</button>
+      <button type="button" data-do="next">Next</button>
+    </div>
+  </div>
+</div>
+
+<style>
+  .fx-start {
+    display: grid;
+    gap: 1.25rem;
+    margin-block: 1.5rem;
+    padding: clamp(0.875rem, 3vw, 1.5rem);
+    border-radius: 0.75rem;
+    background: linear-gradient(#0b1220, #16283f);
+    color: #b9c6d6;
+    font-size: var(--sl-text-sm);
+    line-height: 1.45;
+  }
+  svg { display: block; width: 100%; max-width: 28rem; margin-inline: auto; font-family: inherit; }
+  text { fill: #f3e6cb; font-size: 14px; }
+  .dim { fill: #b9c6d6; font-size: 13px; }
+  .mid, .mod text { text-anchor: middle; }
+  .end { text-anchor: end; }
+  .strong { font-weight: 600; }
+  .name { font-size: 19px; font-weight: 700; fill: #d9a441; }
+  .mono { font-family: var(--__sl-font-mono, ui-monospace, monospace); font-size: 13px; }
+  .state { font-size: 13px; fill: #b9c6d6; }
+
+  .mod rect { fill: #1b2d45; stroke: #3a5270; }
+  .ghost { fill: none; stroke: #4b6c8e; stroke-dasharray: 5 5; }
+  .frame { fill: #16283f; stroke: #d9a441; stroke-width: 2; }
+  .row { fill: #24405c; }
+  .address { fill: #35d0ba; }
+  .panel { fill: #0b1220; fill-opacity: 0.86; }
+  .edge { fill: none; stroke: #4b6c8e; }
+  .file { fill: #4b6c8e; }
+  .code { stroke: #4b6c8e; stroke-width: 4; }
+  .hit rect { fill: #35d0ba; }
+  .line { fill: none; stroke: #35d0ba; stroke-width: 2.5; stroke-dasharray: 1; stroke-dashoffset: 1; }
+
+  /* Hidden until their step. `onN` stays set on every later step. */
+  .core .body, .address, .ok, .run, .world, .hit rect { opacity: 0; }
+  .on1 .body, .on2 .ok, .on3 .address, .on3 .hit rect, .on4 .data .run, .on5 .run, .on5 .world { opacity: 1; }
+  .on2 .found, .on3 .unknown, .on4 .data .ok, .on5 .ok, .on5 .wait { opacity: 0; }
+  .on1 .load, .on3 .find, .on4 .data.line, .on4 .serve, .on5 .plugin.line, .on5 .lua.line { stroke-dashoffset: 0; }
+  .on4 .data rect, .on5 .plugin rect, .on5 .lua rect { fill: #14505a; stroke: #35d0ba; }
+  .on4 .swap { fill: #35d0ba; }
+
+  .live :is(.body, .state, .address, .unknown, .world, .wait, .hit rect, .mod rect, .swap) {
+    transition: opacity 0.45s ease, fill 0.45s ease, stroke 0.45s ease, transform 0.6s cubic-bezier(0.2, 0.8, 0.3, 1);
+  }
+  .live .line { transition: stroke-dashoffset 0.6s ease; }
+  .live:not(.on1) .body { transform: translateY(-14px); }
+  .live.on1 .body { transition-delay: 0.6s; }
+  .live.on2 .ok, .live.on3 .find, .live.on3 .address { transition-delay: var(--d); }
+  .live.on2 .found { transition-delay: 0.5s; }
+  .live.on3 .hit rect { transition-delay: calc(var(--d) + 0.5s); }
+  .live.on4 .serve { transition-delay: 0.6s; }
+  .live.on4 .swap { transition-delay: 1.2s; }
+  .live.on5 .world { transition-duration: 1.2s; }
+  .live.on5 .plugin.line, .live.on5 .plugin :is(rect, .ok, .run) { transition-delay: 1.3s; }
+  .live.on5 .lua.line, .live.on5 .lua :is(rect, .ok, .run) { transition-delay: 2.2s; }
+  .live.on4 .data .ok { transition-delay: 0s; }
+
+  ol { display: grid; gap: 0.75rem; margin: 0; padding: 0; list-style: none; }
+  p { margin: 0.125rem 0 0; padding-inline-start: 2.25rem; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: start; }
+  li button {
+    display: flex;
+    gap: 0.625rem;
+    align-items: center;
+    color: #f3e6cb;
+    font-size: var(--sl-text-base);
+    font-weight: 600;
+  }
+  .n {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 1.625rem;
+    height: 1.625rem;
+    border-radius: 50%;
+    background: #24405c;
+    font-size: var(--sl-text-sm);
+  }
+  .bar { display: none; gap: 0.5rem; margin-top: 1rem; }
+  .bar button {
+    min-width: 5rem;
+    min-height: 2.75rem;
+    padding: 0 1rem;
+    border: 1px solid #4b6c8e;
+    border-radius: 999rem;
+    color: #f3e6cb;
+    text-align: center;
+  }
+  .live button { cursor: pointer; }
+  .live .bar { display: flex; }
+  .live .bar button:hover { border-color: #35d0ba; }
+  .bar button:disabled { opacity: 0.45; cursor: default; }
+  button:focus-visible { outline: 2px solid #35d0ba; outline-offset: 3px; border-radius: 0.375rem; }
+  .live li.now .n { background: #35d0ba; color: #0e1726; }
+  .fx-start:not(.live) li button { pointer-events: none; }
+
+  @media (min-width: 50rem) {
+    .fx-start { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 2rem; align-items: center; }
+    .live li { opacity: 0.72; transition: opacity 0.3s; }
+    .live li.now { opacity: 1; }
+  }
+  /* On a phone the steps take turns in one place, so the picture stays in view. */
+  @media (max-width: 49.99rem) {
+    .live ol { gap: 0; }
+    .live li { grid-area: 1 / 1; visibility: hidden; }
+    .live li.now { visibility: visible; }
+  }
+</style>
+
+<script>
+  const STEP_MS = 4200;
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+
+  for (const root of document.querySelectorAll<HTMLElement>('.fx-start:not([data-still])')) {
+    const items = [...root.querySelectorAll('li')];
+    const button = (name: string) => root.querySelector<HTMLButtonElement>(`[data-do=${name}]`)!;
+    const last = items.length;
+    let step = 0;
+    let timer = 0;
+
+    const show = (to: number) => {
+      step = to;
+      items.forEach((li, i) => {
+        root.classList.toggle(`on${i + 1}`, i < step);
+        li.classList.toggle('now', i === Math.max(step, 1) - 1);
+      });
+      button('back').disabled = step <= 1;
+      button('next').disabled = step >= last;
+    };
+    const label = () => {
+      button('play').textContent = timer ? 'Pause' : step >= last ? 'Replay' : 'Play';
+    };
+    const stop = () => {
+      clearTimeout(timer);
+      timer = 0;
+      label();
+    };
+    const run = () => {
+      show(step + 1);
+      timer = step < last ? window.setTimeout(run, STEP_MS) : 0;
+      label();
+    };
+    const play = () => {
+      stop();
+      if (step < last) return run();
+      show(0);
+      timer = window.setTimeout(run, 600);
+      label();
+    };
+    const go = (to: number) => {
+      show(Math.min(Math.max(to, 1), last));
+      stop();
+    };
+
+    root.addEventListener('click', (event) => {
+      const el = (event.target as Element).closest<HTMLButtonElement>('button');
+      if (!el || !root.classList.contains('live')) return;
+      if (el.dataset.go) go(Number(el.dataset.go));
+      else if (el.dataset.do === 'back') go(step - 1);
+      else if (el.dataset.do === 'next') go(step + 1);
+      else if (timer) stop();
+      else play();
+    });
+
+    const seen = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        seen.disconnect();
+        if (step === 0 && !timer) play();
+      },
+      { threshold: 0.6 },
+    );
+    const setUp = () => {
+      stop();
+      seen.disconnect();
+      root.classList.toggle('live', !calm.matches);
+      show(calm.matches ? last : 0);
+      label();
+      if (!calm.matches) seen.observe(root.querySelector('svg')!);
+    };
+    calm.addEventListener('change', setUp);
+    setUp();
+  }
+</script>

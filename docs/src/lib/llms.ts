@@ -8,6 +8,7 @@ import { getCollection, type CollectionEntry } from 'astro:content';
 import { sidebar } from '../sidebar.mjs';
 import { supportedBuildsMarkdown } from './builds';
 import { howItWorksMarkdown } from './how-it-works.mjs';
+import { startUpMarkdown } from './start-up.mjs';
 
 export const SITE = 'https://fablex.dev';
 
@@ -97,6 +98,7 @@ export function pageMarkdown(doc: Doc): string {
       return `**${kind[0].toUpperCase()}${kind.slice(1)}${title ? `: ${title}` : ''}.**`;
     });
     body = body.replace(/<SupportedBuilds\s*\/>/g, () => supportedBuildsMarkdown());
+    body = body.replace(/<StartUp\s*\/>/g, () => startUpMarkdown());
     body = body.replace(/<HowItWorks\s*\/>/g, () => howItWorksMarkdown());
     body = body.replace(
       /<LogReader\s*\/>/g,
