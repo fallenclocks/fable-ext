@@ -1,0 +1,51 @@
+/// What the page can call. It owns every list; Blood fills them in.
+namespace arch
+
+@export("arch_shapes")
+pub fn arch_shapes(mut corners: [f32], mut ends: [u32], mut parts: [u32], small: u32) -> u32 {
+    build(mut corners, mut ends, mut parts, small != 0).to_u32()
+}
+@export("arch_things")
+pub fn arch_things(mut tree: [f32], mut blade: [f32], mut flower: [f32]) {
+    trees(mut tree, tree.len() / TREE)
+    grass(mut blade, blade.len() / GRASS)
+    flowers(mut flower, flower.len() / FLOWER)
+}
+@export("arch_stone")
+pub fn arch_stone(mut picture: [u8], mut heights: [f32], size: u32, part: u32) -> bool {
+    bake_stone(mut picture, mut heights, size.to_u64(), part.to_u64())
+    part.to_u64() + 1 < STEPS
+}
+@export("arch_signs")
+pub fn arch_signs(mut picture: [u8], size: u32) { bake_symbols(mut picture, size.to_u64()) }
+@export("arch_begin")
+pub fn arch_begin(mut scene: [f32], mut sparks: [f32]) { begin(mut scene, mut sparks) }
+fn begin(mut scene: [f32], mut sparks: [f32]) {
+    sparks_begin(mut sparks, (sparks.len() - CONTROL) / STRIDE)
+    set_out(mut scene, mut sparks)
+}
+@export("arch_frame")
+pub fn arch_frame(mut scene: [f32], mut sparks: [f32]) {
+    advance(mut scene, mut sparks, (sparks.len() - CONTROL) / STRIDE)
+}
+
+/// How many floats `count` sparks need. It is also the package's entry, and a cdylib keeps only
+/// what its entry reaches, so the unused branch names the other exports.
+@export("arch_sparks")
+pub fn root(count: u32) -> u32 {
+    if count == 0x424c_4431 {
+        let f: Vec<f32> = []
+        let g: Vec<f32> = []
+        let h: Vec<f32> = []
+        let u: Vec<u32> = []
+        let v: Vec<u32> = []
+        let b: Vec<u8> = []
+        arch_shapes(mut f, mut u, mut v, 0)
+        arch_things(mut f, mut g, mut h)
+        arch_stone(mut b, mut f, 0, 0)
+        arch_signs(mut b, 0)
+        arch_begin(mut f, mut g)
+        arch_frame(mut f, mut g)
+    }
+    (CONTROL + count.to_u64() * STRIDE).to_u32()
+}

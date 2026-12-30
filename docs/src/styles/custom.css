@@ -53,8 +53,8 @@ h1#_top,
   font-size: 1.5rem;
 }
 
-/* The homepage hero is a night sky from edge to edge in both themes, so it brings its own
-   dark colors. The arch stands on the bottom edge. */
+/* The 404 page's hero is a night sky from edge to edge in both themes, so it brings its own
+   dark colors. The homepage has its own, in components/arch/ArchStory.astro. */
 .hero {
   --sl-color-white: #f3e6cb;
   --sl-color-gray-2: #d5dee9;
@@ -62,14 +62,10 @@ h1#_top,
   --sl-color-text-accent: #35d0ba;
   position: relative;
   isolation: isolate;
-  padding-block: 2rem 0;
+  padding-block: 2rem 5rem;
 }
 .hero h1 {
   text-wrap: balance;
-}
-/* The 404 page has no picture. */
-.hero:not(:has(> img)) > .stack {
-  padding-bottom: 5rem;
 }
 .hero::before {
   content: '';
@@ -88,11 +84,6 @@ h1#_top,
 [data-has-hero] main > .content-panel:first-child {
   padding-top: 0;
 }
-.hero > img {
-  order: 2;
-  align-self: end;
-  width: min(70%, 16rem);
-}
 .hero + .sl-markdown-content {
   margin-top: 2.5rem;
 }
@@ -102,10 +93,6 @@ h1#_top,
   }
   .hero > .stack {
     padding-block: 3.5rem 5rem;
-  }
-  .hero > img {
-    width: min(100%, 25rem);
-    margin-top: 1.5rem;
   }
 }
 

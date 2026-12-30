@@ -10,9 +10,6 @@ head:
       property: og:title
       content: FableExt — Fable (2027) Modding Framework, Script Extender & Address Library
 hero:
-  image:
-    alt: A stone arch with a teal keystone. Through it, a path leads over green hills to a low sun.
-    file: ../../assets/hero-arch.svg
   title: FableExt, the modding framework for Fable (2027)
   tagline: The open-source script extender and address library for Fable on PC (Steam). Install it once, and mods built on it keep loading across game patches.
   actions:
@@ -30,8 +27,6 @@ hero:
 
 import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 import HowItWorks from '../../components/HowItWorks.astro';
-import PatchDay from '../../components/explainers/PatchDay.astro';
-import StartUp from '../../components/explainers/StartUp.astro';
 import SupportedBuilds from '../../components/SupportedBuilds.astro';
 
 **FableExt is an open-source modding framework, script extender and address library for *Fable*, the 2027 action RPG from Playground Games, on PC (Steam).** Mod authors write mods in Lua, Rust, C++ or plain data files. Players install FableExt once, and most mods built on it keep working when the game updates. It is for the 2027 *Fable* only, not *Fable: The Lost Chapters*, *Fable Anniversary*, *Fable II* or *Fable III*. For what to expect from mods in the new game, see [Can you mod Fable (2027)?](/getting-started/can-you-mod-fable/) For questions such as "when does it come out?", see [What is FableExt?](/getting-started/what-is-fableext/)
@@ -81,14 +76,6 @@ Fable's Early Access starts on February 18, 2027. FableExt is being built ahead 
 ## How FableExt works
 
 Mods run on top of FableExt and ask it for parts of the game by name. The ID table says where each of those parts is in your version of the game, so most game updates need a new table and not new versions of your mods.
-
-### When you start the game
-
-<StartUp />
-
-### When the game updates
-
-<PatchDay />
 
 [When Fable updates](/getting-started/game-updates/) says what to do after a patch.
 

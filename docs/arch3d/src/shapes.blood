@@ -1,0 +1,326 @@
+/// The shapes. Every corner is 12 numbers: place, direction it faces, colour, and three more
+/// whose meaning depends on the shape. Triangles are lists of corner numbers.
+namespace arch
+
+pub const CORNER: u64 = 12
+/// Parts of the triangle list, in order: start and count for each.
+const GROUND: u64 = 0
+const BUILDINGS: u64 = 1
+const STONES: u64 = 2
+const KEYSTONE: u64 = 3
+const GHOSTS: u64 = 4
+const CROWN: u64 = 5
+const TRUNK: u64 = 6
+const BLADE: u64 = 7
+
+// The arch, in metres.
+const INNER: f32 = 2.0
+const OUTER: f32 = 3.15
+const SPRING: f32 = 3.3
+const DEPTH: f32 = 1.35
+const HALF_KEY: f32 = 0.17
+const COUNT: u64 = 18
+
+/// Where the page's two lists have got to.
+@derive(Copy) pub struct Pen { pub corners: u64, pub ends: u64 }
+
+fn corner(mut o: [f32], mut pen: Pen, p: V3, n: V3, c: V3, e: V3) {
+    let at = pen.corners * CORNER
+    put3(mut o, at, p)
+    put3(mut o, at + 3, n)
+    put3(mut o, at + 6, c)
+    put3(mut o, at + 9, e)
+    pen.corners += 1
+}
+fn link(mut ix: [u32], mut pen: Pen, a: u64) {
+    ix[pen.ends] = a.to_u32()
+    pen.ends += 1
+}
+fn triangle(mut o: [f32], mut ix: [u32], mut pen: Pen, a: V3, b: V3, c: V3, tint: V3, e: V3) {
+    let n = unit(cross(sub(b, a), sub(c, a)))
+    for p in [a, b, c] {
+        link(mut ix, mut pen, pen.corners)
+        corner(mut o, mut pen, p, n, tint, e)
+    }
+}
+fn quad(mut o: [f32], mut ix: [u32], mut pen: Pen, a: V3, b: V3, c: V3, d: V3, tint: V3, e: V3) {
+    triangle(mut o, mut ix, mut pen, a, b, c, tint, e)
+    triangle(mut o, mut ix, mut pen, a, c, d, tint, e)
+}
+/// Links a sheet of (n + 1) x (n + 1) corners that starts at `from`.
+fn sheet(mut ix: [u32], mut pen: Pen, from: u64, n: u64) {
+    for j in 0..n {
+        for i in 0..n {
+            let a = from + j * (n + 1) + i
+            for k in [a, a + n + 1, a + 1, a + 1, a + n + 1, a + n + 2] { link(mut ix, mut pen, k) }
+        }
+    }
+}
+fn box(mut o: [f32], mut ix: [u32], mut pen: Pen, at: V3, half: V3, tint: V3, e: V3) {
+    for s in [-1.0f32, 1.0] {
+        let (x, y, z) = (half.x, half.y, half.z)
+        quad(mut o, mut ix, mut pen, add(at, v3(-x * s, -y, z * s)), add(at, v3(x * s, -y, z * s)), add(at, v3(x * s, y, z * s)), add(at, v3(-x * s, y, z * s)), tint, e)
+        quad(mut o, mut ix, mut pen, add(at, v3(x * s, -y, z * s)), add(at, v3(x * s, -y, -z * s)), add(at, v3(x * s, y, -z * s)), add(at, v3(x * s, y, z * s)), tint, e)
+        quad(mut o, mut ix, mut pen, add(at, v3(-x, y * s, z * s)), add(at, v3(x, y * s, z * s)), add(at, v3(x, y * s, -z * s)), add(at, v3(-x, y * s, -z * s)), tint, e)
+    }
+}
+/// A round tower or a roof: a ring at the bottom, a ring at the top.
+fn round(mut o: [f32], mut ix: [u32], mut pen: Pen, at: V3, low: f32, high: f32, tall: f32, sides: u64, tint: V3, e: V3) {
+    let lean = (low - high) / tall
+    for i in 0..sides {
+        let first = pen.corners
+        for k in [i, i + 1] {
+            let a = k.to_f32() / sides.to_f32() * std.f32.TAU
+            let n = unit(v3(cos(a), lean, sin(a)))
+            corner(mut o, mut pen, add(at, v3(cos(a) * low, 0.0, sin(a) * low)), n, tint, e)
+            corner(mut o, mut pen, add(at, v3(cos(a) * high, tall, sin(a) * high)), n, tint, e)
+        }
+        for k in [first, first + 1, first + 2, first + 2, first + 1, first + 3] { link(mut ix, mut pen, k) }
+    }
+}
+
+/// The path winds to the left and right on its way to the sun.
+fn path_x(z: f32) -> f32 { sin(z * 0.09) * 3.0 * ease(4.0, 30.0, -z) }
+/// How high the land is.
+pub fn land(x: f32, z: f32) -> f32 {
+    let away = ease(9.0, 60.0, std.f32.hypot(x, z))
+    let p = (x - path_x(z)) * 0.5
+    let hills = sin(x * 0.13 + 1.3) * cos(z * 0.1) * 3.4 + sin(x * 0.045 - z * 0.06) * 6.0 + 1.2
+    hills * away * (1.0 - exp(-p * p) * 0.75) + sin(x * 0.9) * sin(z * 0.8) * 0.06
+}
+
+fn ground(mut o: [f32], mut ix: [u32], mut pen: Pen, n: u64) {
+    let from = pen.corners
+    let (green, light, far, dust) = (colour(0x3f7a35), colour(0x86a83f), colour(0x1f5a4c), colour(0xcfae76))
+    for j in 0..n + 1 {
+        for i in 0..n + 1 {
+            // Small steps near the arch, large ones far away.
+            let u = i.to_f32() / n.to_f32() * 2.0 - 1.0
+            let v = j.to_f32() / n.to_f32() * 2.0 - 1.0
+            let x = u * (22.0 + 78.0 * u * u)
+            let z = v * (22.0 + 78.0 * v * v)
+            let y = land(x, z)
+            let e: f32 = 0.05
+            let nor = unit(v3(land(x - e, z) - land(x + e, z), 2.0 * e, land(x, z - e) - land(x, z + e)))
+            let c = blend(green, light, unit_range(0.5 + sin(x * 0.4) * cos(z * 0.35) * 0.5))
+            c = blend(c, far, ease(35.0, 95.0, std.f32.hypot(x, z)))
+            corner(mut o, mut pen, v3(x, y, z), nor, c, v3(1.0, 0.0, 0.0))
+        }
+    }
+    sheet(mut ix, mut pen, from, n)
+}
+
+fn buildings(mut o: [f32], mut ix: [u32], mut pen: Pen) {
+    let (wall, roof) = (colour(0xa59fae), colour(0xb2503f))
+    let plain = v3(0.12, 0.0, 0.0)
+    let base = v3(-13.0, land(-13.0, -72.0) - 0.5, -72.0)
+    let k: f32 = 1.3
+    for (x, z, r, h) in [(0.0f32, 0.0f32, 2.2f32, 13.0f32), (-4.5, 1.0, 1.5, 8.5), (4.6, 0.5, 1.6, 9.5), (-8.0, 3.0, 1.2, 6.0), (8.4, 2.5, 1.2, 6.5), (1.8, -2.5, 1.0, 17.0)] {
+        let at = add(base, v3(x * k, 0.0, z * k))
+        round(mut o, mut ix, mut pen, at, r * 1.12 * k, r * k, h * k, 14, wall, plain)
+        round(mut o, mut ix, mut pen, add(at, v3(0.0, (h - r * 0.3) * k, 0.0)), r * 1.05 * k, r * 1.25 * k, r * 0.5 * k, 14, wall, plain)
+        round(mut o, mut ix, mut pen, add(at, v3(0.0, (h + r * 0.2) * k, 0.0)), r * 1.32 * k, 0.0, r * 3.0 * k, 14, roof, v3(0.0, 0.0, 0.0))
+        // Windows that light up with the first frame.
+        for i in 0..3u64 {
+            let s = i.to_f32() - 1.0
+            let c = add(at, v3(s * r * 0.4 * k, h * (0.55 + (i % 2).to_f32() * 0.17) * k, r * 1.12 * k))
+            box(mut o, mut ix, mut pen, c, v3(r * 0.09 * k, r * 0.22 * k, 0.02), v3(1.0, 0.66, 0.26), v3(0.0, 1.0, 0.0))
+        }
+    }
+    box(mut o, mut ix, mut pen, add(base, v3(0.0, 2.5 * k, 2.0 * k)), v3(8.5 * k, 2.5 * k, k), wall, plain)
+    for i in 0..9u64 {
+        box(mut o, mut ix, mut pen, add(base, v3((i.to_f32() * 2.0 - 8.0) * k, 5.3 * k, 2.0 * k)), v3(0.45 * k, 0.45 * k, 1.05 * k), wall, plain)
+    }
+    // The flat stones that the arch stands on.
+    for s in [-1.0f32, 1.0] {
+        let x = s * (INNER + OUTER) * 0.5
+        box(mut o, mut ix, mut pen, v3(x, -0.16, 0.0), v3(0.82, 0.24, 0.92), colour(0x8f8a80), v3(0.3, 0.0, 0.0))
+    }
+}
+
+/// Half the size of a stone before it is bent: 0 to 7 are pillar stones, the rest are wedges.
+fn half_of(i: u64) -> V3 {
+    if i < 8 { v3((OUTER - INNER) * 0.5, SPRING / 8.0 - 0.006, DEPTH * 0.5) } else { v3(wedge() * (INNER + OUTER) * 0.25 - 0.006, (OUTER - INNER) * 0.5, DEPTH * 0.5) }
+}
+/// The angle that one wedge takes.
+fn wedge() -> f32 { (std.f32.HALF_PI - HALF_KEY) / 5.0 }
+
+/// Moves a point of a straight block to where it is in stone `i`. Wedges are wider at the top.
+fn bend(i: u64, p: V3) -> V3 {
+    if i < 8 { p } else {
+        let mid = (INNER + OUTER) * 0.5
+        let a = p.x / mid
+        v3(sin(a) * (mid + p.y), cos(a) * (mid + p.y) - mid, p.z)
+    }
+}
+
+/// The surface of a cut block: soft edges with chips knocked out of them, and a face that
+/// stands a little proud of the smooth strip around it. `q` is on the box around the block.
+fn hewn(i: u64, q: V3, half: V3) -> (V3, f32) {
+    let rad: f32 = 0.055
+    let k = v3(clamp(q.x, rad - half.x, half.x - rad), clamp(q.y, rad - half.y, half.y - rad), clamp(q.z, rad - half.z, half.z - rad))
+    let out = unit(sub(q, k))
+    // 0 on a face, more on an edge, most on a corner.
+    let edge = 1.0 - std.f32.max(abs(out.x), std.f32.max(abs(out.y), abs(out.z)))
+    let shift = i.to_f32() * 17.3
+    let at = v3(q.x + shift, q.y + shift * 0.7, q.z - shift)
+    let big = ease(0.6, 0.86, noise3(scale(at, 4.2)))
+    let small = ease(0.55, 0.8, noise3(scale(at, 13.0)))
+    let chip = unit_range(edge * 3.6) * (big * 0.95 + small * 0.4)
+    let wave = (noise3(scale(at, 2.6)) - 0.5) * 0.03 + (noise3(scale(at, 7.0)) - 0.5) * 0.012
+    // How far the point is from the block's outline, seen from the front.
+    let rim = std.f32.min(half.x - abs(q.x), half.y - abs(q.y))
+    let proud = if abs(out.z) > 0.9 { ease(0.075, 0.13, rim) * 0.03 } else { 0.0 }
+    let p = add(k, scale(out, rad * (1.0 - chip * 0.9) + wave + proud))
+    // A big chip also bites into the block.
+    let bite = big * unit_range(edge * 3.6) * 0.05
+    (v3(p.x - out.x * bite, p.y - out.y * bite, p.z - out.z * bite), unit_range(chip))
+}
+/// The six sides of a block, as corner sheets with soft shading that runs over the edges.
+fn stone(mut o: [f32], mut ix: [u32], mut pen: Pen, i: u64, n: u64) {
+    let half = half_of(i)
+    for side in 0..6u64 {
+        let from = pen.corners
+        for b in 0..n + 1 {
+            for a in 0..n + 1 {
+                let u = crowd(a, n)
+                let v = crowd(b, n)
+                let e: f32 = 0.012
+                let (p, chip) = hewn(i, on_side(side, u, v, half), half)
+                let (pu, _) = hewn(i, on_side(side, u + e, v, half), half)
+                let (pd, _) = hewn(i, on_side(side, u - e, v, half), half)
+                let (pr, _) = hewn(i, on_side(side, u, v + e, half), half)
+                let (pl, _) = hewn(i, on_side(side, u, v - e, half), half)
+                let nor = unit(cross(sub(pr, pl), sub(pu, pd)))
+                // Right at the rim two sides meet: use the direction both agree on.
+                let q = on_side(side, u, v, half)
+                let rad: f32 = 0.055
+                let k = v3(clamp(q.x, rad - half.x, half.x - rad), clamp(q.y, rad - half.y, half.y - rad), clamp(q.z, rad - half.z, half.z - rad))
+                let rim = ease(0.985, 1.0, std.f32.max(abs(u), abs(v)))
+                nor = unit(blend(nor, unit(sub(q, k)), rim))
+                corner(mut o, mut pen, bend(i, p), nor, p, v3(i.to_f32(), chip, 0.0))
+            }
+        }
+        sheet(mut ix, mut pen, from, n)
+    }
+}
+/// Steps from -1 to 1 that crowd together near the ends, where the edges are.
+fn crowd(i: u64, n: u64) -> f32 {
+    let t = i.to_f32() / n.to_f32() * 2.0 - 1.0
+    let m = 1.0 - abs(t)
+    sign(t) * (1.0 - m * (0.35 + 0.65 * m))
+}
+fn on_side(side: u64, u: f32, v: f32, h: V3) -> V3 {
+    let (a, b) = (clamp(u, -1.0, 1.0), clamp(v, -1.0, 1.0))
+    if side == 0 { v3(a * h.x, -b * h.y, h.z) } else if side == 1 { v3(-a * h.x, -b * h.y, -h.z) } else if side == 2 { v3(h.x, -b * h.y, -a * h.z) } else if side == 3 { v3(-h.x, -b * h.y, a * h.z) } else if side == 4 { v3(a * h.x, h.y, b * h.z) } else { v3(a * h.x, -h.y, -b * h.z) }
+}
+
+/// The keystone: a cut crystal, flat sides only.
+fn keystone(mut o: [f32], mut ix: [u32], mut pen: Pen) {
+    let id = v3(19.0, 0.0, 0.0)
+    // Half of the outline, from the bottom to the top; the other half mirrors it.
+    let xs = [0.2f32, 0.33, 0.56, 0.36]
+    let ys = [-0.86f32, -0.68, 0.68, 0.88]
+    for s in [-1.0f32, 1.0] {
+        for i in 0..8u64 {
+            let (a, b) = (gem_point(xs, ys, i), gem_point(xs, ys, (i + 1) % 8))
+            // Three rings: the middle, the edge of the front, the flat front.
+            let (m0, m1) = (v3(a.x, a.y, 0.0), v3(b.x, b.y, 0.0))
+            let (e0, e1) = (v3(a.x * 0.97, a.y * 0.985, s * 0.56), v3(b.x * 0.97, b.y * 0.985, s * 0.56))
+            let (f0, f1) = (v3(a.x * 0.66, a.y * 0.82, s * 0.8), v3(b.x * 0.66, b.y * 0.82, s * 0.8))
+            let mid = v3(0.0, 0.0, s * 0.8)
+            if s > 0.0 {
+                facet(mut o, mut ix, mut pen, m0, m1, e1, e0, id)
+                facet(mut o, mut ix, mut pen, e0, e1, f1, f0, id)
+                facet(mut o, mut ix, mut pen, f0, f1, mid, mid, id)
+            } else {
+                facet(mut o, mut ix, mut pen, m1, m0, e0, e1, id)
+                facet(mut o, mut ix, mut pen, e1, e0, f0, f1, id)
+                facet(mut o, mut ix, mut pen, f1, f0, mid, mid, id)
+            }
+        }
+    }
+}
+fn gem_point(xs: [f32; 4], ys: [f32; 4], i: u64) -> V3 {
+    if i < 4 { v3(xs[i], ys[i], 0.0) } else { v3(-xs[7 - i], ys[7 - i], 0.0) }
+}
+fn facet(mut o: [f32], mut ix: [u32], mut pen: Pen, a: V3, b: V3, c: V3, d: V3, e: V3) {
+    let n = unit(cross(sub(b, a), sub(c, a)))
+    let first = pen.corners
+    for p in [a, b, c, d] { corner(mut o, mut pen, p, n, p, e) }
+    for k in [first, first + 1, first + 2, first, first + 2, first + 3] { link(mut ix, mut pen, k) }
+}
+
+/// Thin lines around the place that waits for a stone.
+fn ghost(mut o: [f32], mut ix: [u32], mut pen: Pen, i: u64) {
+    let h = half_of(i)
+    let e = v3(i.to_f32(), 0.0, 0.0)
+    let up = v3(0.0, 1.0, 0.0)
+    for (a, b) in [(-1.0f32, -1.0f32), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+        for k in 0..6u64 {
+            let (t0, t1) = (k.to_f32() / 3.0 - 1.0, (k + 1).to_f32() / 3.0 - 1.0)
+            for t in [t0, t1] {
+                link(mut ix, mut pen, pen.corners)
+                corner(mut o, mut pen, bend(i, v3(t * h.x, a * h.y, b * h.z)), up, up, e)
+            }
+        }
+        for t in [-1.0f32, 1.0] {
+            link(mut ix, mut pen, pen.corners)
+            corner(mut o, mut pen, bend(i, v3(a * h.x, t * h.y, b * h.z)), up, up, e)
+        }
+        for t in [-1.0f32, 1.0] {
+            link(mut ix, mut pen, pen.corners)
+            corner(mut o, mut pen, bend(i, v3(a * h.x, b * h.y, t * h.z)), up, up, e)
+        }
+    }
+}
+
+/// A tree's crown: six lumpy balls, shaded as one.
+fn crown(mut o: [f32], mut ix: [u32], mut pen: Pen, n: u64) {
+    let e = v3(0.1, 0.0, 0.0)
+    for (x, y, z, s) in [(0.0f32, 2.7f32, 0.0f32, 1.05f32), (0.75, 2.2, 0.2, 0.72), (-0.7, 2.3, -0.25, 0.75), (0.1, 2.05, 0.75, 0.66), (-0.1, 2.15, -0.75, 0.7), (0.2, 3.35, 0.1, 0.68)] {
+        for side in 0..6u64 {
+            let from = pen.corners
+            for b in 0..n + 1 {
+                for a in 0..n + 1 {
+                    let d = unit(on_side(side, a.to_f32() / n.to_f32() * 2.0 - 1.0, b.to_f32() / n.to_f32() * 2.0 - 1.0, v3(1.0, 1.0, 1.0)))
+                    let lump = 0.8 + 0.42 * noise3(add(scale(d, 2.9 * s), v3(x * 9.0 + 20.0, y * 5.0, z * 7.0 + 20.0)))
+                    let p = add(v3(x, y, z), scale(v3(d.x, d.y * 0.92, d.z), s * lump))
+                    let l = clamp(0.2 + d.y * 0.32 + (y - 2.0) * 0.26 + (lump - 0.8) * 1.1, 0.08, 1.0)
+                    let nor = unit(add(unit(v3(p.x, p.y - 2.45, p.z)), scale(d, 0.7)))
+                    corner(mut o, mut pen, p, nor, v3(l * 1.25, l * 1.2, l), e)
+                }
+            }
+            sheet(mut ix, mut pen, from, n)
+        }
+    }
+}
+
+/// Draws every shape into the page's two lists and says where each part is.
+pub fn build(mut o: [f32], mut ix: [u32], mut parts: [u32], small: bool) -> u64 {
+    let pen = Pen { corners: 0, ends: 0 }
+    for part in 0..8u64 {
+        let first = pen.ends
+        if part == GROUND { ground(mut o, mut ix, mut pen, if small { 90 } else { 150 }) }
+        if part == BUILDINGS { buildings(mut o, mut ix, mut pen) }
+        if part == STONES {
+            for i in 0..COUNT { stone(mut o, mut ix, mut pen, i, if small { 16 } else { 22 }) }
+        }
+        if part == KEYSTONE { keystone(mut o, mut ix, mut pen) }
+        if part == GHOSTS {
+            for i in 0..COUNT { ghost(mut o, mut ix, mut pen, i) }
+        }
+        if part == CROWN { crown(mut o, mut ix, mut pen, if small { 4 } else { 5 }) }
+        if part == TRUNK { round(mut o, mut ix, mut pen, v3(0.0, -0.1, 0.0), 0.26, 0.1, 2.0, 7, colour(0x4d3423), v3(0.0, 0.0, 0.0)) }
+        if part == BLADE {
+            let up = v3(0.0, 1.0, 0.0)
+            for (x, y, z) in [(-0.022f32, 0.0f32, 0.0f32), (0.022, 0.0, 0.0), (-0.016, 0.5, 0.05), (0.018, 0.5, 0.05), (0.004, 1.0, 0.2)] {
+                corner(mut o, mut pen, v3(x, y, z), up, up, up)
+            }
+            for k in [0u64, 1, 2, 1, 3, 2, 2, 3, 4] { link(mut ix, mut pen, pen.corners - 5 + k) }
+        }
+        parts[part * 2] = first.to_u32()
+        parts[part * 2 + 1] = (pen.ends - first).to_u32()
+    }
+    pen.corners
+}

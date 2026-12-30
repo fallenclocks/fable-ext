@@ -1,0 +1,111 @@
+name: Homepage arch (Blood)
+
+# The 3D arch on the homepage is written in Blood (docs/arch3d) and compiled to
+# docs/src/components/arch/arch.wasm. Cloudflare builds the site and has no Blood compiler, so the
+# compiled file is in git. This keeps it in step with the source: a PR that changes the source
+# gets the rebuilt file as a commit. Nothing runs when neither changed.
+
+on:
+  pull_request:
+    paths:
+      - 'docs/arch3d/**'
+      - 'docs/src/components/arch/arch.wasm'
+      - '.github/workflows/arch.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'docs/arch3d/**'
+      - 'docs/src/components/arch/arch.wasm'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arch-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Test and compile the arch
+    # Fixed, because another Clang version compiles the same source to a different file.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+    steps:
+      - name: Checkout the branch itself, not its merge with main
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Install the WebAssembly linker
+        run: command -v wasm-ld || (sudo apt-get update && sudo apt-get install -y --no-install-recommends lld)
+
+      - name: Test and compile
+        run: docs/arch3d/build.sh
+
+      - name: Compare with the file in git
+        id: compare
+        run: |
+          if git diff --quiet -- docs/src/components/arch/arch.wasm; then
+            echo "arch.wasm matches its source."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run the compiled file
+        run: node --test docs/tests/arch.test.mjs
+
+      - name: Keep the new file
+        if: steps.compare.outputs.changed == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: arch-wasm
+          path: docs/src/components/arch/arch.wasm
+          retention-days: 7
+
+      - name: Refuse an outdated file where it can't be committed
+        if: steps.compare.outputs.changed == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository)
+        run: |
+          echo "::error::docs/src/components/arch/arch.wasm is older than docs/arch3d. Run docs/arch3d/build.sh and commit the file, or use this run's arch-wasm artifact."
+          exit 1
+
+  commit:
+    name: Commit the compiled arch
+    needs: build
+    if: needs.build.outputs.changed == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Only this job can write, and it runs no code from the PR.
+    permissions:
+      contents: write
+      actions: write
+    env:
+      BRANCH: ${{ github.event.pull_request.head.ref }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: arch-wasm
+          path: docs/src/components/arch
+
+      - name: Commit and push
+        # The push is refused if the branch has moved on; that newer push has its own run.
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/src/components/arch/arch.wasm
+          git commit -m "Rebuild the homepage arch"
+          git push origin "HEAD:refs/heads/$BRANCH"
+
+      - name: Start CI on the new commit
+        # A push made with the default token starts no workflows, and main requires their checks.
+        run: |
+          gh workflow run ci.yml --ref "$BRANCH"
+          gh workflow run docs.yml --ref "$BRANCH"
+          gh workflow run selftest-bundle.yml --ref "$BRANCH"

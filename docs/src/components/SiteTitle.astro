@@ -1,0 +1,29 @@
+---
+// Starlight's logo and name, with a link into the docs. The homepage has no sidebar, and Starlight
+// hides the links on the right of the bar on phones, so the link goes here.
+import Default from '@astrojs/starlight/components/SiteTitle.astro';
+---
+
+<Default />
+<a class="docs" href="/getting-started/what-is-fableext/">Docs</a>
+
+<style>
+  .docs {
+    align-self: center;
+    margin-inline-start: 1.25rem;
+    padding: 0.25rem;
+    border-radius: 0.25rem;
+    color: var(--sl-color-gray-1);
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .docs:hover {
+    color: var(--sl-color-text-accent);
+    text-decoration: underline;
+  }
+  @media (max-width: 22.5rem) {
+    .docs {
+      margin-inline-start: 0.125rem;
+    }
+  }
+</style>

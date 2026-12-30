@@ -1,0 +1,11 @@
+/// The homepage's 3D arch: every shape, texture, movement and camera step. Freestanding wasm32
+/// with no host imports. docs/src/components/arch/gpu.js only hands its numbers to the graphics card.
+Package {
+    name: "arch"
+    src: "src"
+    entry: "arch.root"
+    deps: []
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["arch_*"] }
+}

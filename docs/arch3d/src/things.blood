@@ -1,0 +1,67 @@
+/// Things that are drawn many times: trees, grass and flowers.
+namespace arch
+
+/// A tree is its place, turn, width, height and colour: 9 numbers.
+pub const TREE: u64 = 9
+/// A blade is its place, turn, width, height, two leans: 8 numbers.
+pub const GRASS: u64 = 8
+/// A flower is its place and colour: 6 numbers.
+pub const FLOWER: u64 = 6
+
+pub fn trees(mut o: [f32], count: u64) {
+    let seed: u32 = 4100
+    let golds = [colour(0xd98f2e), colour(0xcf7a2b), colour(0xc9a238)]
+    let greens = [colour(0x6f8f3a), colour(0x567f38), colour(0x86963c), colour(0x4a7a48)]
+    for i in 0..count {
+        let (x, z) = (0.0f32, 0.0f32)
+        for _ in 0..200 {
+            x = next(mut seed, -70.0, 70.0)
+            z = next(mut seed, -85.0, 4.0)
+            let open = 8.0 + std.f32.max(0.0, z + 16.0) * 0.7
+            if abs(x) >= open && std.f32.hypot(x, z) >= 10.0 { break }
+        }
+        let size = next(mut seed, 0.9, 2.0)
+        let at = i * TREE
+        put3(mut o, at, v3(x, land(x, z) - 0.1, z))
+        o[at + 3] = next(mut seed, 0.0, std.f32.TAU)
+        o[at + 4] = size
+        o[at + 5] = size * next(mut seed, 0.95, 1.35)
+        // Mostly green, with a few that are already turning gold.
+        let pick = next(mut seed, 0.0, 1.0)
+        let c = if pick < 0.22 { golds[(pick * 13.6).to_u64()] } else { greens[(pick * 97.0).to_u64() % 4] }
+        put3(mut o, at + 6, c)
+    }
+}
+
+pub fn grass(mut o: [f32], count: u64) {
+    let seed: u32 = 900000
+    for i in 0..count {
+        let r = std.f32.sqrt(next(mut seed, 0.0, 1.0)) * 26.0 + 0.4
+        let a = next(mut seed, 0.0, std.f32.TAU)
+        let (x, z) = (cos(a) * r, sin(a) * r - 4.0)
+        let grows = abs(x - path_x(z)) > next(mut seed, 0.9, 1.4)
+        let at = i * GRASS
+        put3(mut o, at, v3(x, land(x, z), z))
+        o[at + 3] = next(mut seed, 0.0, std.f32.TAU)
+        o[at + 4] = next(mut seed, 0.8, 1.4)
+        o[at + 5] = if grows { next(mut seed, 0.12, 0.4) } else { 0.0 }
+        o[at + 6] = next(mut seed, -0.3, 0.3)
+        o[at + 7] = next(mut seed, -0.3, 0.3)
+    }
+}
+
+pub fn flowers(mut o: [f32], count: u64) {
+    let seed: u32 = 70000
+    let kinds = [colour(0xfff4dc), colour(0xffcf5a), colour(0xe8667f), colour(0xb48be8)]
+    for i in 0..count {
+        let patch = i % 23
+        let a = patch.to_f32() * 2.4
+        let r = 3.0 + std.f32.rem_euclid(patch.to_f32() * 1.37, 15.0)
+        let x = cos(a) * r + next(mut seed, -1.6, 1.6)
+        let z = sin(a) * r - 3.0 + next(mut seed, -1.6, 1.6)
+        // None on the path: those go under the ground.
+        let y = if abs(x - path_x(z)) < 1.5 { -9.0 } else { land(x, z) + next(mut seed, 0.16, 0.36) }
+        put3(mut o, i * FLOWER, v3(x, y, z))
+        put3(mut o, i * FLOWER + 3, kinds[patch % 4])
+    }
+}

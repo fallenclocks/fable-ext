@@ -1,0 +1,127 @@
+/// Small maths for the arch: points, turns, easing and repeatable random numbers.
+namespace arch
+
+@derive(Copy) pub struct V3 { pub x: f32, pub y: f32, pub z: f32 }
+/// A turn (quaternion).
+@derive(Copy) pub struct Turn { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }
+
+@inline fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x: x, y: y, z: z } }
+@inline fn add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+@inline fn sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+@inline fn scale(a: V3, k: f32) -> V3 { v3(a.x * k, a.y * k, a.z * k) }
+@inline fn dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline fn cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+@inline fn length(a: V3) -> f32 { std.f32.sqrt(dot(a, a)) }
+fn unit(a: V3) -> V3 {
+    let l = length(a)
+    if l > 0.000001 { scale(a, 1.0 / l) } else { v3(0.0, 1.0, 0.0) }
+}
+@inline fn blend(a: V3, b: V3, t: f32) -> V3 { add(a, scale(sub(b, a), t)) }
+
+@inline fn sin(x: f32) -> f32 { std.f32.sin(x) }
+@inline fn cos(x: f32) -> f32 { std.f32.cos(x) }
+@inline fn exp(x: f32) -> f32 { std.f32.exp(x) }
+@inline fn abs(x: f32) -> f32 { std.f32.abs(x) }
+@inline fn floor(x: f32) -> f32 { std.f32.floor(x) }
+@inline fn sign(x: f32) -> f32 { if x < 0.0 { -1.0 } else { 1.0 } }
+@inline
+fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+@inline fn unit_range(x: f32) -> f32 { clamp(x, 0.0, 1.0) }
+@inline fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+/// 0 before `a`, 1 after `b` and soft at both ends.
+fn ease(a: f32, b: f32, x: f32) -> f32 {
+    let t = unit_range((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+/// Overshoots a little before it settles on 1.
+fn settle(t: f32) -> f32 {
+    let u = t - 1.0
+    u * u * (2.3 * u + 1.3) + 1.0
+}
+
+fn turn_about(axis: V3, angle: f32) -> Turn {
+    let s = sin(angle * 0.5)
+    Turn { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: cos(angle * 0.5) }
+}
+fn turn_mul(a: Turn, b: Turn) -> Turn {
+    Turn {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    }
+}
+/// From `a` to `b` the short way round.
+fn turn_blend(a: Turn, b: Turn, t: f32) -> Turn {
+    let d = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+    let s: f32 = if d < 0.0 { -1.0 } else { 1.0 }
+    let c = clamp(d * s, 0.0, 1.0)
+    let ka = 1.0 - t
+    let kb = t * s
+    if c < 0.9995 {
+        let angle = std.f32.acos(c)
+        let over = 1.0 / sin(angle)
+        ka = sin((1.0 - t) * angle) * over
+        kb = sin(t * angle) * over * s
+    }
+    let r = Turn { x: a.x * ka + b.x * kb, y: a.y * ka + b.y * kb, z: a.z * ka + b.z * kb, w: a.w * ka + b.w * kb }
+    let n = 1.0 / std.f32.sqrt(r.x * r.x + r.y * r.y + r.z * r.z + r.w * r.w)
+    Turn { x: r.x * n, y: r.y * n, z: r.z * n, w: r.w * n }
+}
+
+/// Writes a 4x4 matrix, column by column, for something at `p`, turned by `q`.
+fn put_matrix(mut o: [f32], at: u64, p: V3, q: Turn, size: f32) {
+    let (x, y, z, w) = (q.x, q.y, q.z, q.w)
+    o[at] = (1.0 - 2.0 * (y * y + z * z)) * size
+    o[at + 1] = 2.0 * (x * y + z * w) * size
+    o[at + 2] = 2.0 * (x * z - y * w) * size
+    o[at + 3] = 0.0
+    o[at + 4] = 2.0 * (x * y - z * w) * size
+    o[at + 5] = (1.0 - 2.0 * (x * x + z * z)) * size
+    o[at + 6] = 2.0 * (y * z + x * w) * size
+    o[at + 7] = 0.0
+    o[at + 8] = 2.0 * (x * z + y * w) * size
+    o[at + 9] = 2.0 * (y * z - x * w) * size
+    o[at + 10] = (1.0 - 2.0 * (x * x + y * y)) * size
+    o[at + 11] = 0.0
+    put3(mut o, at + 12, p)
+    o[at + 15] = 1.0
+}
+@inline
+fn put3(mut o: [f32], at: u64, p: V3) {
+    o[at] = p.x
+    o[at + 1] = p.y
+    o[at + 2] = p.z
+}
+@inline fn get3(o: [f32], at: u64) -> V3 { v3(o[at], o[at + 1], o[at + 2]) }
+fn put_turn(mut o: [f32], at: u64, q: Turn) {
+    o[at] = q.x
+    o[at + 1] = q.y
+    o[at + 2] = q.z
+    o[at + 3] = q.w
+}
+fn get_turn(o: [f32], at: u64) -> Turn { Turn { x: o[at], y: o[at + 1], z: o[at + 2], w: o[at + 3] } }
+
+/// A random number in 0..1 that is always the same for the same `n`.
+@overflow(wrap)
+fn random(n: u32) -> f32 {
+    let t: u32 = n * 1664525 + 1013904223
+    t = (t ^ (t >> 15)) * 0x2c1b3c6d
+    t = (t ^ (t >> 12)) * 0x297a2d39
+    ((t ^ (t >> 15)) >> 8).to_f32() / 16777216.0
+}
+/// The next random number between `lo` and `hi`.
+@overflow(wrap)
+fn next(mut seed: u32, lo: f32, hi: f32) -> f32 {
+    seed += 1
+    lo + (hi - lo) * random(seed)
+}
+
+/// A colour such as 0xd9a441 as linear light.
+fn colour(hex: u32) -> V3 { v3(channel(hex >> 16), channel(hex >> 8), channel(hex)) }
+fn channel(x: u32) -> f32 {
+    let c = (x & 255).to_f32() / 255.0
+    if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) }
+}
