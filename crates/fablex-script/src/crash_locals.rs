@@ -27,7 +27,7 @@ const MAX_VARIABLES: usize = 12;
 const TRACEBACK: &str = "\nstack traceback:";
 
 /// What Lua says when it runs out of memory. The message handler does not run then.
-const OUT_OF_MEMORY: &[u8] = b"not enough memory";
+pub(crate) const OUT_OF_MEMORY: &[u8] = b"not enough memory";
 
 /// An error or a panic from Rust is a userdata, and it stays as it is. Passing a panic to a Rust
 /// function would set it off right there. No tail calls: the traceback counts these levels.

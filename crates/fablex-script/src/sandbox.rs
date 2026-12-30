@@ -165,6 +165,14 @@ impl QuotaState {
         self.tripped_memory.store(true, Ordering::Release);
     }
 
+    /// Lua's allocator refuses memory over the limit without telling the quota. A call that
+    /// ended that way is over its memory limit like any other.
+    pub fn note_out_of_memory<R>(&self, result: &LuaResult<R>) {
+        if result.as_ref().is_err_and(is_out_of_memory) {
+            self.trip_memory();
+        }
+    }
+
     /// A soft trip stops further delivery until the next frame, even after
     /// the callback guard has consumed the error.
     pub fn frame_blocked(&self) -> bool {
@@ -939,6 +947,11 @@ pub(crate) fn create_sandboxed_lua(
                     Ok(MultiValue::from_iter(it))
                 } else {
                     let msg = match it.next() {
+                        Some(Value::String(s))
+                            if s.as_bytes() == crate::crash_locals::OUT_OF_MEMORY =>
+                        {
+                            return Err(LuaError::MemoryError(s.to_string_lossy()));
+                        }
                         Some(Value::String(s)) => s.to_string_lossy(),
                         Some(other) => format!("{other:?}"),
                         None => "coroutine error".to_owned(),
@@ -1141,6 +1154,17 @@ pub(crate) fn readable_error(quota: &QuotaState, text: &str) -> String {
     }
 }
 
+/// Whether Lua ran out of memory. Inside a host function `mlua` wraps that error in another.
+fn is_out_of_memory(err: &LuaError) -> bool {
+    match err {
+        LuaError::MemoryError(_) => true,
+        LuaError::CallbackError { cause, .. }
+        | LuaError::BadArgument { cause, .. }
+        | LuaError::WithContext { cause, .. } => is_out_of_memory(cause),
+        _ => false,
+    }
+}
+
 /// Converts any [`mlua::Error`] + active [`QuotaState`] into a quarantined structured
 /// `FX-E401` (syntax/runtime error with traceback) or `FX-E402` (quota/OOM) diagnostic.
 pub(crate) fn classify_lua_error(
@@ -1150,11 +1174,9 @@ pub(crate) fn classify_lua_error(
     err: &LuaError,
 ) -> LuaExecOutcome {
     let msg = readable_error(quota, &format!("{err}"));
-    if quota.is_tripped() || msg.contains(QUOTA_SENTINEL) || matches!(err, LuaError::MemoryError(_))
-    {
-        let (kind_label, detail, fix) = if quota.tripped_memory.load(Ordering::Acquire)
-            || matches!(err, LuaError::MemoryError(_))
-        {
+    let out_of_memory = quota.tripped_memory.load(Ordering::Acquire) || is_out_of_memory(err);
+    if quota.is_tripped() || msg.contains(QUOTA_SENTINEL) || out_of_memory {
+        let (kind_label, detail, fix) = if out_of_memory {
             (
                 "memory limit",
                 format!(
