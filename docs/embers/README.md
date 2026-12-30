@@ -7,13 +7,12 @@ loads the module after the page, shows its pixels on a canvas over the arch, and
 The still picture stays underneath. It is all you see with reduced motion or data saving turned on, without WebAssembly,
 on a device too slow for it, or if the module fails.
 
-The site's build does not have the Blood compiler, so the compiled module is in git. After a change here, build it again
-with Blood 0.0.28 (it also needs `clang` and `wasm-ld`):
+Cloudflare builds the site and does not have the Blood compiler, so the compiled module is in git. You don't have to
+build it yourself: when a pull request changes this folder, `.github/workflows/embers.yml` tests the source, compiles it
+and commits the new module to the pull request.
 
-```sh
-cd docs/embers
-blood test
-blood build embers.root -o ../src/assets/embers.wasm --emit cdylib --target wasm32-unknown-unknown --opt 3
-```
+To try a change on your own machine, run `docs/embers/build.sh`. It needs `clang` and `wasm-ld`. On Linux x86-64 it
+downloads the right version of Blood; elsewhere, install that version first.
 
-Blood is early and changes without backward compatibility, so a newer version may need edits to the source first.
+Blood is early and changes without backward compatibility, so `build.sh` pins one version. A newer one may need edits to
+the source.
