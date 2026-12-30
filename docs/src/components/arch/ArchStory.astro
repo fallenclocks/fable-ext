@@ -1,0 +1,308 @@
+---
+// The page's title, text and links are plain HTML and are there first, over a still picture.
+// The 3D scene (gpu.js, with the Blood in docs/arch3d) loads after the page has finished, starts at the visitor's first move
+// or scroll and fades in on top.
+// Without JavaScript, with reduced motion or on a browser without WebGL, the still version
+// stays: the finished arch, then the steps as a list.
+import { LinkButton } from '@astrojs/starlight/components';
+import { archStory } from '../../lib/arch-story.mjs';
+import wide from '../../assets/arch/wide.webp';
+import tall from '../../assets/arch/tall.webp';
+import endWide from '../../assets/arch/end-wide.webp';
+import endTall from '../../assets/arch/end-tall.webp';
+
+const { data } = Astro.locals.starlightRoute.entry;
+const { title = data.title, tagline, actions = [] } = data.hero ?? {};
+---
+
+<div class="arch" data-arch>
+  <script is:inline>
+    // Before the first paint, so nothing moves afterwards.
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches && !navigator.connection?.saveData && window.WebGL2RenderingContext && window.WebAssembly)
+      document.currentScript.parentElement.classList.add('story');
+  </script>
+  <div class="stage" data-stage>
+    <picture class="poster start"
+      ><source media="(max-width: 48rem)" srcset={tall.src} /><img src={wide.src} width="1600" height="900" alt="" fetchpriority="high" /></picture
+    >
+    <picture class="poster end"
+      ><source media="(max-width: 48rem)" srcset={endTall.src} /><img
+        src={endWide.src}
+        width="1600"
+        height="900"
+        loading="lazy"
+        alt="A stone arch with a glowing teal keystone. A path leads through it, over green hills to a low sun."
+      /></picture
+    >
+    <canvas aria-hidden="true"></canvas>
+    <div class="cap first" data-cap>
+      <h1 id="_top" data-page-title set:html={title} />
+      <p class="tagline" set:html={tagline} />
+      <div class="actions">
+        {actions.map(({ icon, link, text, variant }) => <LinkButton href={link} variant={variant} icon={icon?.name}>{text}</LinkButton>)}
+      </div>
+      <p class="hint">Scroll to start the game, or <a href="#for-players">skip to the install steps</a>.</p>
+    </div>
+    <div class="steps">
+      {
+        archStory.map(({ title, text }, i) => (
+          <div class="cap" data-cap>
+            <h2>{title}</h2>
+            <p>{text}</p>
+            {i === archStory.length - 1 && <button type="button" data-boom>Update the game</button>}
+          </div>
+        ))
+      }
+    </div>
+    <div class="dots" data-dots aria-hidden="true"></div>
+  </div>
+</div>
+
+<style>
+  .arch {
+    --ink: #f3e6cb;
+    --sl-color-white: var(--ink);
+    --sl-color-gray-1: #e9eef4;
+    --sl-color-gray-2: #d5dee9;
+    --sl-color-black: #0e1726;
+    --sl-color-text-accent: #35d0ba;
+    width: 100vw;
+    margin-inline: calc(50% - 50vw);
+    background: #070d18;
+    color: #dfe6ee;
+  }
+  .stage {
+    position: relative;
+    isolation: isolate;
+  }
+  .poster img,
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  h1,
+  h2 {
+    margin: 0 0 0.75rem;
+    color: var(--ink);
+    font-family: var(--fx-font-title);
+    font-weight: 800;
+    font-variant-numeric: lining-nums;
+    line-height: 1.05;
+    text-wrap: balance;
+  }
+  h1 {
+    font-size: clamp(2.1rem, 1.2rem + 2.9vw, 3.75rem);
+  }
+  h2 {
+    font-size: clamp(1.9rem, 3.6vw, 3rem);
+  }
+  p {
+    margin: 0;
+    font-size: 1.0625rem;
+    line-height: 1.55;
+    text-wrap: pretty;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.5rem;
+    margin-top: 1.5rem;
+  }
+  .hint {
+    margin-top: 1.25rem;
+    font-size: 0.9375rem;
+  }
+  .hint a {
+    color: #4fdbc7;
+  }
+  button {
+    margin-top: 1.5rem;
+    padding: 0.8rem 1.6rem;
+    border: 0;
+    border-radius: 99px;
+    background: #35d0ba;
+    color: #0b1220;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:hover {
+    background: #5fe3d0;
+  }
+  button:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+  button:focus-visible {
+    outline: 3px solid var(--ink);
+    outline-offset: 3px;
+  }
+
+  /* Still version */
+  .arch:not(.story) :is(.start, canvas, .dots, button, .hint) {
+    display: none;
+  }
+  .arch:not(.story) .stage {
+    display: grid;
+    gap: 2.5rem;
+    padding-bottom: 3rem;
+  }
+  .arch:not(.story) .end {
+    height: calc(100vh - var(--sl-nav-height));
+    height: calc(100svh - var(--sl-nav-height));
+    grid-area: 1 / 1;
+  }
+  .arch:not(.story) .stage::after {
+    content: '';
+    grid-area: 1 / 1;
+    z-index: 1;
+    background: linear-gradient(90deg, #070d18e6, #070d18a6 35%, transparent 62%);
+  }
+  .arch:not(.story) .first {
+    grid-area: 1 / 1;
+    z-index: 2;
+    align-self: center;
+    width: min(30rem, 100% - 3rem);
+    margin-left: max(1.5rem, calc(50vw - 36rem));
+  }
+  .arch:not(.story) .steps {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+    gap: 1.75rem 2rem;
+    width: min(72rem, 100% - 3rem);
+    margin-inline: auto;
+  }
+  .arch:not(.story) .steps h2 {
+    font-size: 1.375rem;
+    margin-bottom: 0.35rem;
+  }
+
+  /* Story */
+  .story {
+    height: 640vh;
+  }
+  .story .stage {
+    position: sticky;
+    top: var(--sl-nav-height);
+    height: calc(100vh - var(--sl-nav-height));
+    height: calc(100svh - var(--sl-nav-height));
+    overflow: hidden;
+  }
+  .story :is(.poster, canvas) {
+    position: absolute;
+    inset: 0;
+  }
+  .story .end {
+    display: none;
+  }
+  .story canvas {
+    opacity: 0;
+    transition: opacity 0.8s;
+  }
+  .story.ready canvas {
+    opacity: 1;
+  }
+  .story .stage::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(90deg, #070d18d9, #070d1899 28%, transparent 55%);
+  }
+  .story .cap {
+    position: absolute;
+    z-index: 1;
+    left: max(1.5rem, calc(50vw - 36rem));
+    top: 50%;
+    width: min(27rem, 40vw);
+    transform: translateY(calc(-50% + var(--y, 0px)));
+  }
+  .story .first {
+    width: min(33rem, 46vw);
+  }
+  .story .steps .cap {
+    opacity: 0;
+    visibility: hidden;
+  }
+  .dots {
+    position: absolute;
+    z-index: 1;
+    right: 1.25rem;
+    top: 50%;
+    transform: translateY(-50%);
+    display: grid;
+    gap: 0.7rem;
+  }
+  .dots :global(i) {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #f3e6cb55;
+    transition: 0.3s;
+  }
+  .dots :global(i.on) {
+    background: #35d0ba;
+    transform: scale(1.5);
+  }
+  @media (max-width: 48rem) {
+    .dots {
+      display: none;
+    }
+    .story .stage::after {
+      background: linear-gradient(0deg, #070d18f2 12%, #070d18b3 40%, transparent 66%);
+    }
+    .story .cap,
+    .story .first {
+      left: 1.25rem;
+      right: 2.75rem;
+      width: auto;
+      top: auto;
+      bottom: 1.75rem;
+      transform: translateY(var(--y, 0px));
+    }
+    .story .first {
+      right: 1.25rem;
+    }
+    p {
+      font-size: 1rem;
+    }
+    .arch:not(.story) .stage::after {
+      background: linear-gradient(0deg, #070d18f2 12%, #070d18b3 45%, transparent 72%);
+    }
+    .arch:not(.story) .first {
+      align-self: end;
+      margin: 0 1.25rem 1.75rem;
+      width: auto;
+    }
+  }
+</style>
+
+<script>
+  import wasm from './arch.wasm?url';
+  const root = document.querySelector<HTMLElement>('[data-arch].story');
+  if (root) {
+    // Once the page has loaded and is idle, fetch the code. Draw only when somebody is there: the
+    // first move, touch, key or scroll. Until then, the picture stands in for the first frame.
+    let code: Promise<typeof import('./gpu.js')> | undefined;
+    const fetchCode = () => (code ??= import('./gpu.js'));
+    const later = () => ('requestIdleCallback' in window ? requestIdleCallback(fetchCode, { timeout: 3000 }) : setTimeout(fetchCode, 500));
+    if (document.readyState === 'complete') later();
+    else addEventListener('load', later, { once: true });
+
+    const signs = ['pointermove', 'pointerdown', 'touchstart', 'wheel', 'keydown', 'scroll'];
+    const begin = () => {
+      signs.forEach((n) => removeEventListener(n, begin));
+      fetchCode()
+        .then((m) => m.run(root, wasm))
+        .then(() => root.classList.add('ready'))
+        .catch((e) => {
+          console.warn('The 3D arch could not start, so the page shows the still version.', e);
+          root.classList.remove('story');
+        });
+    };
+    signs.forEach((n) => addEventListener(n, begin, { passive: true }));
+    if (scrollY > 0) begin();
+  }
+</script>

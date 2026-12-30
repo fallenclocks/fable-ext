@@ -8,6 +8,8 @@ import { getCollection, type CollectionEntry } from 'astro:content';
 import { sidebar } from '../sidebar.mjs';
 import { supportedBuildsMarkdown } from './builds';
 import { howItWorksMarkdown } from './how-it-works.mjs';
+import { explainerMarkdown, explainers } from './explainers.mjs';
+import { archStoryMarkdown } from './arch-story.mjs';
 import { apiIndexMarkdown } from './api-index.mjs';
 
 export const SITE = 'https://fablex.dev';
@@ -98,6 +100,9 @@ export function pageMarkdown(doc: Doc): string {
       return `**${kind[0].toUpperCase()}${kind.slice(1)}${title ? `: ${title}` : ''}.**`;
     });
     body = body.replace(/<SupportedBuilds\s*\/>/g, () => supportedBuildsMarkdown());
+    for (const name of Object.keys(explainers)) {
+      body = body.replace(new RegExp(`<${name}\\s*/>`, 'g'), () => explainerMarkdown(name));
+    }
     body = body.replace(/<HowItWorks\s*\/>/g, () => howItWorksMarkdown());
     body = body.replace(/<ApiIndex\s*\/>/g, () => apiIndexMarkdown());
     body = body.replace(
@@ -106,6 +111,9 @@ export function pageMarkdown(doc: Doc): string {
     );
     body = body.replace(/<\/?(?:Card|CardGrid|Steps|Aside|Tabs|TabItem)\b[^>]*>/g, '');
   }
+
+  // The homepage's arch is in its hero, not in its text.
+  if (doc.id === 'index') body = `${body.trim()}\n\n## FableExt, step by step\n\n${archStoryMarkdown()}`;
 
   body = body.replace(/\]\((\/[^)\s]*)\)/g, (_all, href: string) => `](${absolute(href)})`);
   return body.replace(/\n{3,}/g, '\n\n').trim();

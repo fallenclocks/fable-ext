@@ -1,0 +1,8 @@
+---
+// The homepage opens with the arch story; every other page keeps Starlight's hero.
+import Default from '@astrojs/starlight/components/Hero.astro';
+import ArchStory from './arch/ArchStory.astro';
+const home = Astro.locals.starlightRoute.id === '';
+---
+
+{home ? <ArchStory /> : <Default />}

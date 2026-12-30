@@ -1,0 +1,13 @@
+---
+// The gold FableExt box, 344 wide. The slot is what it holds.
+interface Props { y: number; h: number; side?: string }
+const { y, h, side } = Astro.props;
+---
+<rect class="frame" x="8" y={y} width="344" height={h} rx="8" />
+<g transform={`translate(18 ${y + 7}) scale(.11)`}>
+  <path fill="#d9a441" d="M44 210V132A84 84 0 0 1 212 132V210H174V132A46 46 0 0 0 82 132V210Z" />
+  <path fill="#35d0ba" stroke="#16283f" stroke-width="8" d="M98 40H158L140 98H116Z" />
+</g>
+<text x="50" y={y + 26} class="name">FableExt</text>
+{side && <text x="342" y={y + 25} class="dim end">{side}</text>}
+<slot />

@@ -1,9 +1,33 @@
 ---
 title: Player FAQ
-description: Steam Cloud and co-saves, achievements, what native mods can do, and what a crash report contains.
+description: What happens when you start the game or a mod breaks, where mods keep their save data, achievements, what native mods can do, and what a crash report contains.
 ---
 
+import BrokenMod from '../../../components/explainers/BrokenMod.astro';
+import SaveData from '../../../components/explainers/SaveData.astro';
+import StartUp from '../../../components/explainers/StartUp.astro';
+
 We can't answer everything until the game is out. Answers marked **To confirm in Early Access** depend on how the game behaves, and we'll update them once we have checked.
+
+## What happens when I start the game?
+
+FableExt loads first, checks your mods and starts them in order.
+
+<StartUp />
+
+## What happens when a mod breaks?
+
+It depends on the kind of mod. FableExt can stop a Lua mod and let the game go on, but a crash in a native plugin closes the game.
+
+<BrokenMod />
+
+[Troubleshooting](/getting-started/troubleshooting/) says how to find out which mod is the problem, and [What is in a crash report?](#what-is-in-a-crash-report) lists what the report holds.
+
+## Where do mods keep their save data?
+
+In a **co-save**, which is one file for each game save, in `FableExtMods/_saves`.
+
+<SaveData />
 
 ## Does Steam Cloud sync my mod data?
 

@@ -1,0 +1,160 @@
+/// The magic sparks around the arch. The graphics card draws them straight from this memory.
+///
+/// One list of `f32`: CONTROL numbers that scene.blood writes each frame, then the sparks.
+/// A spark is x, y, z, brightness, speed x, speed y, speed z and its own random number in 0..1.
+namespace arch
+
+pub const CONTROL: u64 = 160
+pub const STRIDE: u64 = 8
+/// The stones, with the keystone last.
+const ANCHORS: u64 = 19
+
+// Control numbers.
+const PULL: u64 = 0
+const RADIUS: u64 = 1
+const STREAM: u64 = 2
+const BURST: u64 = 3
+const DRIFT: u64 = 4
+const SWIRL: u64 = 5
+const POINTER: u64 = 6
+const POINTER_SPEED: u64 = 9
+const KEY: u64 = 12
+const PLACES: u64 = 16
+const HOMES: u64 = 76
+const WANTS: u64 = 136
+
+/// Where a blast comes from: the middle of the arch.
+const HEART_Y: f32 = 3.6
+
+/// Air that swirls without piling up: each part only depends on the other two directions.
+@inline
+fn wind(x: f32, y: f32, z: f32, t: f32) -> (f32, f32, f32) {
+    let a = sin(y * 0.9 + t * 0.7) + cos(z * 1.3 - t * 0.5) + 0.5 * sin(y * 2.7 - t)
+    let b = sin(z * 1.1 + t * 0.6) + cos(x * 0.8 + t * 0.4) + 0.5 * sin(x * 2.3 + t)
+    let c = sin(x * 1.0 - t * 0.6) + cos(y * 1.2 + t * 0.5) + 0.5 * sin(y * 2.5 + t)
+    (a, b, c)
+}
+
+/// Fills the sparks in, spread over the field.
+pub fn sparks_begin(mut s: [f32], count: u64) {
+    for i in 0..CONTROL { s[i] = 0.0 }
+    for k in 0..count {
+        let o = CONTROL + k * STRIDE
+        let n = k.to_u32() * 7
+        let turn = random(n) * std.f32.TAU
+        let out = 1.0 + random(n + 1) * 11.0
+        s[o] = cos(turn) * out
+        s[o + 1] = random(n + 2) * 7.0
+        s[o + 2] = sin(turn) * out
+        s[o + 3] = 0.0
+        s[o + 4] = 0.0
+        s[o + 5] = 0.0
+        s[o + 6] = 0.0
+        s[o + 7] = random(n + 3)
+    }
+}
+
+/// Moves every spark by `dt` seconds.
+pub fn sparks_move(mut s: [f32], count: u64, t: f32, dt: f32) {
+    let pull = s[PULL]
+    let radius = s[RADIUS]
+    let burst = s[BURST]
+    let drift = s[DRIFT]
+    let swirl = s[SWIRL]
+    let slow = exp(-dt * (0.9 + pull * 0.5))
+    let hand = s[POINTER_SPEED] * s[POINTER_SPEED] + s[POINTER_SPEED + 1] * s[POINTER_SPEED + 1]
+    for k in 0..count {
+        let o = CONTROL + k * STRIDE
+        let own = s[o + 7]
+        let a = k % ANCHORS
+        let x = s[o]
+        let y = s[o + 1]
+        let z = s[o + 2]
+        let vx = s[o + 4]
+        let vy = s[o + 5]
+        let vz = s[o + 6]
+
+        // Where it wants to be: around its stone, or on its way from the keystone to the stone's place.
+        let tx = s[PLACES + a * 3]
+        let ty = s[PLACES + a * 3 + 1]
+        let tz = s[PLACES + a * 3 + 2]
+        let force = pull
+        let reach = radius * (0.35 + own * 0.9)
+        let travels = k % 2 == 0 && a < ANCHORS - 1 && s[STREAM] * s[WANTS + a] > 0.05
+        if travels {
+            let f = t * 0.35 + own
+            f = f - floor(f)
+            let arc = 4.0 * f * (1.0 - f)
+            tx = s[KEY] + (s[HOMES + a * 3] - s[KEY]) * f
+            ty = s[KEY + 1] + (s[HOMES + a * 3 + 1] - s[KEY + 1]) * f + arc * 0.6
+            tz = s[KEY + 2] + (s[HOMES + a * 3 + 2] - s[KEY + 2]) * f + arc * 1.1
+            force = 26.0 * s[STREAM]
+            reach = 0.05 + 0.09 * own
+        }
+        let n = k.to_u32() * 5 + 90000
+        let turn = random(n) * std.f32.TAU + t * (0.5 + own)
+        let up = random(n + 1) * 2.0 - 1.0
+        let flat = std.f32.sqrt(clamp(1.0 - up * up, 0.0, 1.0))
+        let dx = tx + cos(turn) * flat * reach - x
+        let dy = ty + up * reach - y
+        let dz = tz + sin(turn) * flat * reach - z
+        let far = std.f32.sqrt(dx * dx + dy * dy + dz * dz) + 0.001
+        // A far spark does not rush in: the pull stops growing after a while.
+        let g = force * clamp(4.0 / far, 0.0, 1.0)
+        let (wx, wy, wz) = wind(x, y, z, t)
+        let gust = 0.35 + drift * 0.75 + swirl * 0.8
+        vx += (dx * g - dz * swirl * 0.6 + wx * gust) * dt
+        vy += (dy * g + wy * gust * 0.7 + drift * 0.35) * dt
+        vz += (dz * g + dx * swirl * 0.6 + wz * gust + drift * 0.5) * dt
+
+        if burst > 0.0 {
+            let by = y - HEART_Y
+            let d = std.f32.sqrt(x * x + by * by + z * z) + 0.4
+            let kick = burst * (5.0 + own * 22.0) / (0.6 + d * 0.22)
+            vx += x / d * kick + (random(n + 2) - 0.5) * 6.0 * burst
+            vy += by / d * kick + random(n + 3) * 5.0 * burst
+            vz += z / d * kick + (random(n + 4) - 0.5) * 6.0 * burst
+        }
+        if hand > 0.01 {
+            let hx = x - s[POINTER]
+            let hy = y - s[POINTER + 1]
+            let hz = (z - s[POINTER + 2]) * 0.5
+            let near = exp(-(hx * hx + hy * hy + hz * hz) * 0.7)
+            vx += (s[POINTER_SPEED] * 0.9 - hy * 5.0) * near * dt * 8.0
+            vy += (s[POINTER_SPEED + 1] * 0.9 + hx * 5.0) * near * dt * 8.0
+        }
+
+        let keep = if travels { exp(-dt * 7.0) } else { slow }
+        vx = clamp(vx * keep, -30.0, 30.0)
+        vy = clamp(vy * keep, -30.0, 30.0)
+        vz = clamp(vz * keep, -30.0, 30.0)
+        x += vx * dt
+        y += vy * dt
+        z += vz * dt
+        if y < 0.06 {
+            y = 0.06
+            vy = abs(vy) * 0.4
+        }
+        // Blown too far away: it comes back low, behind the arch, and drifts through again.
+        let lost = x * x + z * z > 420.0 || y > 13.0
+        if lost {
+            x = (random(n + 2) - 0.5) * 12.0
+            y = 0.2 + own * 3.0
+            z = -9.0 + random(n + 3) * 5.0
+            vx = 0.0
+            vy = 0.3
+            vz = 1.0
+            s[o + 3] = 0.0
+        }
+        let speed = std.f32.sqrt(vx * vx + vy * vy + vz * vz)
+        let want = clamp(0.3 + own * own * 0.5 + speed * 0.09, 0.0, 1.4)
+        let twinkle = 0.7 + 0.3 * sin(t * (2.0 + own * 5.0) + own * 40.0)
+        s[o + 3] += (want * twinkle - s[o + 3]) * clamp(dt * 6.0, 0.0, 1.0)
+        s[o] = x
+        s[o + 1] = y
+        s[o + 2] = z
+        s[o + 4] = vx
+        s[o + 5] = vy
+        s[o + 6] = vz
+    }
+}

@@ -4,6 +4,7 @@ description: Change shop prices with a patch that stacks with other mods. No cod
 ---
 
 import { Code, Aside } from '@astrojs/starlight/components';
+import TwoPatches from '../../../components/explainers/TwoPatches.astro';
 import patchJson from '../../../../../examples/bxml-economy-rebalance/patches/bowerstone_economy.patch.json?raw';
 
 You will make **Economy Rebalance**, a mod that raises a sword's price, adds a surcharge to a
@@ -59,6 +60,10 @@ it. To switch a patch off, move it out of that folder.
 `comment` is optional. It shows up in traces, so players and other authors can see why a value
 changed. The full list of operations is in [Patches and replaced
 files](/cookbook/tier1-patches-and-assets/).
+
+This is what happens when two mods patch the same file:
+
+<TwoPatches />
 
 ## 3. Preview the result
 

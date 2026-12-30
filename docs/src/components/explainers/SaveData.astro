@@ -1,0 +1,56 @@
+---
+// How mod data stays with the game save it belongs to.
+import Explainer from './Explainer.astro';
+const { still } = Astro.props;
+const saves = [
+  { y: 214, step: 2, count: 3, name: 'hero_1' },
+  { y: 306, step: 3, count: 7, name: 'hero_2' },
+];
+---
+<Explainer name="SaveData" still={still} label="A mod's bounty counter at the top. Below it, the game's save files on the left are linked to FableExt's own files with mod data on the right.">
+  <rect class="box lit" x="8" y="8" width="344" height="76" rx="8" />
+  <text x="22" y="34" class="strong">Bounty mod</text>
+  <text x="22" y="58" class="dim">Bounties finished</text>
+  <g style="--d:.8s;--o:.8s">
+    <text x="336" y="60" class="count end" data-in="1" data-out="3" style="--d:0s">3</text>
+    <text x="336" y="60" class="count end" data-in="3" data-out="4">7</text>
+    <text x="336" y="60" class="count end" data-in="4">3</text>
+  </g>
+
+  <rect class="box" x="8" y="128" width="158" height="274" rx="8" />
+  <text x="87" y="152" class="strong mid">The game's saves</text>
+  <rect class="frame" x="194" y="128" width="158" height="274" rx="8" />
+  <text x="273" y="152" class="strong mid">Mod data</text>
+  <text x="273" y="172" class="dim mid">FableExt's folder</text>
+
+  <path class="line" pathLength="1" data-in="2" data-out="3" style="--d:.7s" d="M273 84V128" />
+  <path class="line" pathLength="1" data-in="3" data-out="4" style="--d:1.6s" d="M273 84V128" />
+  <path class="line" pathLength="1" data-in="4" style="--d:.2s" d="M273 128V84" />
+
+  {saves.map(({ y, step, count, name }) => (
+    <Fragment>
+      <g data-in={step} style={`--d:${step === 3 ? 1.2 : 0.2}s`}>
+        <rect class="row" x="16" y={y} width="142" height="66" rx="5" />
+        <path class="file" d={`M28 ${y + 12}h10l6 6v16h-16z`} />
+        {step === 2 && <text x="54" y={y + 29} class="mono" data-out="5" style="--o:.4s">hero_1.sav</text>}
+        {step === 2 && <text x="54" y={y + 29} class="mono new" data-in="5" style="--d:.4s">castle.sav</text>}
+        {step === 3 && <text x="54" y={y + 29} class="mono">{name}.sav</text>}
+        {step === 2 && <text x="28" y={y + 54} class="dim" data-out="3">new save</text>}
+        <text x="28" y={y + 54} class="dim" data-in="3" data-out={step === 2 ? 5 : undefined}>{step === 2 ? 'older save' : 'newer save'}</text>
+        {step === 2 && <text x="28" y={y + 54} class="dim" data-in="5" style="--d:.4s">renamed</text>}
+      </g>
+      <path class="line" pathLength="1" data-in={step} style={`--d:${step === 3 ? 1.6 : 0.7}s`} d={`M158 ${y + 33}H202`} />
+      <g data-in={step} style={`--d:${step === 3 ? 2 : 1.1}s`}>
+        <rect class="row" x="202" y={y} width="142" height="66" rx="5" />
+        <path class="teal" d={`M214 ${y + 12}h10l6 6v16h-16z`} />
+        <text x="240" y={y + 29} class="dim">co-save</text>
+        <text x="214" y={y + 54} class="dim">Bounties: {count}</text>
+      </g>
+    </Fragment>
+  ))}
+  <rect x="12" y="210" width="336" height="74" rx="7" fill="none" stroke="#d9a441" stroke-width="2" data-in="4" data-out="5" />
+</Explainer>
+
+<style is:global>
+  .fx-anim text.count { font-size: 40px; font-weight: 700; fill: #35d0ba; }
+</style>

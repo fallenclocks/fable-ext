@@ -1,0 +1,56 @@
+namespace arch
+
+const N: u64 = 300
+
+priv fn play(from: f32, to: f32, frames: u64) -> (Vec<f32>, Vec<f32>) {
+    let w: Vec<f32> = Vec.filled<f32>(SCENE, 0.0)
+    let s: Vec<f32> = Vec.filled<f32>(CONTROL + N * STRIDE, 0.0)
+    begin(mut w, mut s)
+    w[INPUT + 1] = 1.0 / 60.0
+    w[INPUT + 2] = 1200.0
+    w[INPUT + 3] = 700.0
+    w[INPUT + 7] = 1.0
+    for i in 0..frames {
+        w[INPUT] = mix(from, to, i.to_f32() / (frames - 1).to_f32()) / LAST
+        advance(mut w, mut s, N)
+    }
+    (move w, move s)
+}
+
+test "every number stays finite through the whole story" {
+    let (w, s) = play(0.0, 8.0, 900)
+    for i in 0..SCENE { assert std.f32.is_finite(w[i]) }
+    for i in 0..CONTROL + N * STRIDE { assert std.f32.is_finite(s[i]) }
+}
+
+test "at the end every stone is in its place" {
+    let (w, _) = play(5.0, 8.0, 300)
+    for i in 0..COUNT {
+        let (home, _) = home_of(i)
+        let p = get3(w, MATRICES + i * 16 + 12)
+        assert length(sub(p, home)) < 0.001
+    }
+}
+
+test "the mod without a new table waits while the others are back" {
+    let (w, _) = play(5.0, 7.34, 300)
+    for i in 0..COUNT {
+        let (home, _) = home_of(i)
+        let away = length(sub(get3(w, MATRICES + i * 16 + 12), home))
+        assert (away > 0.5) == (i == LOST)
+    }
+}
+
+test "stone corners face outward and stay near the block" {
+    let o: Vec<f32> = Vec.filled<f32>(6 * 81 * CORNER, 0.0)
+    let ix: Vec<u32> = Vec.filled<u32>(6 * 64 * 6, 0)
+    let pen = Pen { corners: 0, ends: 0 }
+    stone(mut o, mut ix, mut pen, 9, 8)
+    let half = half_of(9)
+    for k in 0..pen.corners {
+        let n = get3(o, k * CORNER + 3)
+        assert abs(length(n) - 1.0) < 0.01
+        assert dot(n, get3(o, k * CORNER + 6)) > 0.0
+        assert abs(o[k * CORNER]) < half.x * 1.5
+    }
+}

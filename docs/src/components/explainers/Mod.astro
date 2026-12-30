@@ -1,0 +1,19 @@
+---
+// A mod at the top of a picture. `states` are the words under its name: [text, in, out, delay].
+interface Props {
+  x: number; y?: number; w?: number; name: string;
+  states: [string, number?, number?, number?][];
+  lit?: number; litOut?: number; off?: number; offOut?: number; d?: number;
+}
+const { x, y = 22, w = 108, name, states, lit, litOut, off, offOut, d = 0 } = Astro.props;
+const at = (s: number) => `--d:${s}s;--o:${s}s`;
+---
+<g transform={`translate(${x} ${y})`}>
+  <rect class="box" width={w} height="50" rx="6" />
+  {lit !== undefined && <rect class="box lit" width={w} height="50" rx="6" data-in={lit} data-out={litOut} style={`--d:${d}s`} />}
+  {off !== undefined && <rect class="box off" width={w} height="50" rx="6" data-in={off} data-out={offOut} style={`--d:${d}s`} />}
+  <text x={w / 2} y="21" class="strong mid">{name}</text>
+  {states.map(([text, from, to, delay = 0]) => (
+    <text x={w / 2} y="39" class="dim mid" data-in={from} data-out={to} style={at(delay)}>{text}</text>
+  ))}
+</g>

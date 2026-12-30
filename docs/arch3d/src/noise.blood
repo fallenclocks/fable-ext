@@ -1,0 +1,149 @@
+/// Noise for the shapes and the stone texture.
+namespace arch
+
+@overflow(wrap) @inline
+fn lattice(x: i32, y: i32, z: i32) -> f32 {
+    random(x.to_u32() * 73856093 ^ y.to_u32() * 19349663 ^ z.to_u32() * 83492791)
+}
+/// Smooth noise in 0..1 in three directions.
+fn noise3(p: V3) -> f32 {
+    let (fx, fy, fz) = (floor(p.x), floor(p.y), floor(p.z))
+    let (ix, iy, iz) = (fx.to_i32(), fy.to_i32(), fz.to_i32())
+    let (u, v, w) = (soft(p.x - fx), soft(p.y - fy), soft(p.z - fz))
+    let a = mix(mix(lattice(ix, iy, iz), lattice(ix + 1, iy, iz), u), mix(lattice(ix, iy + 1, iz), lattice(ix + 1, iy + 1, iz), u), v)
+    let b = mix(mix(lattice(ix, iy, iz + 1), lattice(ix + 1, iy, iz + 1), u), mix(lattice(ix, iy + 1, iz + 1), lattice(ix + 1, iy + 1, iz + 1), u), v)
+    mix(a, b, w)
+}
+@inline fn soft(t: f32) -> f32 { t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+
+/// Smooth noise in 0..1 that repeats every `size` cells.
+fn tile(x: f32, y: f32, size: i32, layer: i32) -> f32 {
+    let (fx, fy) = (floor(x), floor(y))
+    let x0 = wrap(fx.to_i32(), size)
+    let y0 = wrap(fy.to_i32(), size)
+    let x1 = if x0 + 1 == size { 0 } else { x0 + 1 }
+    let y1 = if y0 + 1 == size { 0 } else { y0 + 1 }
+    let u = soft(x - fx)
+    mix(mix(lattice(x0, y0, layer), lattice(x1, y0, layer), u), mix(lattice(x0, y1, layer), lattice(x1, y1, layer), u), soft(y - fy))
+}
+@inline
+fn wrap(i: i32, size: i32) -> i32 {
+    let r = i % size
+    if r < 0 { r + size } else { r }
+}
+/// How deep the nearest dent is, 0..1. `stretch` makes the dents long, like chisel strokes.
+fn dents(x: f32, y: f32, size: i32, layer: i32, share: f32, stretch: f32) -> f32 {
+    let (cx, cy) = (floor(x), floor(y))
+    let deep: f32 = 0.0
+    for j in 0..3 {
+        for i in 0..3 {
+            let gx = cx + i.to_f32() - 1.0
+            let gy = cy + j.to_f32() - 1.0
+            let a = wrap(gx.to_i32(), size)
+            let b = wrap(gy.to_i32(), size)
+            let pick = lattice(a, b, layer)
+            if pick < share {
+                let dx = gx + 0.2 + 0.6 * lattice(a, b, layer + 1) - x
+                let dy = gy + 0.2 + 0.6 * lattice(a, b, layer + 2) - y
+                let lean = (lattice(a, b, layer + 3) - 0.5) * 0.9 + 0.7
+                let (s, c) = (sin(lean), cos(lean))
+                let along = (dx * c + dy * s) / stretch
+                let over = -dx * s + dy * c
+                let r = 0.16 + 0.28 * lattice(a, b, layer + 4)
+                let d = (along * along + over * over) / (r * r)
+                if d < 1.0 { deep = std.f32.max(deep, (1.0 - d) * (0.4 + r)) }
+            }
+        }
+    }
+    deep
+}
+
+/// The stone's surface as a picture that repeats: slope, slope, height and stain, one byte each.
+/// It takes a while, so the page asks for it in STEPS parts: first all heights, then the picture.
+pub const STEPS: u64 = 16
+pub fn bake_stone(mut px: [u8], mut h: [f32], n: u64, part: u64) {
+    if part < STEPS - 2 {
+        for j in n * part / (STEPS - 2)..n * (part + 1) / (STEPS - 2) {
+            for i in 0..n { h[j * n + i] = height(i.to_f32() / n.to_f32(), j.to_f32() / n.to_f32()) }
+        }
+    } else {
+        let half = n / 2 * (part + 2 - STEPS)
+        for j in half..half + n / 2 {
+            for i in 0..n { surface(mut px, h, n, i, j) }
+        }
+    }
+}
+fn height(x: f32, y: f32) -> f32 {
+    let warp = tile(x * 6.0, y * 6.0, 6, 40) * 0.35
+    // Limestone lies in thin, wavy layers.
+    let layers = tile(x * 3.0 + warp, y * 14.0 + warp * 4.0, 14, 41)
+    let grain = tile(x * 24.0, y * 24.0, 24, 42) * 0.5 + tile(x * 61.0, y * 61.0, 61, 43) * 0.3 + tile(x * 127.0, y * 127.0, 127, 44) * 0.2
+    let pits = dents(x * 17.0, y * 17.0, 17, 50, 0.16, 1.0) * 0.8 + dents(x * 43.0, y * 43.0, 43, 60, 0.3, 1.0) * 0.4
+    let strokes = dents(x * 21.0, y * 21.0, 21, 70, 0.8, 2.6)
+    0.62 + (tile(x * 5.0, y * 5.0, 5, 45) - 0.5) * 0.3 + (layers - 0.5) * 0.16 + (grain - 0.5) * 0.3 - pits * 0.55 - strokes * 0.3
+}
+fn surface(mut px: [u8], h: [f32], n: u64, i: u64, j: u64) {
+    let o = (j * n + i) * 4
+    let k = n.to_f32() / 512.0 * 5.5
+    let dx = h[j * n + (i + 1) % n] - h[j * n + (i + n - 1) % n]
+    let dy = h[(j + 1) % n * n + i] - h[(j + n - 1) % n * n + i]
+    let x = i.to_f32() / n.to_f32()
+    let y = j.to_f32() / n.to_f32()
+    let stain = tile(x * 4.0, y * 4.0, 4, 80) * 0.55 + tile(x * 11.0, y * 11.0, 11, 81) * 0.3 + tile(x * 37.0, y * 37.0, 37, 82) * 0.15
+    px[o] = byte(0.5 + dx * k * 0.5)
+    px[o + 1] = byte(0.5 + dy * k * 0.5)
+    px[o + 2] = byte(h[j * n + i])
+    px[o + 3] = byte(stain)
+}
+@inline fn byte(x: f32) -> u8 { (unit_range(x) * 255.0 + 0.5).to_u8() }
+
+/// Distance to the line from `a` to `b`.
+fn to_line(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let (px, py, dx, dy) = (x - ax, y - ay, bx - ax, by - ay)
+    let t = unit_range((px * dx + py * dy) / (dx * dx + dy * dy))
+    std.f32.hypot(px - dx * t, py - dy * t)
+}
+/// Distance to the middle of a symbol's stroke; x and y run from -1 to 1, up is positive.
+/// 0: a page (data mods). 1: a gear (plugins). 2: a moon (Lua). 3: the arch (FableExt).
+fn symbol(kind: u64, x: f32, y: f32) -> f32 {
+    let r = std.f32.hypot(x, y)
+    if kind == 0 {
+        let d = to_line(x, y, -0.45, 0.65, 0.12, 0.65)
+        d = std.f32.min(d, to_line(x, y, 0.12, 0.65, 0.45, 0.32))
+        d = std.f32.min(d, to_line(x, y, 0.45, 0.32, 0.45, -0.65))
+        d = std.f32.min(d, to_line(x, y, 0.45, -0.65, -0.45, -0.65))
+        d = std.f32.min(d, to_line(x, y, -0.45, -0.65, -0.45, 0.65))
+        d = std.f32.min(d, to_line(x, y, -0.2, 0.18, 0.2, 0.18))
+        d = std.f32.min(d, to_line(x, y, -0.2, -0.08, 0.2, -0.08))
+        std.f32.min(d, to_line(x, y, -0.2, -0.34, 0.04, -0.34))
+    } else if kind == 1 {
+        let part = std.f32.TAU / 8.0
+        let a = std.f32.atan2(y, x)
+        let near = floor(a / part + 0.5) * part
+        let (c, s) = (cos(near), sin(near))
+        let (u, v) = (x * c + y * s, abs(-x * s + y * c))
+        let d = std.f32.min(abs(r - 0.2), to_line(u, v, 0.5, 0.21, 0.52, 0.13))
+        d = std.f32.min(d, to_line(u, v, 0.52, 0.13, 0.7, 0.1))
+        std.f32.min(d, to_line(u, v, 0.7, 0.1, 0.71, 0.0))
+    } else if kind == 2 {
+        let d = std.f32.min(abs(std.f32.hypot(x + 0.08, y + 0.08) - 0.55), abs(std.f32.hypot(x - 0.62, y - 0.6) - 0.05))
+        std.f32.min(d, abs(std.f32.hypot(x - 0.14, y - 0.14) - 0.11))
+    } else {
+        let ring = if y > 0.0 { abs(r - 0.52) } else { std.f32.min(to_line(x, y, 0.52, 0.0, 0.52, -0.65), to_line(x, y, -0.52, 0.0, -0.52, -0.65)) }
+        let d = std.f32.min(ring, to_line(x, y, -0.14, 0.76, 0.14, 0.76))
+        d = std.f32.min(d, to_line(x, y, -0.14, 0.76, -0.08, 0.36))
+        d = std.f32.min(d, to_line(x, y, 0.14, 0.76, 0.08, 0.36))
+        std.f32.min(d, to_line(x, y, -0.08, 0.36, 0.08, 0.36))
+    }
+}
+/// Four symbols side by side. A byte holds the distance to the stroke's edge, so the edge stays
+/// sharp at any size: 128 is the edge, more is inside.
+pub fn bake_symbols(mut px: [u8], n: u64) {
+    for j in 0..n {
+        for i in 0..n * 4 {
+            let x = ((i % n).to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
+            let y = (j.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
+            px[j * n * 4 + i] = byte(0.5 + (0.082 - symbol(i / n, x, y)) * 2.0)
+        }
+    }
+}

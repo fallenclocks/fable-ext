@@ -24,6 +24,7 @@ export default defineConfig({
       ],
       plugins: [starlightLinksValidator()],
       sidebar,
+      components: { Hero: './src/components/Hero.astro', SiteTitle: './src/components/SiteTitle.astro' },
       head: [
         { tag: 'link', attrs: { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' } },
         // The picture Discord, Reddit and others show for a link to any page.
