@@ -1,0 +1,15 @@
+---
+title: API list
+description: Every Lua function and native plugin call in FableExt on one page, with a filter, a one-line description and the status of each.
+tableOfContents: false
+---
+
+import ApiIndex from '../../../components/ApiIndex.astro';
+
+Every function a mod can call, for Lua scripts and for native plugins. Type part of a name or a word from the description to filter the list. Click a row to see its arguments.
+
+Lua functions link to their page in the [Lua API reference](/reference/lua/), which has the errors and an example for each one. Native calls are shown as they are in the C header, `fablex_sdk.h`. The [Rust SDK and the C++ wrapper](/reference/abi-sdk-lua/) wrap these calls, sometimes under other names.
+
+Everything here is in the first release, 0.1.0. A function we add later shows the version that added it. The [stability policy](/reference/stability/) explains what each status promises.
+
+<ApiIndex />

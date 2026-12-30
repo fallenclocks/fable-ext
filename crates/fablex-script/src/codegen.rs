@@ -196,18 +196,22 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@class FablexActorCoSave\n\
          ---@field id string the actor's persistent ID, as a decimal string\n\
          local FablexActorCoSave = {{}}\n\n\
+         ---Reads a value this mod stored for the actor, or nil.\n\
          ---@param key string\n\
          ---@return FablexJsonValue\n\
          function FablexActorCoSave:get(key) end\n\n\
-         ---Setting nil deletes the key. Raises an error past the per-actor or per-mod size limit.\n\
+         ---Stores a value for the actor. Setting nil deletes the key.\n\
+         ---Raises an error past the per-actor or per-mod size limit.\n\
          ---Raises an error if this mod is disabled for the current save.\n\
          ---@param key string\n\
          ---@param value FablexJsonValue\n\
          function FablexActorCoSave:set(key, value) end\n\n\
+         ---Removes a value stored for the actor. Returns true if it existed.\n\
          ---Raises an error if this mod is disabled for the current save.\n\
          ---@param key string\n\
          ---@return boolean removed\n\
          function FablexActorCoSave:delete(key) end\n\n\
+         ---Every key this mod has stored for the actor.\n\
          ---@return string[]\n\
          function FablexActorCoSave:keys() end\n\n\
          ---Opens this mod's per-actor co-save for `actor`: a persistent actor ID (integer or decimal\n\
@@ -296,6 +300,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@param actor FablexActorRef\n\
          ---@return string[]\n\
          function FablexTags.of(actor) end\n\n\
+         ---Whether the actor carries the tag.\n\
          ---@param actor FablexActorRef\n\
          ---@param tag string `<mod_id>:<name>`\n\
          ---@return boolean\n\
