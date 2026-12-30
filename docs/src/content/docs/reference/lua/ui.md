@@ -123,6 +123,8 @@ win:set("status", "Day " .. fablex.world.game_day())
 FablexWindow:open()
 ```
 
+Shows the window.
+
 ```lua
 local win = fablex.ui.create_window{ id = "welcome", title = "Welcome" }
 win:open()
@@ -134,6 +136,8 @@ win:open()
 FablexWindow:close()
 ```
 
+Hides the window. It keeps its widgets and their values.
+
 ```lua
 local win = fablex.ui.create_window{ id = "welcome", open = true }
 win:close()
@@ -144,6 +148,8 @@ win:close()
 ```text
 FablexWindow:toggle() -> open: boolean
 ```
+
+Shows the window if it is hidden, and hides it if it is shown. Returns true if it is now open.
 
 **Returns:** `boolean` open
 
@@ -157,6 +163,8 @@ local open = win:toggle()
 ```text
 FablexWindow:is_open() -> boolean
 ```
+
+Whether the window is open.
 
 **Returns:** `boolean`
 

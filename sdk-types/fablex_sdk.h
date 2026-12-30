@@ -1230,9 +1230,9 @@ typedef struct FablexHostApi {
                                     double max_value,
                                     uint64_t *out_handle);
   /**
-   * Invokes a named actuator (`AdjustGold`, `SpawnItem`, `ModifyStat`, `SetNpcAttitude`,
-   * `ShowToast`, `PlayStockEmote`, `SetWorldFlag`, `RegisterInteractPrompt`) through the
-   * core's validated, capability-gated actuator door.
+   * Changes the game world through a named actuator, as `fablex.act` does in Lua:
+   * `AdjustGold`, `SpawnItem`, `ModifyStat`, `SetNpcAttitude`, `ShowToast`, `PlayStockEmote`,
+   * `SetWorldFlag` or `RegisterInteractPrompt`. The arguments are checked first.
    *
    * Writes the UTF-8 JSON `ActuatorOutcome` (`status`, `persistence`, optional `reason`,
    * `detail`, `result`) into `out_buf` using the two-call buffer convention of `cosave_get`.

@@ -529,7 +529,7 @@
     {
       "path": "fablex.tags.has",
       "signature": "fablex.tags.has(actor, tag)",
-      "description": "",
+      "description": "Whether the actor carries the tag.",
       "stability": "experimental",
       "params": [
         {
@@ -3447,8 +3447,8 @@
         {
           "path": "FablexActorCoSave:get",
           "signature": "FablexActorCoSave:get(key)",
-          "description": "",
-          "stability": "preview",
+          "description": "Reads a value this mod stored for the actor, or nil.",
+          "stability": "stable",
           "params": [
             {
               "name": "key",
@@ -3468,8 +3468,8 @@
         {
           "path": "FablexActorCoSave:set",
           "signature": "FablexActorCoSave:set(key, value)",
-          "description": "Setting nil deletes the key. Raises an error past the per-actor or per-mod size limit. Raises an error if this mod is disabled for the current save.",
-          "stability": "preview",
+          "description": "Stores a value for the actor. Setting nil deletes the key. Raises an error past the per-actor or per-mod size limit. Raises an error if this mod is disabled for the current save.",
+          "stability": "stable",
           "params": [
             {
               "name": "key",
@@ -3489,8 +3489,8 @@
         {
           "path": "FablexActorCoSave:delete",
           "signature": "FablexActorCoSave:delete(key)",
-          "description": "Raises an error if this mod is disabled for the current save.",
-          "stability": "preview",
+          "description": "Removes a value stored for the actor. Returns true if it existed. Raises an error if this mod is disabled for the current save.",
+          "stability": "stable",
           "params": [
             {
               "name": "key",
@@ -3510,8 +3510,8 @@
         {
           "path": "FablexActorCoSave:keys",
           "signature": "FablexActorCoSave:keys()",
-          "description": "",
-          "stability": "preview",
+          "description": "Every key this mod has stored for the actor.",
+          "stability": "stable",
           "params": [],
           "returns": [
             {
@@ -5174,7 +5174,7 @@
         {
           "path": "FablexWindow:open",
           "signature": "FablexWindow:open()",
-          "description": "",
+          "description": "Shows the window.",
           "stability": "preview",
           "params": [],
           "returns": []
@@ -5182,7 +5182,7 @@
         {
           "path": "FablexWindow:close",
           "signature": "FablexWindow:close()",
-          "description": "",
+          "description": "Hides the window. It keeps its widgets and their values.",
           "stability": "preview",
           "params": [],
           "returns": []
@@ -5190,7 +5190,7 @@
         {
           "path": "FablexWindow:toggle",
           "signature": "FablexWindow:toggle()",
-          "description": "",
+          "description": "Shows the window if it is hidden, and hides it if it is shown. Returns true if it is now open.",
           "stability": "preview",
           "params": [],
           "returns": [
@@ -5204,7 +5204,7 @@
         {
           "path": "FablexWindow:is_open",
           "signature": "FablexWindow:is_open()",
-          "description": "",
+          "description": "Whether the window is open.",
           "stability": "preview",
           "params": [],
           "returns": [

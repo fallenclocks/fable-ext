@@ -74,7 +74,9 @@ impl LuaApiStability {
 pub fn namespace_stability(path: &str) -> LuaApiStability {
     if let Some((class_name, _)) = path.split_once(':') {
         return match class_name {
-            "FablexPipeline" | "FablexPipelineHandle" => LuaApiStability::Stable,
+            "FablexPipeline" | "FablexPipelineHandle" | "FablexActorCoSave" => {
+                LuaApiStability::Stable
+            }
             _ => LuaApiStability::Preview,
         };
     }

@@ -64,6 +64,7 @@ export const sidebar = [
   {
     label: 'Reference',
     items: [
+      { label: 'API list (all functions)', slug: 'reference/api' },
       {
         label: 'Mod files',
         items: [

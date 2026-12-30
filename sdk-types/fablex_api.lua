@@ -176,25 +176,25 @@ function FablexCoSave.pairing() end
 ---@field id string the actor's persistent ID, as a decimal string
 local FablexActorCoSave = {}
 
---- Stability: Preview until verified in game (see stability policy).
+---Reads a value this mod stored for the actor, or nil.
 ---@param key string
 ---@return FablexJsonValue
 function FablexActorCoSave:get(key) end
 
----Setting nil deletes the key. Raises an error past the per-actor or per-mod size limit.
+---Stores a value for the actor. Setting nil deletes the key.
+---Raises an error past the per-actor or per-mod size limit.
 ---Raises an error if this mod is disabled for the current save.
---- Stability: Preview until verified in game (see stability policy).
 ---@param key string
 ---@param value FablexJsonValue
 function FablexActorCoSave:set(key, value) end
 
+---Removes a value stored for the actor. Returns true if it existed.
 ---Raises an error if this mod is disabled for the current save.
---- Stability: Preview until verified in game (see stability policy).
 ---@param key string
 ---@return boolean removed
 function FablexActorCoSave:delete(key) end
 
---- Stability: Preview until verified in game (see stability policy).
+---Every key this mod has stored for the actor.
 ---@return string[]
 function FablexActorCoSave:keys() end
 
@@ -292,6 +292,7 @@ local FablexTags = {}
 ---@return string[]
 function FablexTags.of(actor) end
 
+---Whether the actor carries the tag.
 --- Stability: Experimental, not in Fable yet (see stability policy).
 ---@param actor FablexActorRef
 ---@param tag string `<mod_id>:<name>`
@@ -1410,16 +1411,20 @@ function FablexWindow:get(id) end
 ---@param value any
 function FablexWindow:set(id, value) end
 
+---Shows the window.
 --- Stability: Preview until verified in game (see stability policy).
 function FablexWindow:open() end
 
+---Hides the window. It keeps its widgets and their values.
 --- Stability: Preview until verified in game (see stability policy).
 function FablexWindow:close() end
 
+---Shows the window if it is hidden, and hides it if it is shown. Returns true if it is now open.
 --- Stability: Preview until verified in game (see stability policy).
 ---@return boolean open
 function FablexWindow:toggle() end
 
+---Whether the window is open.
 --- Stability: Preview until verified in game (see stability policy).
 ---@return boolean
 function FablexWindow:is_open() end
