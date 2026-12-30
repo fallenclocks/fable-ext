@@ -109,6 +109,24 @@ h1#_top,
   }
 }
 
+/* Embers over the arch (src/components/ArchEmbers.astro). The canvas is light on black. */
+.arch-embers {
+  position: absolute;
+  pointer-events: none;
+  mix-blend-mode: screen;
+  /* Embers fade before the canvas ends, and its last row must not darken the page below the hero. */
+  mask:
+    linear-gradient(transparent, #000 14%) intersect,
+    linear-gradient(90deg, transparent, #000 10% 90%, transparent);
+  clip-path: inset(0 0 2px);
+  animation: arch-embers-in 1.5s ease-out;
+}
+@keyframes arch-embers-in {
+  from {
+    opacity: 0;
+  }
+}
+
 /* Card icons alternate between the logo's gold and teal. */
 .card-grid > .card {
   --sl-card-border: var(--sl-color-orange);

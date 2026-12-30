@@ -1,0 +1,382 @@
+/// Embers and magic drifting through the homepage's stone arch.
+///
+/// Everything is measured in the units of `docs/src/assets/hero-arch.svg` (480 x 520). The canvas
+/// is larger than the picture, so that embers can leave it: it starts at (LEFT, TOP) and is
+/// WIDE x TALL units.
+///
+/// Blood has no mutable globals, so the page owns two buffers and passes them in: the state (`[f32]`,
+/// STATE long) and the pixels (`[u8]`, RGBA). The picture is light on black, for a canvas that is
+/// blended over the page with `mix-blend-mode: screen`.
+namespace embers
+
+pub const LEFT: f32 = -70.0
+pub const TOP: f32 = -40.0
+pub const WIDE: f32 = 620.0
+pub const TALL: f32 = 560.0
+
+// ── State: four wind planes, two glow planes with a spare each, then the particles ─────────────
+
+const GW: u64 = 32
+const GH: u64 = 29
+const CELLS: u64 = 928
+const CELL: f32 = 20.0
+
+const VX: u64 = 0
+const VY: u64 = 928
+const AX: u64 = 1856
+const AY: u64 = 2784
+/// Teal and gold glow left behind by the pointer.
+const TEAL: u64 = 3712
+const GOLD: u64 = 4640
+const PRES: u64 = 5568
+const DIV: u64 = 6496
+const PARTS: u64 = 7424
+
+const EMBERS: u64 = 260
+const COUNT: u64 = 340
+const STRIDE: u64 = 8
+/// PARTS + COUNT * STRIDE, then the random seed's two halves.
+const SEED: u64 = 10144
+pub const STATE: u64 = 10146
+
+// ── The arch ───────────────────────────────────────────────────────────────────────────────────
+
+const ARCH_X: f32 = 240.0
+const ARCH_Y: f32 = 250.0
+const INNER: f32 = 125.4
+const KEY_X: f32 = 240.0
+const KEY_Y: f32 = 87.0
+/// Where the path meets the hills: embers come from here, toward the reader.
+const FAR_X: f32 = 246.0
+const FAR_Y: f32 = 352.0
+/// Depth of the stone. Embers nearer the reader than this pass in front of it.
+const STONE: f32 = 0.5
+
+/// Whether a point is inside the opening, so that something behind the arch can be seen there.
+@inline
+pub fn in_opening(x: f32, y: f32) -> bool {
+    let dx = x - ARCH_X
+    if y >= ARCH_Y { return dx > -INNER && dx < INNER }
+    let dy = y - ARCH_Y
+    dx * dx + dy * dy < INNER * INNER
+}
+
+/// How large things look at a depth: tiny far away, 1 at the stone, 2.1 at the reader.
+@inline
+fn zoom(z: f32) -> f32 { 0.12 + 1.54 * z + 0.44 * z * z }
+
+@inline
+fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+/// The next random number in 0..1. The seed is kept as two 16-bit halves, which f32 holds exactly.
+@overflow(wrap)
+fn random(mut s: [f32]) -> f32 {
+    let n: u32 = s[SEED].to_u32() * 65536 + s[SEED + 1].to_u32()
+    n = n * 1664525 + 1013904223
+    s[SEED] = (n >> 16).to_f32()
+    s[SEED + 1] = (n & 65535).to_f32()
+    let t: u32 = (n ^ (n >> 15)) * 0x2c1b3c6d
+    ((t ^ (t >> 13)) >> 8).to_f32() / 16777216.0
+}
+
+// ── Wind ───────────────────────────────────────────────────────────────────────────────────────
+
+/// A grid plane between its cell centres, in canvas units from the canvas corner.
+@inline
+fn sample(s: [f32], plane: u64, x: f32, y: f32) -> f32 {
+    let gx = clamp(x / CELL - 0.5, 0.0, 30.0)
+    let gy = clamp(y / CELL - 0.5, 0.0, 27.0)
+    let i = gx.to_u64()
+    let j = gy.to_u64()
+    let fx = gx - i.to_f32()
+    let fy = gy - j.to_f32()
+    let o = plane + j * GW + i
+    let top = s[o] + (s[o + 1] - s[o]) * fx
+    let low = s[o + GW] + (s[o + GW + 1] - s[o + GW]) * fx
+    top + (low - top) * fy
+}
+
+/// Moves a plane along the wind, into a spare plane and back, and fades it.
+fn carry(mut s: [f32], plane: u64, spare: u64, dt: f32, keep: f32) {
+    for j in 0..GH {
+        for i in 0..GW {
+            let o = j * GW + i
+            let x = (i.to_f32() + 0.5) * CELL - s[VX + o] * dt
+            let y = (j.to_f32() + 0.5) * CELL - s[VY + o] * dt
+            s[spare + o] = sample(s, plane, x, y) * keep
+        }
+    }
+    if plane >= TEAL {
+        for o in 0..CELLS { s[plane + o] = s[spare + o] }
+    }
+}
+
+/// Takes out the part of the wind that piles up or thins out, which leaves the swirls.
+fn swirl_only(mut s: [f32]) {
+    for o in 0..CELLS { s[PRES + o] = 0.0 }
+    for j in 1..GH - 1 {
+        for i in 1..GW - 1 {
+            let o = j * GW + i
+            s[DIV + o] = 0.5 * (s[VX + o + 1] - s[VX + o - 1] + s[VY + o + GW] - s[VY + o - GW])
+        }
+    }
+    for _ in 0..12u64 {
+        for j in 1..GH - 1 {
+            for i in 1..GW - 1 {
+                let o = PRES + j * GW + i
+                s[o] = 0.25 * (s[o - 1] + s[o + 1] + s[o - GW] + s[o + GW] - s[DIV + j * GW + i])
+            }
+        }
+    }
+    for j in 1..GH - 1 {
+        for i in 1..GW - 1 {
+            let o = j * GW + i
+            s[VX + o] -= 0.5 * (s[PRES + o + 1] - s[PRES + o - 1])
+            s[VY + o] -= 0.5 * (s[PRES + o + GW] - s[PRES + o - GW])
+        }
+    }
+}
+
+/// The pointer drags the air along and leaves a glow. A click also pushes the air outward.
+fn stir(mut s: [f32], px: f32, py: f32, vx: f32, vy: f32, burst: f32, dt: f32) {
+    let speed = std.f32.sqrt(vx * vx + vy * vy)
+    if speed < 1.0 && burst <= 0.0 { return }
+    let pull = clamp(dt * 14.0, 0.0, 1.0)
+    for j in 0..GH {
+        for i in 0..GW {
+            let dx = (i.to_f32() + 0.5) * CELL - px
+            let dy = (j.to_f32() + 0.5) * CELL - py
+            let d2 = dx * dx + dy * dy
+            if d2 > 22500.0 { continue }
+            let o = j * GW + i
+            let near = std.f32.exp(-d2 / 1800.0)
+            s[VX + o] += (vx - s[VX + o]) * near * pull * clamp(speed / 60.0, 0.0, 1.0)
+            s[VY + o] += (vy - s[VY + o]) * near * pull * clamp(speed / 60.0, 0.0, 1.0)
+            s[TEAL + o] = clamp(s[TEAL + o] + near * speed * dt * 0.010, 0.0, 1.0)
+            if burst > 0.0 {
+                let wide = std.f32.exp(-d2 / 5200.0)
+                let d = std.f32.sqrt(d2) + 8.0
+                s[VX + o] += dx / d * wide * 420.0 * burst
+                s[VY + o] += dy / d * wide * 420.0 * burst
+                s[GOLD + o] = clamp(s[GOLD + o] + wide * 0.75 * burst, 0.0, 1.0)
+                s[TEAL + o] = clamp(s[TEAL + o] + near * 0.6 * burst, 0.0, 1.0)
+            }
+        }
+    }
+}
+
+// ── Particles: x, y, depth, own speed x, own speed y, age, lifetime, size ──────────────────────
+// An ember's x and y are offsets from the far point at zoom 1. A keystone mote's are arch units,
+// and its depth is always in front of the stone.
+
+fn light_ember(mut s: [f32], k: u64) {
+    let o = PARTS + k * STRIDE
+    s[o] = (random(mut s) - 0.5) * 230.0
+    s[o + 1] = 150.0 - random(mut s) * 350.0
+    s[o + 2] = 0.0
+    s[o + 3] = (random(mut s) - 0.5) * 16.0
+    s[o + 4] = -8.0 - random(mut s) * 26.0
+    s[o + 5] = 0.0
+    s[o + 6] = 7.0 + random(mut s) * 8.0
+    let r = random(mut s)
+    s[o + 7] = 0.8 + r * r * 1.5
+}
+
+fn light_mote(mut s: [f32], k: u64) {
+    let o = PARTS + k * STRIDE
+    let turn = random(mut s) * std.f32.TAU
+    let out = 6.0 + random(mut s) * 34.0
+    s[o] = KEY_X + std.f32.cos(turn) * out
+    s[o + 1] = KEY_Y + std.f32.sin(turn) * out
+    s[o + 2] = 0.6
+    s[o + 3] = std.f32.cos(turn) * 16.0
+    s[o + 4] = std.f32.sin(turn) * 12.0 - 6.0
+    s[o + 5] = 0.0
+    s[o + 6] = 2.5 + random(mut s) * 4.0
+    s[o + 7] = 0.7 + random(mut s) * 0.9
+}
+
+/// Where a particle is on the canvas, in units from the canvas corner.
+@inline
+fn place(s: [f32], k: u64) -> (f32, f32) {
+    let o = PARTS + k * STRIDE
+    if k >= EMBERS { return (s[o] - LEFT, s[o + 1] - TOP) }
+    let near = zoom(s[o + 2])
+    (FAR_X + s[o] * near - LEFT, FAR_Y + s[o + 1] * near - TOP)
+}
+
+fn move_particles(mut s: [f32], time: f32, dt: f32) {
+    for k in 0..COUNT {
+        let o = PARTS + k * STRIDE
+        let (x, y) = place(s, k)
+        let wx = sample(s, VX, x, y)
+        let wy = sample(s, VY, x, y)
+        s[o + 5] += dt
+        if k >= EMBERS {
+            let sway = std.f32.sin(time * 1.3 + k.to_f32() * 1.7) * 14.0
+            s[o] += (s[o + 3] + sway + wx) * dt
+            s[o + 1] += (s[o + 4] + wy) * dt
+            if s[o + 5] > s[o + 6] { light_mote(mut s, k) }
+            continue
+        }
+        let was = s[o + 2]
+        let z = was + dt / s[o + 6]
+        let near = zoom(z)
+        let phase = k.to_f32() * 2.399
+        let sway = std.f32.sin(time * 0.7 + phase + s[o + 1] * 0.02) * 15.0
+        s[o + 2] = z
+        s[o] += (s[o + 3] + sway + wx / near) * dt
+        s[o + 1] += (s[o + 4] + std.f32.cos(time * 0.9 + phase) * 8.0 + wy / near) * dt
+        // Reaching the arch away from the opening means it hit the stone.
+        let hit = was < STONE && z >= STONE && !in_opening(x + LEFT, y + TOP)
+        let gone = x < -40.0 || x > WIDE + 40.0 || y < -40.0 || y > TALL + 40.0
+        if z >= 1.0 || hit || gone { light_ember(mut s, k) }
+    }
+}
+
+// ── Pixels ─────────────────────────────────────────────────────────────────────────────────────
+
+@inline
+fn to_byte(x: f32) -> u8 {
+    if x >= 255.0 { 255 } else if x <= 0.0 { 0 } else { x.to_u32().to_u8() }
+}
+
+@inline
+fn add(mut px: [u8], o: u64, r: f32, g: f32, b: f32) {
+    px[o] = to_byte(px[o].to_f32() + r)
+    px[o + 1] = to_byte(px[o + 1].to_f32() + g)
+    px[o + 2] = to_byte(px[o + 2].to_f32() + b)
+}
+
+/// Clears the picture to the pointer's glow, a teal and gold haze.
+fn draw_haze(s: [f32], mut px: [u8], w: u64, h: u64, scale: f32) {
+    for y in 0..h {
+        let gy = clamp((y.to_f32() + 0.5) / scale / CELL - 0.5, 0.0, 27.0)
+        let j = gy.to_u64()
+        let fy = gy - j.to_f32()
+        let teal: [f32; 32] = [0.0f32; 32]
+        let gold: [f32; 32] = [0.0f32; 32]
+        let any: f32 = 0.0
+        for i in 0..GW {
+            let a = j * GW + i
+            teal[i] = s[TEAL + a] + (s[TEAL + a + GW] - s[TEAL + a]) * fy
+            gold[i] = s[GOLD + a] + (s[GOLD + a + GW] - s[GOLD + a]) * fy
+            any += teal[i] + gold[i]
+        }
+        for x in 0..w {
+            let o = (y * w + x) * 4
+            px[o] = 0
+            px[o + 1] = 0
+            px[o + 2] = 0
+            px[o + 3] = 255
+            if any < 0.02 { continue }
+            let gx = clamp((x.to_f32() + 0.5) / scale / CELL - 0.5, 0.0, 30.0)
+            let i = gx.to_u64()
+            let fx = gx - i.to_f32()
+            let t = teal[i] + (teal[i + 1] - teal[i]) * fx
+            let g = gold[i] + (gold[i + 1] - gold[i]) * fx
+            add(mut px, o, t * 22.0 + g * 150.0, t * 120.0 + g * 92.0, t * 108.0 + g * 30.0)
+        }
+    }
+}
+
+/// One soft dot: a bright core inside a wide halo. `far` keeps it inside the opening.
+fn dot(mut px: [u8], w: u64, h: u64, scale: f32, x: f32, y: f32, core: f32, light: (f32, f32, f32), far: bool) {
+    let halo = core * 4.5
+    let x0 = clamp((x - halo) * scale, 0.0, w.to_f32()).to_u64()
+    let x1 = clamp((x + halo) * scale + 1.0, 0.0, w.to_f32()).to_u64()
+    let y0 = clamp((y - halo) * scale, 0.0, h.to_f32()).to_u64()
+    let y1 = clamp((y + halo) * scale + 1.0, 0.0, h.to_f32()).to_u64()
+    for j in y0..y1 {
+        let cy = (j.to_f32() + 0.5) / scale
+        for i in x0..x1 {
+            let cx = (i.to_f32() + 0.5) / scale
+            let d2 = ((cx - x) * (cx - x) + (cy - y) * (cy - y)) / (halo * halo)
+            if d2 >= 1.0 { continue }
+            if far && !in_opening(cx + LEFT, cy + TOP) { continue }
+            let soft = (1.0 - d2) * (1.0 - d2)
+            let hot = clamp(1.6 - d2 * 20.25 * 0.9, 0.0, 1.0)
+            let a = soft * soft * 0.32 + hot
+            // The middle of an ember is paler than its glow.
+            add(mut px, (j * w + i) * 4, light.0 * a + hot * light.0 * 0.15, light.1 * a + hot * light.0 * 0.12, light.2 * a + hot * light.0 * 0.10)
+        }
+    }
+}
+
+fn draw_particles(s: [f32], mut px: [u8], w: u64, h: u64, scale: f32, time: f32) {
+    for k in 0..COUNT {
+        let o = PARTS + k * STRIDE
+        let (x, y) = place(s, k)
+        let flicker = 0.78 + 0.22 * std.f32.sin(time * (3.0 + (k % 7).to_f32()) + k.to_f32() * 5.1)
+        if k >= EMBERS {
+            let t = s[o + 5] / s[o + 6]
+            let a = flicker * clamp(t * 6.0, 0.0, 1.0) * clamp((1.0 - t) * 2.0, 0.0, 1.0) * 0.8
+            dot(mut px, w, h, scale, x, y, s[o + 7], (70.0 * a, 235.0 * a, 212.0 * a), false)
+            continue
+        }
+        let z = s[o + 2]
+        let a = flicker * clamp(z * 7.0, 0.0, 1.0) * clamp((1.0 - z) * 3.5, 0.0, 1.0)
+        // One in four is magic, not fire.
+        let light = if k % 4 == 0 { (60.0 * a, 225.0 * a, 200.0 * a) } else { (255.0 * a, 158.0 * a, 58.0 * a) }
+        dot(mut px, w, h, scale, x, y, s[o + 7] * zoom(z), light, z < STONE)
+    }
+}
+
+// ── What the page calls ────────────────────────────────────────────────────────────────────────
+
+/// Fills the state with particles that are already on their way.
+pub fn begin(mut s: [f32], seed: u32) {
+    for i in 0..STATE { s[i] = 0.0 }
+    s[SEED] = (seed >> 16).to_f32()
+    s[SEED + 1] = (seed & 65535).to_f32()
+    for k in 0..COUNT {
+        if k >= EMBERS { light_mote(mut s, k) } else { light_ember(mut s, k) }
+    }
+    for i in 0..COUNT {
+        s[PARTS + i * STRIDE + 5] = 0.0
+    }
+    // Run the clock forward, so that the first picture is not a crowd at the far end.
+    for i in 0..300u64 { move_particles(mut s, i.to_f32() * 0.05, 0.05) }
+}
+
+/// One frame: moves everything by `dt` seconds and draws it. The pointer is in units from the
+/// canvas corner, its speed in units a second, and `burst` is 1 on the frame of a click.
+pub fn frame(mut s: [f32], mut px: [u8], w: u32, h: u32, time: f32, dt: f32, x: f32, y: f32, vx: f32, vy: f32, burst: f32) {
+    let step = clamp(dt, 0.0, 0.05)
+    stir(mut s, x, y, clamp(vx, -900.0, 900.0), clamp(vy, -900.0, 900.0), burst, step)
+    swirl_only(mut s)
+    let calm = std.f32.exp(-step * 0.9)
+    carry(mut s, VX, AX, step, calm)
+    carry(mut s, VY, AY, step, calm)
+    for o in 0..CELLS * 2 { s[VX + o] = s[AX + o] }
+    let fade = std.f32.exp(-step * 1.5)
+    carry(mut s, TEAL, PRES, step, fade)
+    carry(mut s, GOLD, PRES, step, fade)
+    move_particles(mut s, time, step)
+    let scale = w.to_f32() / WIDE
+    draw_haze(s, mut px, w.to_u64(), h.to_u64(), scale)
+    draw_particles(s, mut px, w.to_u64(), h.to_u64(), scale, time)
+}
+
+@export("embers_init")
+pub fn embers_init(mut s: [f32], seed: u32) { begin(mut s, seed) }
+
+@export("embers_frame")
+pub fn embers_frame(mut s: [f32], mut px: [u8], w: u32, h: u32, time: f32, dt: f32, x: f32, y: f32, vx: f32, vy: f32, burst: f32) {
+    frame(mut s, mut px, w, h, time, dt, x, y, vx, vy, burst)
+}
+
+/// How many floats the state needs. It is also the package's entry, and a cdylib keeps only what
+/// its entry reaches, so the unused branch names the other exports.
+@export("embers_state_len")
+pub fn root(keep: u32) -> u32 {
+    if keep == 0x424c_4431 {
+        let s: Vec<f32> = Vec.filled<f32>(STATE, 0.0)
+        let px: Vec<u8> = Vec.filled<u8>(4, 0)
+        embers_init(mut s, 1)
+        embers_frame(mut s, mut px, 1, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    }
+    STATE.to_u32()
+}

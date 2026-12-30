@@ -1,0 +1,185 @@
+---
+// Embers drifting through the homepage's arch. They are written in Blood (docs/embers) and compiled
+// to src/assets/embers.wasm. The arch itself stays the ordinary picture: this script starts after the
+// page has loaded, adds a canvas on top of it, and takes the canvas away again if anything fails.
+---
+
+<script>
+  import wasmUrl from '../assets/embers.wasm?url';
+
+  // The picture's size and the canvas around it, in the picture's units. Same as in embers.blood.
+  const ART = 480;
+  const LEFT = -70;
+  const TOP = -40;
+  const WIDE = 620;
+  const TALL = 560;
+
+  interface Embers {
+    memory: WebAssembly.Memory;
+    __wasm_call_ctors?(): void;
+    blood_alloc(bytes: number, align: number): number;
+    embers_state_len(keep: number): number;
+    embers_init(state: number, stateLen: number, seed: number): void;
+    embers_frame(
+      state: number, stateLen: number, pixels: number, pixelsLen: number, w: number, h: number,
+      time: number, dt: number, x: number, y: number, vx: number, vy: number, burst: number,
+    ): void;
+  }
+
+  const still = matchMedia('(prefers-reduced-motion: reduce)');
+  const hero = document.querySelector<HTMLElement>('.hero');
+  const art = hero?.querySelector<HTMLImageElement>(':scope > img');
+  let begun = false;
+
+  async function begin(hero: HTMLElement, art: HTMLImageElement) {
+    if (begun || still.matches) return;
+    begun = true;
+    const bytes = await (await fetch(wasmUrl)).arrayBuffer();
+    const lib = (await WebAssembly.instantiate(bytes, {})).instance.exports as unknown as Embers;
+    lib.__wasm_call_ctors?.();
+
+    const canvas = document.createElement('canvas');
+    canvas.className = 'arch-embers';
+    canvas.setAttribute('aria-hidden', 'true');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const stateLen = lib.embers_state_len(0);
+    const state = lib.blood_alloc(stateLen * 4, 16) >>> 0;
+    // Room for the largest picture; smaller ones use the start of it.
+    const MAX_W = 775;
+    const pixels = lib.blood_alloc(MAX_W * Math.ceil((MAX_W * TALL) / WIDE) * 4, 16) >>> 0;
+    if (!state || !pixels) return;
+    lib.embers_init(state, stateLen, (Math.random() * 2 ** 32) >>> 0);
+
+    let detail = 1;
+    let w = 0;
+    let h = 0;
+    const resize = () => {
+      const unit = art.offsetWidth / ART;
+      if (!unit) return;
+      canvas.style.width = `${WIDE * unit}px`;
+      canvas.style.height = `${TALL * unit}px`;
+      canvas.style.left = `${art.offsetLeft + LEFT * unit}px`;
+      canvas.style.top = `${art.offsetTop + TOP * unit}px`;
+      w = Math.max(1, Math.min(MAX_W, Math.round(WIDE * unit * Math.min(devicePixelRatio, 2) * detail)));
+      h = Math.max(1, Math.floor((w * TALL) / WIDE));
+      canvas.width = w;
+      canvas.height = h;
+    };
+    resize();
+    hero.append(canvas);
+    const sizes = new ResizeObserver(resize);
+    sizes.observe(art);
+    sizes.observe(hero);
+
+    // Pointer place and speed, in the picture's units from the canvas corner.
+    const pointer = { x: 0, y: 0, vx: 0, vy: 0, at: 0, burst: 0 };
+    const locate = (e: PointerEvent) => {
+      const box = canvas.getBoundingClientRect();
+      return [((e.clientX - box.left) / box.width) * WIDE, ((e.clientY - box.top) / box.height) * TALL];
+    };
+    const move = (e: PointerEvent) => {
+      const [x, y] = locate(e);
+      const now = performance.now();
+      const dt = (now - pointer.at) / 1000;
+      if (dt > 0.001 && dt < 0.2) {
+        pointer.vx += ((x - pointer.x) / dt - pointer.vx) * 0.5;
+        pointer.vy += ((y - pointer.y) / dt - pointer.vy) * 0.5;
+      }
+      pointer.x = x;
+      pointer.y = y;
+      pointer.at = now;
+    };
+    const press = (e: PointerEvent) => {
+      if ((e.target as Element).closest('a, button')) return;
+      [pointer.x, pointer.y] = locate(e);
+      pointer.burst = 1;
+    };
+    hero.addEventListener('pointermove', move, { passive: true });
+    hero.addEventListener('pointerdown', press, { passive: true });
+
+    let request = 0;
+    let last = 0;
+    let time = 0;
+    let cost = 0;
+    let frames = 0;
+    let onScreen = false;
+
+    const frame = (now: number) => {
+      const dt = Math.min((now - last) / 1000, 0.05);
+      last = now;
+      time = (time + dt) % 3600;
+      const started = performance.now();
+      try {
+        lib.embers_frame(
+          state, stateLen, pixels, w * h * 4, w, h,
+          time, dt, pointer.x, pointer.y, pointer.vx, pointer.vy, pointer.burst,
+        );
+        ctx.putImageData(new ImageData(new Uint8ClampedArray(lib.memory.buffer, pixels, w * h * 4), w, h), 0, 0);
+      } catch (error) {
+        // A Blood program that has stopped can't be called again, so only the picture is left.
+        console.warn('Arch embers stopped', error);
+        end();
+        return;
+      }
+      pointer.burst = 0;
+      const rest = Math.exp(-dt * 9);
+      pointer.vx *= rest;
+      pointer.vy *= rest;
+      // A slow device gets a coarser picture, then none.
+      cost += performance.now() - started;
+      if (++frames === 90) {
+        if (cost / frames > 9) {
+          if (detail < 0.5) return end();
+          detail *= 0.7;
+          resize();
+        }
+        cost = frames = 0;
+      }
+      request = requestAnimationFrame(frame);
+    };
+
+    const update = () => {
+      const run = onScreen && !document.hidden && !still.matches;
+      canvas.hidden = still.matches;
+      if (run && !request) {
+        last = performance.now();
+        request = requestAnimationFrame(frame);
+      } else if (!run && request) {
+        cancelAnimationFrame(request);
+        request = 0;
+      }
+    };
+    const seen = new IntersectionObserver(([entry]) => {
+      onScreen = entry.isIntersecting;
+      update();
+    });
+    seen.observe(canvas);
+    document.addEventListener('visibilitychange', update);
+    still.addEventListener('change', update);
+
+    function end() {
+      cancelAnimationFrame(request);
+      seen.disconnect();
+      sizes.disconnect();
+      hero.removeEventListener('pointermove', move);
+      hero.removeEventListener('pointerdown', press);
+      document.removeEventListener('visibilitychange', update);
+      still.removeEventListener('change', update);
+      canvas.remove();
+    }
+  }
+
+  const start = () => {
+    if (hero && art) begin(hero, art).catch((error) => console.warn('Arch embers did not start', error));
+  };
+  const saving = (navigator as { connection?: { saveData?: boolean } }).connection?.saveData;
+  if (hero && art && !saving && typeof WebAssembly === 'object') {
+    const soon = () => ('requestIdleCallback' in window ? requestIdleCallback(start) : setTimeout(start, 200));
+    if (document.readyState === 'complete') soon();
+    else addEventListener('load', soon, { once: true });
+    // Someone who turns reduced motion off later gets the embers then.
+    still.addEventListener('change', start);
+  }
+</script>

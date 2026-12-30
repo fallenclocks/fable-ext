@@ -1,0 +1,47 @@
+namespace embers
+
+priv fn run(frames: u64, vx: f32, burst: f32) -> (Vec<f32>, Vec<u8>) {
+    let s: Vec<f32> = Vec.filled<f32>(STATE, 0.0)
+    let px: Vec<u8> = Vec.filled<u8>(124 * 112 * 4, 0)
+    begin(mut s, 7)
+    for i in 0..frames {
+        frame(mut s, mut px, 124, 112, i.to_f32() / 60.0, 1.0 / 60.0, 310.0, 280.0, vx, 0.0, if i == 5 { burst } else { 0.0 })
+    }
+    (move s, move px)
+}
+
+test "the opening is a half circle on two straight legs" {
+    assert in_opening(240.0, 250.0)
+    assert in_opening(240.0, 130.0)
+    assert !in_opening(240.0, 120.0)
+    assert in_opening(120.0, 500.0)
+    assert !in_opening(110.0, 500.0)
+}
+
+test "nothing leaves the finite numbers, even with a wild pointer and a click" {
+    let (s, _) = run(400, 5000.0, 1.0)
+    for i in 0..STATE { assert std.f32.is_finite(s[i]) }
+}
+
+test "a still pointer makes no wind, a moving one does" {
+    let (still, _) = run(60, 0.0, 0.0)
+    let (moved, _) = run(60, 300.0, 0.0)
+    let a: f32 = 0.0
+    let b: f32 = 0.0
+    for i in 0..CELLS {
+        a += std.f32.abs(still[VX + i])
+        b += std.f32.abs(moved[VX + i])
+    }
+    assert a == 0.0
+    assert b > 100.0
+}
+
+test "every pixel is opaque and some are lit" {
+    let (_, px) = run(3, 0.0, 0.0)
+    let lit: u64 = 0
+    for i in 0..124u64 * 112 {
+        assert px[i * 4 + 3] == 255
+        if px[i * 4] > 40 { lit += 1 }
+    }
+    assert lit > 50
+}

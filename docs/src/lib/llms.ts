@@ -98,6 +98,7 @@ export function pageMarkdown(doc: Doc): string {
     });
     body = body.replace(/<SupportedBuilds\s*\/>/g, () => supportedBuildsMarkdown());
     body = body.replace(/<HowItWorks\s*\/>/g, () => howItWorksMarkdown());
+    body = body.replace(/<ArchEmbers\s*\/>\s*/g, '');
     body = body.replace(
       /<LogReader\s*\/>/g,
       '(Interactive tool: open this page in a browser and drop a log file on it.)',

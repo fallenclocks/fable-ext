@@ -1,0 +1,11 @@
+/// The embers on the fablex.dev homepage: a wind grid, the particles it carries and the pixels
+/// they become. Freestanding wasm32: no host imports, no capabilities, only its own exports.
+Package {
+    name: "embers"
+    src: "."
+    entry: "embers.root"
+    deps: []
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["embers_*"] }
+}
