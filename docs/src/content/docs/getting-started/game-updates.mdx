@@ -3,6 +3,7 @@ title: When Fable updates
 description: Supported game versions, how to keep Steam from updating Fable before FableExt is ready, and what to do after a game patch.
 ---
 
+import PatchDay from '../../../components/explainers/PatchDay.astro';
 import SupportedBuilds from '../../../components/SupportedBuilds.astro';
 
 A game update moves the code that FableExt hooks into. FableExt can handle most updates by itself, but sometimes a patch comes out before FableExt has caught up with it.
@@ -14,6 +15,8 @@ A game update moves the code that FableExt hooks into. FableExt can handle most 
 FableExt reads this list from its ID table, the small data file that says where game functions are in each version. Every FableExt download includes the newest table at the time of its release. If a patch needs a newer one, we publish it as a small download on FableExt's Nexus page and on [GitHub releases](https://github.com/fallenclocks/fable-ext/releases). It overrides the included table, and you don't have to reinstall FableExt or your mods. We can't say in advance how long a new table takes, but the [Status](/status/) page shows when one is being worked on.
 
 ## What happens after a game update
+
+<PatchDay />
 
 When you start a game version that isn't in the list above, FableExt writes a line to its log (`fablex.jsonl`, which [Read a log](/getting-started/read-a-log/) can open) with the code `FX-W070`. `fablex doctor` reports the same thing as `FX-E302` or `FX-E304`:
 

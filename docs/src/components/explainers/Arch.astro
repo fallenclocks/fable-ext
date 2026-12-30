@@ -1,0 +1,15 @@
+---
+// The view through the logo's arch, 344 wide and 140 high: the running game.
+interface Props { of: string }
+const id = `fx-sky-${Astro.props.of}`;
+---
+<linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#1d4a5c" /><stop offset=".55" stop-color="#e2a24a" /><stop offset="1" stop-color="#f6d08a" />
+</linearGradient>
+<rect width="344" height="140" rx="8" fill={`url(#${id})`} />
+<circle cx="292" cy="84" r="13" fill="#fff3d6" />
+<path fill="#2f6b66" d="M0 94Q82 76 172 90T344 88V132Q344 140 336 140H8Q0 140 0 132Z" />
+<path fill="#1f4a50" d="M0 120Q92 104 192 114T344 112V132Q344 140 336 140H8Q0 140 0 132Z" />
+<path fill="#f3ddaa" d="M264 140Q298 124 287 106Q306 124 304 140Z" />
+<path fill="#d9a441" d="M242 140V76A43 43 0 0 1 328 76V140H309V76A24 24 0 0 0 261 76V140Z" />
+<path fill="#35d0ba" d="M274 28H296L291 54H279Z" />

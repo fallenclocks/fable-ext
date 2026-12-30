@@ -1,0 +1,49 @@
+---
+// What FableExt does when a Lua mod fails and when a plugin crashes.
+import Explainer from './Explainer.astro';
+import Arch from './Arch.astro';
+import Mod from './Mod.astro';
+const { still } = Astro.props;
+const strikes = [[1, 0.8], [2, 0.5], [2, 1.2]];
+---
+<Explainer name="BrokenMod" still={still} label="The game at the top with three mods under it. The Lua mod collects strikes and is turned off while the game runs. Then a plugin crashes, the game closes, and a crash report names the plugin.">
+  <g transform="translate(8 8)">
+    <rect width="344" height="140" rx="8" fill="#0b1220" />
+    <g data-out="4" style="--o:.9s"><Arch of="broken" /></g>
+    <rect class="edge" width="344" height="140" rx="8" />
+    <text x="12" y="24" class="strong">Fable.exe</text>
+    <g data-out="4" style="--o:.9s">
+      <rect class="panel" x="12" y="36" width="92" height="26" rx="5" />
+      <text x="58" y="54" class="dim mid">running</text>
+    </g>
+    <g data-in="4" style="--d:.9s">
+      <text x="172" y="78" class="strong mid">The game has closed</text>
+    </g>
+  </g>
+  {[62, 180, 298].map((x, i) => (
+    <path class="line" pathLength="1" data-in="1" data-out={i === 0 ? 2 : 4} style={`--o:${i === 0 ? 1.4 : 0.9}s`} d={`M${x} 184V148`} />
+  ))}
+
+  <Mod x={8} y={184} name="Lua mod" lit={1} litOut={2} off={2} d={1.4} states={[['running', 1, 2, 1.6], ['paused', 2, 3, 1.6], ['turned off', 3, undefined, 0.6]]} />
+  <Mod x={126} y={184} name="Other mod" lit={1} litOut={4} states={[['running', 1, 4, 0.9], ['closed', 4, undefined, 0.9]]} />
+  <Mod x={244} y={184} name="Plugin" lit={1} litOut={4} off={4} states={[['running', 1, 4], ['crashed', 4]]} />
+  {[0, 1, 2].map((i) => (
+    <Fragment>
+      <circle cx={42 + i * 20} cy="252" r="6" fill="none" stroke="#4b6c8e" stroke-width="2" />
+      <circle cx={42 + i * 20} cy="252" r="7" fill="#f0b85a" data-in={strikes[i][0]} style={`--d:${strikes[i][1]}s`} />
+    </Fragment>
+  ))}
+  <text x="106" y="257" class="dim">strikes</text>
+
+  <path class="line" pathLength="1" data-in="5" d="M298 234V290" />
+  <rect class="ghost" x="8" y="290" width="344" height="112" rx="8" />
+  <text x="180" y="351" class="dim mid" data-out="5">No crash report</text>
+  <g data-in="5" style="--d:.5s">
+    <rect class="frame" x="8" y="290" width="344" height="112" rx="8" />
+    <text x="22" y="316" class="name">Crash report</text>
+    <rect class="row" x="18" y="330" width="324" height="28" rx="4" />
+    <text x="28" y="349">Mod that was running</text>
+    <text x="332" y="349" class="strong end warn">Plugin</text>
+    <text x="22" y="384" class="dim">Saved in the crash_reports folder on your PC</text>
+  </g>
+</Explainer>

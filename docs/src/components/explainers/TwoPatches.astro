@@ -1,0 +1,60 @@
+---
+// How FableExt combines patches from two mods for one data file. The sword is the one in the tutorial.
+import Explainer from './Explainer.astro';
+const { still } = Astro.props;
+type Value = [string, number?, number?];
+const rows: { name: string; was: string; now: Value[]; a?: [string, number]; b?: [string, number] }[] = [
+  { name: 'Sword price', was: '120', a: ['× 1.25', 1], b: ['× 1.10', 3], now: [['120', 1, 2], ['150', 2, 3], ['165', 3]] },
+  { name: 'Hammer price', was: '240', b: ['+ 30', 1], now: [['240', 1, 2], ['270', 2]] },
+  { name: 'Restock hours', was: '48', a: ['= 24', 4], b: ['= 12', 4], now: [['48', 1, 4], ['12', 4]] },
+];
+---
+<Explainer name="TwoPatches" still={still} label="Two mods at the top, each with a patch for the shop file. FableExt combines them, and the game at the bottom gets one finished file.">
+  <text x="8" y="14" class="dim">Your mods, in load order</text>
+  {[[8, 'Mod A', 'a'], [188, 'Mod B', 'b']].map(([x, name, key]) => (
+    <g transform={`translate(${x} 22)`}>
+      <rect class="box" width="164" height="112" rx="6" />
+      <text x="82" y="21" class="strong mid">{name}</text>
+      {rows.map((row, i) => {
+        const change = key === 'a' ? row.a : row.b;
+        return change && (
+          <g transform={`translate(8 ${31 + i * 26})`} data-in={change[1]}>
+            <rect class="row" width="148" height="22" rx="4" />
+            <text x="8" y="16" class="dim">{row.name}</text>
+            <text x="140" y="16" class="mono end new">{change[0]}</text>
+          </g>
+        );
+      })}
+    </g>
+  ))}
+  <path class="line" pathLength="1" data-in="1" style="--d:.5s" d="M90 134V162" />
+  <path class="line" pathLength="1" data-in="1" style="--d:.5s" d="M270 134V162" />
+
+  <rect class="frame" x="8" y="162" width="344" height="132" rx="8" />
+  <g transform="translate(18 169) scale(.11)">
+    <path fill="#d9a441" d="M44 210V132A84 84 0 0 1 212 132V210H174V132A46 46 0 0 0 82 132V210Z" />
+    <path fill="#35d0ba" stroke="#16283f" stroke-width="8" d="M98 40H158L140 98H116Z" />
+  </g>
+  <text x="50" y="188" class="name">FableExt</text>
+  <text x="262" y="187" class="dim end">Original</text>
+  <text x="334" y="187" class="dim end">Result</text>
+  {rows.map((row, i) => (
+    <g transform={`translate(18 ${203 + i * 28})`}>
+      <rect class="row" width="324" height="24" rx="4" />
+      <text x="8" y="17">{row.name}</text>
+      <text x="244" y="17" class="mono end">{row.was}</text>
+      {row.now.map(([value, from, to]) => (
+        <text x="316" y="17" class:list={['mono', 'end', { new: value !== row.was }]} data-in={from} data-out={to} style="--d:.8s;--o:.8s">{value}</text>
+      ))}
+    </g>
+  ))}
+
+  <path class="line" pathLength="1" data-in="5" d="M180 294V328" />
+  <rect class="box" x="8" y="328" width="344" height="74" rx="8" />
+  <rect class="box lit" x="8" y="328" width="344" height="74" rx="8" data-in="5" style="--d:.6s" />
+  <path class="file" d="M28 344h22l10 10v32H28z" />
+  <path class="teal" d="M28 344h22l10 10v32H28z" data-in="5" style="--d:.6s" />
+  <text x="76" y="362" class="strong">Fable.exe</text>
+  <text x="76" y="382" class="dim" data-out="5" style="--o:.6s">waiting for its shop file</text>
+  <text x="76" y="382" class="dim" data-in="5" style="--d:.6s">reads the combined file</text>
+</Explainer>

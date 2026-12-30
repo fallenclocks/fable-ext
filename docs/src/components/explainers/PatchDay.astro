@@ -1,0 +1,81 @@
+---
+// What happens to mods when the game updates.
+import Explainer from './Explainer.astro';
+import Core from './Core.astro';
+import Mod from './Mod.astro';
+const { still } = Astro.props;
+// Name, old address, new address, the step that finds it, x of its line, old and new line of code.
+const ids: [string, string, string, number, number, number, number][] = [
+  ['player.apply_damage', '0x1A4F20', '0x1B2210', 3, 170, 0, 2],
+  ['player.gold', '0x3C08B0', '0x3D51E0', 3, 235, 2, 4],
+  ['camera.update', '0x72D610', '0x74A090', 5, 300, 4, 5],
+];
+const y = (row: number) => 312 + row * 15;
+const bars = [[30, 60, 44, 70, 52], [64, 38, 80, 40, 60], [48, 76, 34, 58, 64], [72, 40, 66, 36, 70], [36, 82, 50, 62, 44], [58, 46, 72, 48, 56]];
+const code = (row: number[], at: number) => {
+  let x = 24;
+  return row.map((w) => { const d = `M${x} ${at}h${w - 10}`; x += w; return d; }).join('');
+};
+---
+<Explainer name="PatchDay" still={still} label="Three mods at the top, FableExt's ID table in the middle, and the game's code at the bottom. After an update the lines from the table to the code are redrawn to the new places.">
+  <text x="8" y="14" class="dim">Your mods</text>
+  <Mod x={8} name="Cheat menu" lit={1} litOut={2} states={[['running', 1, 2], ['waiting', 2, 4]]} />
+  <Mod x={126} name="More gold" lit={1} litOut={2} states={[['running', 1, 2], ['waiting', 2, 4]]} />
+  <Mod x={244} name="Photo mode" lit={1} litOut={2} off={4} offOut={5} d={0.4} states={[['running', 1, 2], ['waiting', 2, 4], ['switched off', 4, 5]]} />
+  {[8, 126, 244].map((x, i) => (
+    <g transform={`translate(${x} 22)`} data-in={i === 2 ? 5 : 4} style={i === 2 ? '--d:1.4s' : ''}>
+      <rect class="box lit" width="108" height="50" rx="6" />
+      <text x="54" y="21" class="strong mid">{['Cheat menu', 'More gold', 'Photo mode'][i]}</text>
+      <text x="54" y="39" class="dim mid">running</text>
+    </g>
+  ))}
+  {[62, 180, 298].map((x, i) => (
+    <Fragment>
+      <path class="line" pathLength="1" data-in="1" data-out="2" d={`M${x} 72V100`} />
+      <path class="line" pathLength="1" data-in={i === 2 ? 5 : 4} style={i === 2 ? '--d:1.4s' : ''} d={`M${x} 72V100`} />
+    </Fragment>
+  ))}
+
+  <Core y={100} h={128}>
+    <text x="342" y="125" class="dim end" data-out="5">ID table</text>
+    <text x="342" y="125" class="dim end new" data-in="5">New ID table</text>
+    {ids.map(([name, was, now, found], i) => (
+      <g transform={`translate(18 ${141 + i * 27})`}>
+        <rect class="row" width="324" height="23" rx="4" />
+        <text x="8" y="16" class="mono">{name}</text>
+        <text x="316" y="16" class="mono end new" data-out="2">{was}</text>
+        <text x="316" y="16" class="mono end" data-in="2" data-out={found} style={`--o:${found === 3 ? 0.5 + i * 0.9 : 0.4}s`}>?</text>
+        <text x="316" y="16" class="mono end new" data-in={found} style={`--d:${found === 3 ? 0.5 + i * 0.9 : 0.4}s`}>{now}</text>
+      </g>
+    ))}
+    <g data-in="4" data-out="5">
+      <rect class="row" x="240" y="197" width="100" height="19" />
+      <text x="334" y="211" class="end warn">not found</text>
+    </g>
+  </Core>
+
+  <rect class="edge" x="8" y="262" width="344" height="140" rx="8" fill="#0b1220" />
+  <text x="20" y="286" class="strong" data-out="2">Fable.exe</text>
+  <text x="20" y="286" class="strong new" data-in="2">Fable.exe, updated</text>
+  <g data-out="2">{bars.map((row, r) => <path class="code" d={code(row, y(r))} />)}</g>
+  <g data-in="2">{bars.map((row, r) => <path class="code" d={code([...bars[(r + 3) % 6]].reverse(), y(r))} />)}</g>
+  <rect class="scan" x="14" y="300" width="332" height="6" rx="3" />
+  {ids.map(([, , , found, x, from, to], i) => (
+    <Fragment>
+      <path class="line" pathLength="1" data-in="1" data-out="2" d={`M${x} 228V${y(from)}`} />
+      <rect class="teal" data-out="2" x={x - 13} y={y(from) - 4} width="26" height="8" rx="2" />
+      <path class="line" pathLength="1" data-in={found} style={`--d:${found === 3 ? 0.5 + i * 0.9 : 0.4}s`} d={`M${x + 14} 228V${y(to)}`} />
+      <rect class="teal" data-in={found} style={`--d:${found === 3 ? 1 + i * 0.9 : 0.9}s`} x={x + 1} y={y(to) - 4} width="26" height="8" rx="2" />
+    </Fragment>
+  ))}
+</Explainer>
+
+<style is:global>
+  .fx-anim .scan { fill: #35d0ba; opacity: 0; }
+  .fx-anim.live.on3:not(.on4) .scan { animation: fx-scan 2.2s ease-in-out; }
+  @keyframes fx-scan {
+    0% { opacity: 0; transform: none; }
+    15%, 85% { opacity: 0.55; }
+    100% { opacity: 0; transform: translateY(86px); }
+  }
+</style>
