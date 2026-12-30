@@ -378,5 +378,33 @@
         "menu"
       ]
     }
+  },
+  "systems": {
+    "health": { "about": "Health and healing of the player and of others." },
+    "money": { "about": "The player's gold." },
+    "combat": { "about": "Weapons, armour and damage." },
+    "magic": { "about": "Spells." },
+    "skills": { "about": "What the player can learn, and the points for it." },
+    "experience": { "about": "Experience and levels." },
+    "difficulty": { "about": "How hard the game is." },
+    "crafting": { "about": "Better weapons at the blacksmith." },
+    "inventory": { "about": "What somebody carries and wears." },
+    "appearance": { "about": "Clothes, hair and tattoos." },
+    "shops": { "about": "Shops and their prices." },
+    "jobs": { "about": "Work of the player and of the residents, businesses and staff." },
+    "housing": { "about": "Houses to buy, let and live in." },
+    "residents": { "about": "Everyone who lives in the world." },
+    "routines": { "about": "What residents do at which hour." },
+    "reputation": { "about": "What people and towns think of the player." },
+    "crime": { "about": "Crimes, witnesses, guards and fines." },
+    "relationships": { "about": "Flirting, gifts, romance and marriage." },
+    "family": { "about": "Children." },
+    "emotes": { "about": "Gestures towards residents." },
+    "death": { "about": "Residents who die and stay dead." },
+    "quests": { "about": "Quests and choices that last." },
+    "dialogue": { "about": "Conversations and their choices." },
+    "places": { "about": "Towns, regions and the map." },
+    "time": { "about": "The time of day." },
+    "saves": { "about": "Saving and loading." }
   }
 }
