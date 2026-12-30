@@ -1,0 +1,231 @@
+---
+// The filterable API list. All rows are in the HTML, so the page works without JavaScript and
+// the browser's own search finds everything. The script only hides rows.
+import { FIRST_VERSION, STATUSES, loadApiIndex } from '../lib/api-index.mjs';
+
+const groups = loadApiIndex();
+const total = groups.reduce((n, g) => n + g.entries.length, 0);
+/** Text with `backtick` spans as code. */
+const parts = (text: string) => text.split(/(`[^`]+`)/).filter(Boolean);
+const isCode = (part: string) => part.length > 2 && part.startsWith('`');
+---
+<div class="fx-api not-content" data-api>
+  <form class="filters" role="search" data-filters hidden>
+    <input type="search" name="q" placeholder="Filter, such as health or cosave" aria-label="Filter functions" autocomplete="off" spellcheck="false" />
+    <label>
+      <span>Language</span>
+      <select name="lang">
+        <option value="">All</option>
+        <option value="lua">Lua</option>
+        <option value="native">Native (C, C++, Rust)</option>
+      </select>
+    </label>
+    <label>
+      <span>Status</span>
+      <select name="status">
+        <option value="">All</option>
+        {Object.entries(STATUSES).map(([key, s]) => <option value={key}>{s.label}</option>)}
+      </select>
+    </label>
+    <p class="count" role="status" data-count>{total} functions</p>
+  </form>
+  <dl class="legend">
+    {Object.entries(STATUSES).map(([key, s]) => (
+      <div><dt><span class:list={['status', key]}>{s.label}</span></dt><dd>{s.meaning}</dd></div>
+    ))}
+  </dl>
+  {groups.map((g) => (
+    // Site search already finds the Lua functions on their own pages.
+    <section data-group data-pagefind-ignore={g.lang === 'lua' ? 'all' : undefined}>
+      <h2><a href={g.href}>{g.title}</a></h2>
+      {g.entries.map((e) => (
+        <details
+          id={e.id}
+          data-row
+          data-lang={e.lang}
+          data-status={e.status}
+          data-text={`${e.name} ${e.paragraphs.join(' ')}`.toLowerCase()}
+        >
+          <summary>
+            <code class="name">{e.name}</code>
+            <span class:list={['status', e.status]}>{STATUSES[e.status as keyof typeof STATUSES].label}</span>
+            {e.added !== FIRST_VERSION && <span class="added">Added in {e.added}</span>}
+            <span class="what">{parts(e.description).map((p) => (isCode(p) ? <code>{p.slice(1, -1)}</code> : p))}</span>
+          </summary>
+          <div class="more">
+            <pre tabindex="0"><code>{e.signature}</code></pre>
+            {(e.paragraphs.length > 1 || e.paragraphs[0] !== e.description) &&
+              e.paragraphs.map((text) => (
+                <p>{parts(text).map((p) => (isCode(p) ? <code>{p.slice(1, -1)}</code> : p))}</p>
+              ))}
+            <p class="links">
+              {e.href && <a href={e.href}>Full reference</a>}
+              <a href={`#${e.id}`}>Link to this row</a>
+            </p>
+          </div>
+        </details>
+      ))}
+    </section>
+  ))}
+  <p class="none" data-none hidden>No function matches. <button type="button" data-clear>Clear the filters</button></p>
+</div>
+
+<script>
+  const root = document.querySelector<HTMLElement>('[data-api]')!;
+  const form = root.querySelector<HTMLFormElement>('[data-filters]')!;
+  const count = root.querySelector<HTMLElement>('[data-count]')!;
+  const none = root.querySelector<HTMLElement>('[data-none]')!;
+  const groups = [...root.querySelectorAll<HTMLElement>('[data-group]')].map((el) => ({
+    el,
+    rows: [...el.querySelectorAll<HTMLDetailsElement>('[data-row]')],
+  }));
+  const total = groups.reduce((n, g) => n + g.rows.length, 0);
+  const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement;
+  const names = ['q', 'lang', 'status'];
+
+  function apply() {
+    const words = field('q').value.toLowerCase().split(/\s+/).filter(Boolean);
+    const lang = field('lang').value;
+    const status = field('status').value;
+    let shown = 0;
+    for (const g of groups) {
+      let inGroup = 0;
+      for (const row of g.rows) {
+        const { text = '', lang: rowLang, status: rowStatus } = row.dataset;
+        const match =
+          (!lang || lang === rowLang) && (!status || status === rowStatus) && words.every((w) => text.includes(w));
+        row.hidden = !match;
+        if (match) inGroup++;
+      }
+      g.el.hidden = inGroup === 0;
+      shown += inGroup;
+    }
+    count.textContent = shown === total ? `${total} functions` : `${shown} of ${total} functions`;
+    none.hidden = shown > 0;
+  }
+
+  /** Keeps the filters in the address, so a filtered list can be shared. */
+  function remember() {
+    const url = new URL(location.href);
+    for (const name of names) {
+      const value = field(name).value.trim();
+      if (value) url.searchParams.set(name, value);
+      else url.searchParams.delete(name);
+    }
+    history.replaceState(history.state, '', url);
+  }
+
+  function openLinkedRow() {
+    const row = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    if (!(row instanceof HTMLDetailsElement) || !root.contains(row)) return;
+    if (row.hidden) {
+      form.reset();
+      apply();
+      remember();
+    }
+    row.open = true;
+    row.scrollIntoView();
+  }
+
+  const params = new URLSearchParams(location.search);
+  for (const name of names) {
+    const value = params.get(name);
+    const input = field(name);
+    if (value === null) continue;
+    if (input instanceof HTMLSelectElement && ![...input.options].some((o) => o.value === value)) continue;
+    input.value = value;
+  }
+  form.hidden = false;
+  form.addEventListener('submit', (e) => e.preventDefault());
+  form.addEventListener('input', () => {
+    apply();
+    remember();
+  });
+  root.querySelector('[data-clear]')!.addEventListener('click', () => {
+    for (const name of names) field(name).value = '';
+    apply();
+    remember();
+    field('q').focus();
+  });
+  window.addEventListener('hashchange', openLinkedRow);
+  apply();
+  openLinkedRow();
+</script>
+
+<style>
+  .fx-api { margin-top: 1.5rem; }
+  [hidden] { display: none !important; }
+  .filters {
+    position: sticky;
+    top: var(--sl-nav-height);
+    z-index: 1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 0.5rem 0.75rem;
+    padding-block: 0.75rem;
+    background: var(--sl-color-bg);
+    border-bottom: 1px solid var(--sl-color-hairline);
+  }
+  .filters input { flex: 1 1 14rem; min-width: 0; }
+  .filters input, .filters select {
+    height: 2.5rem;
+    padding-inline: 0.75rem;
+    border: 1px solid var(--sl-color-gray-4);
+    border-radius: 0.375rem;
+    background: var(--sl-color-bg);
+    color: var(--sl-color-white);
+    font: inherit;
+  }
+  .filters label { display: grid; font-size: var(--sl-text-xs); color: var(--sl-color-gray-3); }
+  .filters label select { font-size: var(--sl-text-sm); }
+  .count { flex-basis: 100%; margin: 0; font-size: var(--sl-text-sm); color: var(--sl-color-gray-3); }
+  .legend { display: grid; gap: 0.375rem; margin: 1rem 0 0; font-size: var(--sl-text-sm); }
+  .legend div { display: grid; grid-template-columns: 7rem 1fr; }
+  .legend dd { margin: 0; color: var(--sl-color-gray-2); }
+  h2 { margin: 2rem 0 0.5rem; font-size: var(--sl-text-h4); color: var(--sl-color-white); }
+  h2 a { color: inherit; text-decoration: none; }
+  h2 a:hover { text-decoration: underline; }
+  details { border-top: 1px solid var(--sl-color-hairline); scroll-margin-top: calc(var(--sl-nav-height) + 9rem); }
+  summary { position: relative; padding: 0.5rem 2rem 0.5rem 0.25rem; cursor: pointer; list-style: none; line-height: 1.5; }
+  summary::after {
+    content: '';
+    position: absolute;
+    top: 1rem;
+    right: 0.75rem;
+    width: 0.5rem;
+    height: 0.5rem;
+    border: solid var(--sl-color-gray-3);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+  details[open] > summary::after { transform: translateY(0.25rem) rotate(225deg); }
+  summary::-webkit-details-marker { display: none; }
+  summary:hover, details[open] > summary { background: var(--sl-color-gray-6); }
+  :global([data-theme='light']) summary:hover, :global([data-theme='light']) details[open] > summary { background: var(--sl-color-gray-7); }
+  code, pre { font-family: var(--__sl-font-mono); }
+  code { font-size: 0.9em; }
+  .more a, .none button { color: var(--sl-color-text-accent); }
+  .none button { padding: 0; border: 0; background: none; font: inherit; text-decoration: underline; cursor: pointer; }
+  .name { font-weight: 600; color: var(--sl-color-white); overflow-wrap: anywhere; }
+  .what { display: block; font-size: var(--sl-text-sm); color: var(--sl-color-gray-2); overflow-wrap: anywhere; }
+  .status, .added {
+    display: inline-block;
+    margin-inline-start: 0.5rem;
+    padding: 0 0.5rem;
+    border: 1px solid currentColor;
+    border-radius: 1rem;
+    font-size: var(--sl-text-xs);
+    white-space: nowrap;
+  }
+  .legend .status { margin: 0; }
+  .status.stable { color: var(--sl-color-text-accent); }
+  .status.preview { color: var(--sl-color-blue-high); }
+  .status.experimental { color: var(--sl-color-orange-high); }
+  .status.parked, .added { color: var(--sl-color-gray-3); }
+  .more { padding: 0.25rem 0.75rem 1rem; font-size: var(--sl-text-sm); }
+  .more p { margin: 0.75rem 0 0; }
+  .more .links { display: flex; gap: 1.25rem; }
+  pre { margin: 0.5rem 0 0; padding: 0.75rem; overflow-x: auto; border-radius: 0.375rem; background: var(--sl-color-gray-6); }
+  :global([data-theme='light']) pre { background: var(--sl-color-gray-7); }
+</style>

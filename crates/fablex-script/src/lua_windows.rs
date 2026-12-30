@@ -1651,13 +1651,17 @@ function FablexWindow:get(id) end
 ---@param value any
 function FablexWindow:set(id, value) end
 
+---Shows the window.
 function FablexWindow:open() end
 
+---Hides the window. It keeps its widgets and their values.
 function FablexWindow:close() end
 
+---Shows the window if it is hidden, and hides it if it is shown. Returns true if it is now open.
 ---@return boolean open
 function FablexWindow:toggle() end
 
+---Whether the window is open.
 ---@return boolean
 function FablexWindow:is_open() end
 

@@ -82,7 +82,33 @@ Mods run on top of FableExt and ask it for parts of the game by name. The ID tab
 
 <HowItWorks />
 
+## What FableExt doesn't do
+
+- **It isn't for online play.** FableExt is for single player only. It turns itself off if it finds a known anti-cheat module when the game starts. It can't tell when you join an online session from the game's menus, so don't use it online.
+- **It doesn't support Game Pass or the Microsoft Store version.** Only the Steam version works. Steam Deck and Linux are untested and not supported.
+- **It doesn't change the game by itself.** FableExt has no cheats or new content of its own. You add those with mods.
+- **It doesn't make every mod safe.** Lua mods run with limits, but a mod with its own DLL can do anything your Windows account can do. Only install those from authors you trust. See [Are native mods as safe as Lua mods?](/getting-started/faq/#are-native-mods-as-safe-as-lua-mods)
+- **It can't add new items, give each character a different body, change body shapes smoothly or follow the game's quests yet.** The tools for these are in the docs, but they do nothing in *Fable* so far. See [Experimental features](/reference/experimental/).
+- **It contains no game code or game files.** You need your own copy of the game.
+
 ## For mod authors
+
+### What a mod looks like
+
+This is a whole Lua script. It doubles the damage the hero deals each time a save loads, and players can change the number in the mod's settings file.
+
+```lua
+function on_world_ready()
+  local damage = fablex.config.get("damage_multiplier", 2.0)
+
+  if fablex.player.is_available("set_damage_multiplier") then
+    fablex.player.set_damage_multiplier(damage)
+    fablex.log.info("The hero now deals x" .. damage .. " damage")
+  end
+end
+```
+
+You can run it in the mock game today. It will start to work in *Fable* once our ID table says where the game keeps the hero's damage. Until then `is_available` returns `false`, and the script does nothing. The [API list](/reference/api/) has every function a mod can call.
 
 ### Make your first mod
 
@@ -122,7 +148,7 @@ Pick a language. Each tutorial goes from an empty folder to a working mod, and t
 ### After your first mod
 
 - **Recipes:** [Lua scripting](/cookbook/tier2-lua-scripting/), [a cheat mod](/cookbook/write-a-cheat-mod/), [native plugins](/cookbook/tier3-native-plugins/), [replace a body mesh](/cookbook/replace-a-body-mesh/), and the [example gallery](/examples/gallery/).
-- **Look things up:** the [Lua API](/reference/lua/), the [CLI](/reference/cli/), [manifest and patch schemas](/reference/schemas/), and the [stability policy](/reference/stability/).
+- **Look things up:** the [API list](/reference/api/), the [Lua API](/reference/lua/) with examples, the [CLI](/reference/cli/), [manifest and patch schemas](/reference/schemas/), and the [stability policy](/reference/stability/).
 - **Publish:** [package for Nexus](/getting-started/mo2-and-nexus/) and set `nexus_mod_id` so players get update alerts.
 - **How it works inside:** the Internals section of the sidebar.
 

@@ -42,6 +42,8 @@ end
 fablex.tags.has(actor, tag) -> boolean
 ```
 
+Whether the actor carries the tag.
+
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
 | `actor` | `FablexActorRef` |  |

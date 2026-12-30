@@ -125,6 +125,8 @@ data:set("mood", "grateful")
 FablexActorCoSave:get(key) -> FablexJsonValue
 ```
 
+Reads a value this mod stored for the actor, or nil.
+
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
 | `key` | `string` |  |
@@ -141,7 +143,7 @@ local mood = fablex.cosave.actor(42):get("mood")
 FablexActorCoSave:set(key, value)
 ```
 
-Setting nil deletes the key. Raises an error past the per-actor or per-mod size limit. Raises an error if this mod is disabled for the current save.
+Stores a value for the actor. Setting nil deletes the key. Raises an error past the per-actor or per-mod size limit. Raises an error if this mod is disabled for the current save.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -160,7 +162,7 @@ fablex.cosave.actor(42):set("met_player", true)
 FablexActorCoSave:delete(key) -> removed: boolean
 ```
 
-Raises an error if this mod is disabled for the current save.
+Removes a value stored for the actor. Returns true if it existed. Raises an error if this mod is disabled for the current save.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -177,6 +179,8 @@ fablex.cosave.actor(42):delete("mood")
 ```text
 FablexActorCoSave:keys() -> string[]
 ```
+
+Every key this mod has stored for the actor.
 
 **Returns:** `string[]`
 
