@@ -69,7 +69,7 @@ ALLOWED_DAG_EDGES: dict[str, frozenset[str]] = {
             "fablex-addrlib",
         }
     ),
-    "fablex-bxml": frozenset({"fablex-scene", "fablex-formats"}),
+    "fablex-bxml": frozenset({"fablex-bridge-api", "fablex-scene", "fablex-formats"}),
     "forzatech-bridge": frozenset(
         {"fablex-abi", "fablex-bridge-api", "fablex-formats", "fablex-addrlib"}
     ),

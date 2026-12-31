@@ -8,7 +8,7 @@ The 17 workspace crates and four test fixtures (`tests/dummy-dx12-host` and its 
 ## Rules
 
 1. **No Windows or DX12 code in the cross-platform crates:** `fablex-abi`, `fablex-formats`, `fablex-sdk`, `fablex-spatial`, `fablex-bridge-api`, `fablex-addrlib`, `fablex-scene`, `fablex-character`, `fablex-lua-debug`, `fablex-script`, `fablex-settings-menu`, and `fablex-cli` must not depend on `windows`, `windows-sys`, `winapi`, `d3d12`, `dxgi`, or `minhook`.
-2. **Engine file formats stay separate:** `fablex-spatial`, `fablex-scene`, `fablex-character` and `fablex-script` must not depend on `fablex-formats`. `fablex-scene` works on `DataDocument`, a document type that knows nothing about the engine. The `fablex-bxml` crate converts `fablex_formats::bxml::BxmlDocument` ↔ `fablex_scene::DataDocument` for both `fablex-cli` and `fablex-stage`.
+2. **Engine file formats stay separate:** `fablex-spatial`, `fablex-scene`, `fablex-character` and `fablex-script` must not depend on `fablex-formats`. `fablex-scene` works on `DataDocument`, a document type that knows nothing about the engine. The `fablex-bxml` crate converts `fablex_formats::bxml::BxmlDocument` ↔ `fablex_scene::DataDocument` for both `fablex-cli` and `fablex-stage`, and finds the game's own files for them.
 3. **Windows dependencies are behind `cfg(windows)`:** `forzatech-bridge`, `fablex-proxy`, `fablex-proxy-sledgehammer`, `fablex-stage`, `tests/dummy-dx12-host`, and `tests/dummy-dx12-host/faulty-plugin` list Win32/DX12 dependencies only under `[target.'cfg(windows)'.dependencies]`, so `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` pass on both Linux and Windows.
 4. **Only a few crates use Sledgehammer:** `fablex-addrlib` (`sledgehammer-scan`, plus `sledgehammer-discover` behind its `patch-tools` feature for the CLI), `forzatech-bridge`, `fablex-stage`, `fablex-proxy-sledgehammer` and `fablex-cli`. Mods don't see it, because the ABI, SDK and Lua API are FableExt's own.
 
@@ -31,7 +31,7 @@ The 17 workspace crates and four test fixtures (`tests/dummy-dx12-host` and its 
 | **T3** | `forzatech-bridge` | `fablex-abi`, `fablex-bridge-api`, `fablex-formats`, `sledgehammer-hook`, `sledgehammer-io` | Windows x64 (`cfg(windows)`) |
 | **T4** | `fablex-scene` | `fablex-abi`, `fablex-sdk`, `fablex-spatial`, `fablex-bridge-api`, `fablex-addrlib` | Cross-platform (zero `unsafe`) |
 | **T5** | `fablex-character` | `fablex-sdk`, `fablex-bridge-api`, `fablex-scene` | Cross-platform (zero `unsafe`); pure character data: tags, conditions, rules, body packages |
-| **T5** | `fablex-bxml` | `fablex-scene`, `fablex-formats` | Cross-platform (zero `unsafe`) |
+| **T5** | `fablex-bxml` | `fablex-bridge-api`, `fablex-scene`, `fablex-formats` | Cross-platform (zero `unsafe`) |
 | **T6** | `fablex-script` | `fablex-abi`, `fablex-sdk`, `fablex-bridge-api`, `fablex-addrlib`, `fablex-scene`, `fablex-character`, `fablex-lua-debug` | Cross-platform (zero `unsafe`) |
 | **T7** | `fablex-settings-menu` | `fablex-sdk`, `fablex-bridge-api`, `fablex-script` | Cross-platform (zero `unsafe`); optional, only `fablex-stage` depends on it |
 | **T7** | `fablex-cli` | `fablex-abi`, `fablex-sdk`, `fablex-formats`, `fablex-bridge-api`, `fablex-addrlib`, `fablex-scene`, `fablex-character`, `fablex-script`, `fablex-bxml`, `sledgehammer-scan` | Cross-platform (zero `unsafe`) |
