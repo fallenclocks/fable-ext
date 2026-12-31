@@ -13,6 +13,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+fablex-bxml = { path = "../crates/fablex-bxml" }
 fablex-formats = { path = "../crates/fablex-formats" }
 fablex-addrlib = { path = "../crates/fablex-addrlib" }
 fablex-sdk = { path = "../crates/fablex-sdk" }
@@ -49,6 +50,13 @@ bench = false
 [[bin]]
 name = "id_table"
 path = "fuzz_targets/id_table.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text_xml"
+path = "fuzz_targets/text_xml.rs"
 test = false
 doc = false
 bench = false

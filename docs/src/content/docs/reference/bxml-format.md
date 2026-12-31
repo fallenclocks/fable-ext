@@ -3,7 +3,9 @@ title: Binary XML (.bxml) format
 description: The ForzaTech binary XML layout FableExt reads and writes, and how attribute text maps to typed patch values.
 ---
 
-ForzaTech stores many data tables as binary XML (`.bxml`). FableExt reads and writes the layout
+ForzaTech stores many data tables as binary XML (`.bxml`). Some of its `.xml` files are plain text
+instead, and [patches work on those too](/cookbook/tier1-patches-and-assets/#xml-files-in-plain-text).
+FableExt reads and writes the layout
 documented by the open-source [ForzaTools](https://github.com/Nenkai/ForzaTools) project (MIT).
 The Rust codec in `fablex-formats` is an independent implementation.
 

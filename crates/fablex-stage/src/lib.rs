@@ -750,9 +750,8 @@ mod tests {
             assert!(without.iter().any(|l| l.contains("gone.patch.json")
                 && l.contains("tweaks")
                 && l.contains("Media/Data/Gone.bxml")));
-            assert!(without.iter().any(
-                |l| l.contains("table.patch.json") && l.contains("only change .bxml and .str")
-            ));
+            assert!(without.iter().any(|l| l.contains("table.patch.json")
+                && l.contains("only change .bxml, .xml and .str")));
             let misfit = t.log("FX-W218");
             assert_eq!(misfit.len(), 1, "{misfit:?}");
             assert!(misfit[0].contains("moved.patch.json") && misfit[0].contains("FX-E214"));

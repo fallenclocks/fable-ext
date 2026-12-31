@@ -223,7 +223,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "fablex_inspect",
-            "description": "Inspect a ForzaTech binary asset file (.bxml, .modelbin, .swatchbin, .pb, .materialbin, .shaderbin, .str, .zip, .slt) and return its detected format and summary.",
+            "description": "Inspect a ForzaTech asset file (.bxml, .xml, .modelbin, .swatchbin, .pb, .materialbin, .shaderbin, .str, .zip, .slt) and return its detected format and summary.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -70,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [bxml_parse, cosave_decode, formats_inspect, id_table, patch_eval]
+        target: [bxml_parse, cosave_decode, formats_inspect, id_table, patch_eval, text_xml]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

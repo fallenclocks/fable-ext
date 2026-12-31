@@ -60,7 +60,9 @@ fn make_economy_doc(base_price: i32, base_damage: f32) -> DataDocument {
             tag: "Item".to_owned(),
             attributes: item_attrs,
             children: Vec::new(),
+            origin: Default::default(),
         }],
+        origin: Default::default(),
     };
     DataDocument::new(root)
 }
