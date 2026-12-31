@@ -83,7 +83,7 @@ fablex.log.info(count .. " actors are loaded")
 | `handle` | `integer` |  |
 | `id` | `string` | persistent actor ID |
 | `persistent_id` | `string` | same as id |
-| `template` | `string` |  |
+| `template` | `FablexTemplateId` |  |
 | `body_type` | `string` |  |
 | `species` | `string` |  |
 | `faction` | `string` |  |
@@ -94,7 +94,7 @@ fablex.log.info(count .. " actors are loaded")
 
 | Field | Type | Notes |
 | :--- | :--- | :--- |
-| `templates` | `string[]` | may be nil; the actor's template is one of these |
+| `templates` | `FablexTemplateId[]` | may be nil; the actor's template is one of these |
 | `tags` | `string[]` | may be nil; same as tags_any |
 | `tags_any` | `string[]` | may be nil; the actor carries at least one of these tags |
 | `tags_all` | `string[]` | may be nil; the actor carries every one of these tags |
@@ -102,3 +102,7 @@ fablex.log.info(count .. " actors are loaded")
 ### `FablexActorRef`
 
 `integer|string|FablexActorFacts|{handle?: integer, id?: integer|string, persistent_id?: integer|string}`
+
+### `FablexTemplateId`
+
+`string`

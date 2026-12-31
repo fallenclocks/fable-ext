@@ -68,7 +68,7 @@ Tags attached to an item ID.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
-| `item_id` | `string` |  |
+| `item_id` | `FablexItemId` |  |
 
 **Returns:** `string[]`
 
@@ -107,3 +107,7 @@ end
 ### `FablexActorRef`
 
 `integer|string|FablexActorFacts|{handle?: integer, id?: integer|string, persistent_id?: integer|string}`
+
+### `FablexItemId`
+
+`string`

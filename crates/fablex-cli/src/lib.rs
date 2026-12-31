@@ -151,6 +151,14 @@ pub fn run(cli: Cli) -> ExitCode {
             }
         },
         #[cfg(feature = "full-dev")]
+        Commands::Names(args) => match commands::names::execute(&args) {
+            Ok(code) => code,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        #[cfg(feature = "full-dev")]
         Commands::Codegen(args) => match commands::codegen::execute(&args) {
             Ok(code) => code,
             Err(err) => {

@@ -717,6 +717,11 @@ const GAME_SEARCH_LIMIT: Duration = Duration::from_secs(120);
 /// # Errors
 /// When `game_dir` is not a folder.
 pub fn open_game_files(game_dir: &Path, mods_dir: &Path) -> Result<Arc<GameFiles>, String> {
+    Ok(Arc::new(game_files(game_dir, mods_dir)?.with_all_names()))
+}
+
+/// The game's own files below `game_dir`, without those of mods.
+pub(crate) fn game_files(game_dir: &Path, mods_dir: &Path) -> Result<GameFiles, String> {
     let real = |dir: &Path| {
         dir.canonicalize()
             .map_err(|e| format!("cannot open the game folder {}: {e}", dir.display()))
@@ -730,16 +735,13 @@ pub fn open_game_files(game_dir: &Path, mods_dir: &Path) -> Result<Arc<GameFiles
         .iter()
         .filter_map(|dir| dir.canonicalize().ok())
         .collect();
-    Ok(Arc::new(
-        GameFiles::new(
-            vec![root],
-            GameFilesOptions {
-                skip,
-                archive_index: None,
-                search_limit: GAME_SEARCH_LIMIT,
-            },
-        )
-        .with_all_names(),
+    Ok(GameFiles::new(
+        vec![root],
+        GameFilesOptions {
+            skip,
+            archive_index: None,
+            search_limit: GAME_SEARCH_LIMIT,
+        },
     ))
 }
 
