@@ -56,7 +56,7 @@ After a game update, install the new ID table zip in MO2 and enable it. It doesn
 
 ## Option C: Vortex
 
-Vortex can't manage Fable until someone publishes a Vortex game extension for it. Vortex's team or the community usually does that around a game's release, and FableExt doesn't ship one. If Vortex doesn't list Fable yet, use one of the other options. (The repository also has an optional conflict and doctor add-on in `vortex-extension/`. It is source code only until Vortex has a game ID for Fable.)
+Vortex can't manage Fable until someone publishes a Vortex game extension for it. Vortex's team or the community usually does that around a game's release, and FableExt doesn't ship one. If Vortex doesn't list Fable yet, use one of the other options. (The `fable-ext-<version>-vortex-extension.zip` on GitHub releases is an optional conflict and doctor add-on. It doesn't add Fable to Vortex, and it does nothing until Vortex has a game ID for Fable.)
 
 1. Download the runtime with **Mod Manager Download**, and enable it. (After a game update, do the same with the new ID table.)
 2. Deploy. If Vortex doesn't put `version.dll` in the game folder, copy it there by hand from the runtime zip.
