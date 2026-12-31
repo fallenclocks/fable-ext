@@ -818,7 +818,9 @@ pub mod play {
 
         fn enter_world(&mut self) -> Result<(), String> {
             let world_loaded: extern "C" fn() = std::hint::black_box(world_loaded);
-            self.game_call(world_loaded)?;
+            self.game_call(move || {
+                world_loaded();
+            })?;
             self.frames(2)
         }
 

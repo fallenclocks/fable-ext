@@ -29,7 +29,7 @@ def run(*args: str | Path, **env: str) -> bytes:
     ).stdout
 
 
-def checkout(path: Path | None) -> Path:
+def checkout(path: Path | None) -> tuple[Path, str]:
     with (ROOT / "Cargo.toml").open("rb") as manifest:
         deps = tomllib.load(manifest)["workspace"]["dependencies"]
     pin = deps["sledgehammer-discover"]["rev"]
@@ -60,7 +60,7 @@ def checkout(path: Path | None) -> Path:
     if status not in (b"", b"?? .cargo-ok\0"):
         raise RuntimeError("Sledgehammer checkout has local changes. Use a clean checkout.")
     print(f"Sledgehammer {pin}", flush=True)
-    return path
+    return path, head
 
 
 def exact_test(name: str, *args: str | Path, ignored: bool = False, **env: str) -> None:
@@ -163,7 +163,7 @@ def previews(cli: Path, fixtures: Path) -> None:
 
 
 def rehearse(path: Path | None, cli: Path | None) -> None:
-    pin = checkout(path)
+    source, revision = checkout(path)
     if cli is None:
         print("Building the debug CLI...", flush=True)
         run(
@@ -186,9 +186,10 @@ def rehearse(path: Path | None, cli: Path | None) -> None:
         exact_test(
             EXPORT,
             "--manifest-path",
-            pin / "Cargo.toml",
+            source / "Cargo.toml",
             "--target-dir",
-            ROOT / "target/pinned-sledgehammer",
+            # Cargo can reuse a path dependency from a previous checkout of the same workspace.
+            ROOT / "target/pinned-sledgehammer" / revision,
             "-p",
             "sledgehammer-discover",
             "--test",

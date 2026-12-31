@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// The Sledgehammer git revision this build pins. Kept equal to the `rev` of the
 /// `sledgehammer-*` entries in the workspace `Cargo.toml` (a test checks).
-pub const SLEDGEHAMMER_REV: &str = "0e1eeaae5958fefcfd166f411a7f696561e18234";
+pub const SLEDGEHAMMER_REV: &str = "e3b5fc2ba0938039842605cf1790601118eb5fbb";
 
 /// A runtime choice for `[core] runtime`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -359,6 +359,28 @@ mod tests {
                 "sledgehammer dependency not pinned to SLEDGEHAMMER_REV: {line}"
             );
         }
+    }
+
+    #[test]
+    fn locked_sledgehammer_sources_match_the_runtime_revision() {
+        let lock = include_str!("../../../Cargo.lock");
+        let source = "git+https://github.com/fallenclocks/sledgehammer";
+        let expected = format!("source = \"{source}?rev={SLEDGEHAMMER_REV}#{SLEDGEHAMMER_REV}\"");
+        let mut count = 0;
+        for block in lock.split("[[package]]") {
+            if !block
+                .lines()
+                .any(|line| line.starts_with("name = \"sledgehammer-"))
+            {
+                continue;
+            }
+            assert!(
+                block.lines().any(|line| line == expected),
+                "locked Sledgehammer dependency has a different source or revision"
+            );
+            count += 1;
+        }
+        assert!(count > 0, "no locked Sledgehammer sources");
     }
 
     /// Both SEH shims and both hook crates link into one binary without clashing

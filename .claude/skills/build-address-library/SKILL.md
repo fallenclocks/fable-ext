@@ -7,23 +7,39 @@ description: Build FableExt's address library data from an install folder of Fab
 
 You get a folder, such as `D:\SteamLibrary\steamapps\common\Fable`. You deliver a candidate ID table, a report that says how far each entry can be trusted, and a list of what is missing. Work through this page on the PC that has the game, in PowerShell.
 
-One command does the searching: `sledgehammer-discover library`. You run it again and again. Each time it does all it can and says what comes next. Your part is to do that, to decide what the values mean, and to be honest about what is not proven.
+Start with the offline report below. For guided work, `sledgehammer-discover library` remembers previous observations and suggests a next step. Preserve every unresolved request and its reason.
 
 ## Rules
 
 - **Single player only.** If a step names an anti-cheat, or the game's code is packed or encrypted and a tool refuses to read it, stop there and say so. Never look for a way around a refusal.
 - **Nothing from the game leaves the PC.** No names from `candidates.md`, no strings, no screenshots and no work files in a commit, an issue or a chat outside of this session. ID names, offsets, short signatures and `report.md` are fine.
-- **Being asked to build the library is the go-ahead to start the game in single player and load a save.** It is none for overwriting a save, going online, changing settings or pushing anything.
+- **Respect the session scope.** A folder scan uses only local files. Confirm live access is authorized for this session before starting the game or loading a save. Never overwrite a save, go online, change settings or push anything as part of discovery.
 - **Never fill a gap with a guess.** A wrong offset in a table makes mods write into the wrong place. `none` with a reason is a good answer.
 - **Never merge into `data/addrlib/fablex-ids.json` directly**, and never merge a test game's IDs. Work on a copy under `local\` until the person has seen the report.
+
+## Start with the offline report
+
+From FableExt on Windows, use a trusted local Sledgehammer checkout containing `scripts/discovery/prepare.py`. Run this command once for the folder. It builds the two tools from their lockfiles, scans files, checks any selected observations, and validates a private table against the exact executable. It never starts or attaches to the game.
+
+```powershell
+$game = "<the folder you were given>"
+pwsh -NoProfile -File scripts/addrlib/prepare.ps1 $game -Json
+```
+
+- If several executables match, inspect `candidates` and choose the intended relative path with `-Exe`. When `next_offset` is present, use `-CandidateOffset <next_offset>` for the next page. Never guess between copies. Use `-Watch` for the optional Blood viewer. Progress goes to stderr. Pass `-Sledgehammer <trusted checkout>` for another tool location. Use `-NoBuild` only with up-to-date release binaries.
+- Add previously collected type reports with `-Menu <snapshot folder>` and `-Idle <snapshot folder>`. Use a main-menu snapshot before an idle populated world. The reader checks the build, reuses unchanged reports, and counts identical inputs once. A type name alone cannot establish ownership or approve an address.
+- Supply `-Review <completed review directory>` or `-Recordings <parent of passive-play-* folders>` to include local evidence. A retry rechecks prior reviews and rescans selected recording folders for this install and build. Missing, stale or conflicting observations can withdraw a draft.
+- Read `current.json` in the private workspace printed by the command. Report required requests covered, unresolved roles, verified count, the separate validation and readiness results, and the next optional observation. A successful command can produce zero IDs. Roots and intermediate pointers in `supporting_ids` belong to a candidate read and never count as additional requests. Only an active `private` result names a candidate table. Never reuse a historical table, promote an injected test result or count a hint as verified.
+- If the user asked only for offline work, stop here. If the tool reports an ambiguous executable, an owner pause or a refusal, resolve it before proceeding. A checkout without `prepare.py` can still do the file-only scan in steps 1 and 2 with `--offline`.
+- Use the following guided steps for a separately authorized single-player investigation and later review. Keep the guided work folder separate from automatic preparation. Check for privately held evidence again before carrying an answer forward.
 
 ## 1. Get ready
 
 1. Find a Sledgehammer checkout, usually `..\sledgehammer`. If there is none, clone `https://github.com/fallenclocks/sledgehammer` there. Build both tools in release mode:
 
    ```powershell
-   cargo build --release -p fablex-cli
-   cargo build --release -p sledgehammer-discover --manifest-path ..\sledgehammer\Cargo.toml
+   cargo build --release --locked -p fablex-cli
+   cargo build --release --locked -p sledgehammer-discover --manifest-path ..\sledgehammer\Cargo.toml
    ```
 
 2. Set the names that the rest of this page uses:
@@ -43,7 +59,7 @@ One command does the searching: `sledgehammer-discover library`. You run it agai
 & $tool library $game --want data\wanted-ids.json --pack engine-packs\forzatech.json --work $work
 ```
 
-This starts nothing. The last lines say what comes next. If it cannot tell which program is the game, pass `--exe`. Read `$work\report.md` when you want to know how things stand.
+For a file-only scan, add `--offline` even when the game appears closed. The last lines say what comes next. If it cannot tell which program is the game, pass `--exe`. Read `$work\report.md` when you want to know how things stand.
 
 ## 3. Start the game and load a save
 
@@ -87,7 +103,7 @@ Then let the number change by playing, such as by buying something, and pass the
 - **A wrong number** that fits nowhere is not counted. If an earlier one was wrong, use `--forget <id>` and begin again.
 - **A value in the program's own data**, often the clock, has `"global": "0x…"` in its answer in place of a kind. Copy it as printed. FableExt can read such a number with a `global` recipe, which the command writes.
 - **A way with `steps`** leads through objects from a global. The tool offers it only after a restart, because some ways hold by chance. Copy it as printed.
-- **Some places always agree.** Those are copies of one value, and the command offers the first.
+- **Keep distinct matches unresolved.** A displayed copy can agree with the real field across several launches. Compare a scene with one panel closed. Treat several routes as one field only when the evidence establishes the same location and numeric representation. Withdraw the guess if those routes later disagree.
 
 **When no candidate is clearly the player, move the player.** In a large game the player is one of many people, and only moving tells them apart. Find open ground first. Each command looks for some seconds, and the player has to do the same thing the whole time, without a turn, a jump or a stop:
 
@@ -114,7 +130,7 @@ If it says that a number is not there, the answer was wrong. Take the next candi
 2. The strings and the functions that use them: `& $fablex addrlib find --exe <exe> --grep "save"`, then `--rva` on a candidate. [Step 5 of the release-day runbook](../../../docs/src/content/docs/architecture/release-day-runbook.md) has the details, and `Run-Recon-Fable.cmd -SkipSelfTest` makes a list of candidates.
 3. Sledgehammer's own skill (`..\sledgehammer\skills\sledgehammer\SKILL.md`): add the three as goals and work through its offline loop.
 
-Put each address with its reason into `answers.json` and run the command again. If one stays unknown, put it under `none` and name it in your report as the main gap. A string that says "save" in a function is a lead and no proof. The proof is a save and a load in the running game, step 8 of the runbook.
+Put each address with its reason into `answers.json` and run the command again. If one stays unknown, put it under `none` and name it in your report as the main gap. A string that says "save" in a function is a lead and no proof. Before release, independently check successful saves against cancellations, loading against previewing a slot, and a usable world against ordinary streaming. Verify the calling contracts and run step 8 of the runbook.
 
 ## 7. Make the candidate table
 
