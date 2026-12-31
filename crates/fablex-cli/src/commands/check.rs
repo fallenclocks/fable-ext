@@ -940,13 +940,24 @@ fn check_replaced_names(
                 path: path.as_str().to_owned(),
                 why,
             }),
-            NameMatch::Missing(same_name) => {
+            NameMatch::Missing {
+                same_name,
+                nameless,
+            } => {
+                let mut why =
+                    "A file in assets/ is used when the game opens a file with the same path."
+                        .to_owned();
+                if let Some(archive) = nameless {
+                    why.push_str(&format!(
+                        " The check cannot look into {archive}, because this kind of archive holds no file names."
+                    ));
+                }
                 let hint = if same_name.is_empty() {
                     "Compare the path after assets/ with the game's files.".to_owned()
                 } else {
                     format!(
                         "The game has a file with this name at {}. Move yours to the same path in assets/.",
-                        same_name.join(" and ")
+                        same_name.join(", ")
                     )
                 };
                 diagnostics.push(
@@ -955,7 +966,7 @@ fn check_replaced_names(
                         Severity::Warning,
                         format!("'{path}' of mod '{mod_id}' replaces nothing, because the game has no file with this path"),
                         vec![mod_id.to_owned()],
-                        "A file in assets/ is used when the game opens a file with the same path.",
+                        why,
                         format!("{hint} If the file is new on purpose, put it in new_assets/ instead."),
                     )
                     .with_location(file.display().to_string()),

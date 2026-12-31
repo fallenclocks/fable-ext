@@ -64,8 +64,13 @@ pub struct GameFilesOptions {
 pub enum NameMatch {
     /// The game has a file at this path.
     Found,
-    /// It has none. The list holds up to three of its files with the same name elsewhere.
-    Missing(Vec<String>),
+    /// None of the names that can be read fits.
+    Missing {
+        /// Up to three of the game's files with the same name elsewhere.
+        same_name: Vec<String>,
+        /// An archive of a kind that holds no file names, if the game has one.
+        nameless: Option<String>,
+    },
     /// The check cannot tell. The text says why.
     Unknown(String),
 }
@@ -95,25 +100,27 @@ struct Survey {
 /// The names of all of the game's files, to look up those that mods replace.
 #[derive(Debug, Default)]
 struct Names {
-    /// Folded paths by file name.
-    by_file: BTreeMap<String, BTreeSet<String>>,
+    /// The game's files by their folded name, each with the paths that the game could know it
+    /// by. The last one is the fullest.
+    by_file: BTreeMap<String, Vec<Vec<String>>>,
     extensions: BTreeSet<String>,
-    /// An archive whose file names cannot be read.
+    /// A `.minizip`, which holds no file names.
     nameless: Option<String>,
+    /// A `.zip` that cannot be read.
+    unreadable: Option<String>,
 }
 
 impl Names {
-    fn add(&mut self, path: String) {
-        let file = path.rsplit('/').next().unwrap_or(&path);
+    fn add(&mut self, paths: Vec<String>) {
+        let Some(path) = paths.last() else { return };
+        let file = path.rsplit('/').next().unwrap_or(path);
         if let Some((_, extension)) = file.rsplit_once('.') {
             if !self.extensions.contains(extension) {
                 self.extensions.insert(extension.to_owned());
             }
         }
-        self.by_file
-            .entry(file.to_owned())
-            .or_default()
-            .insert(path);
+        let file = file.to_owned();
+        self.by_file.entry(file).or_default().push(paths);
     }
 }
 
@@ -326,7 +333,7 @@ impl Survey {
         };
         let relative = fold(relative);
         if let Some(names) = &mut self.names {
-            names.add(relative.clone());
+            names.add(vec![relative.clone()]);
             // This kind of archive holds no file names.
             if relative.ends_with(".minizip") {
                 names.nameless = Some(file_name(&path));
@@ -355,8 +362,8 @@ impl Survey {
         };
         let key = fold(target.as_str());
         let file = key.rsplit('/').next().unwrap_or(&key);
-        let same_name = names.by_file.get(file);
-        if same_name.into_iter().flatten().any(|path| {
+        let same_name = names.by_file.get(file).map_or(&[][..], Vec::as_slice);
+        if same_name.iter().flatten().any(|path| {
             path.strip_suffix(key.as_str())
                 .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
         }) {
@@ -365,9 +372,9 @@ impl Survey {
         if let Some(limit) = self.cut_short {
             return NameMatch::Unknown(took_too_long(limit));
         }
-        if let Some(archive) = &names.nameless {
+        if let Some(archive) = &names.unreadable {
             return NameMatch::Unknown(format!(
-                "it is not among the names that can be read, and the names in {archive} cannot"
+                "it is not among the names that can be read, and {archive} cannot be read"
             ));
         }
         let extension = file.rsplit_once('.').map_or("", |(_, e)| e);
@@ -376,7 +383,11 @@ impl Survey {
                 "the check sees no .{extension} file at all in the game's folder"
             ));
         }
-        NameMatch::Missing(same_name.into_iter().flatten().take(3).cloned().collect())
+        let elsewhere: BTreeSet<&String> = same_name.iter().filter_map(|p| p.last()).collect();
+        NameMatch::Missing {
+            same_name: elsewhere.into_iter().take(3).cloned().collect(),
+            nameless: names.nameless.clone(),
+        }
     }
 
     fn find(&self, target: &VPath) -> Place {
@@ -486,9 +497,7 @@ fn build_index(
             Ok(list) => {
                 if let Some(names) = names.as_deref_mut() {
                     for member in &list {
-                        for path in member_paths(&archive.relative, &member.name) {
-                            names.add(path);
-                        }
+                        names.add(member_paths(&archive.relative, &member.name));
                     }
                 }
                 members.extend(
@@ -505,7 +514,7 @@ fn build_index(
             Err(e) => {
                 warn!("cannot list {}: {e}", archive.path.display());
                 if let Some(names) = names.as_deref_mut() {
-                    names.nameless = Some(file_name(&archive.path));
+                    names.unreadable = Some(file_name(&archive.path));
                 }
             }
         }
@@ -766,6 +775,13 @@ mod tests {
             .look_up_name(&VPath::new(target).unwrap())
     }
 
+    fn missing(same_name: &[&str], nameless: Option<&str>) -> NameMatch {
+        NameMatch::Missing {
+            same_name: same_name.iter().map(|&s| s.to_owned()).collect(),
+            nameless: nameless.map(str::to_owned),
+        }
+    }
+
     #[test]
     fn a_name_is_matched_the_way_the_running_game_matches_it() {
         let game = Game::new();
@@ -785,17 +801,14 @@ mod tests {
         }
         assert_eq!(
             look_up(&game, "Media/Villain/Coat.swatchbin"),
-            NameMatch::Missing(vec!["content/media/hero/coat.swatchbin".to_owned()])
+            missing(&["content/media/hero/coat.swatchbin"], None)
         );
         assert_eq!(
             look_up(&game, "Media/Hero/Goat.swatchbin"),
-            NameMatch::Missing(Vec::new())
+            missing(&[], None)
         );
         // `Oat` is only the end of a name.
-        assert_eq!(
-            look_up(&game, "oat.swatchbin"),
-            NameMatch::Missing(Vec::new())
-        );
+        assert_eq!(look_up(&game, "oat.swatchbin"), missing(&[], None));
     }
 
     #[test]
@@ -808,11 +821,23 @@ mod tests {
         };
         assert!(unknown("Media/Hero.modelbin").contains(".modelbin"));
 
-        for archive in ["Stream.minizip", "Broken.zip"] {
-            put(&game.dir.join(archive), b"no names");
-            assert!(unknown("Media/Hat.swatchbin").contains(archive));
-            assert_eq!(look_up(&game, "Media/Coat.swatchbin"), NameMatch::Found);
-            fs::remove_file(game.dir.join(archive)).unwrap();
-        }
+        put(&game.dir.join("Broken.zip"), b"no names");
+        assert!(unknown("Media/Hat.swatchbin").contains("Broken.zip"));
+        assert_eq!(look_up(&game, "Media/Coat.swatchbin"), NameMatch::Found);
+    }
+
+    #[test]
+    fn a_missing_name_comes_with_one_full_path_and_any_archive_without_names() {
+        let game = Game::new();
+        zip(
+            &game.dir.join("Media/UI.zip"),
+            &[("Icons/Arrow.swatchbin", b"1")],
+            None,
+        );
+        put(&game.dir.join("Tracks/Geo.minizip"), b"no names");
+        assert_eq!(
+            look_up(&game, "Media/Wrong/Arrow.swatchbin"),
+            missing(&["media/ui/icons/arrow.swatchbin"], Some("Geo.minizip"))
+        );
     }
 }

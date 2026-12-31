@@ -89,7 +89,8 @@ fablex check <mods_dir> [--json] [--load-order <path>] [--game-build <ver>] [--g
 - `FX-W219` means that a file in `assets/` replaces nothing, because the game has no file with that path. If the game has a file with the same name in another folder, the message says where. Files in `new_assets/` are new on purpose and are not reported.
 - All three are warnings. Add `--strict` if they should fail the check.
 - The report lists the patched files it compared and counts the files that `assets/` replaces. With `--json` these are `game_files.found` and `game_files.replaced`.
-- `game_files.not_checked` lists what could not be compared, each with a `why`. This happens with `.slt` databases, whose patches are only compared in the running game. It also happens with replacement files when the game has archives without readable file names, such as `.minizip`, or no visible file of that type.
+- `game_files.not_checked` lists what could not be compared, each with a `why`. This happens with `.slt` databases, whose patches are only compared in the running game. It also happens with replacement files when a `.zip` of the game can't be read, or when the check sees no file of that type in the game.
+- `.minizip` archives hold no file names, so the check can't look into them. The `FX-W219` message says so if the game has any.
 - The check finds files [the way the game does at start-up](/architecture/runtime-asset-serving/#where-a-patch-gets-its-original), but its search may take up to two minutes. It reads the game's folder and writes nothing to it. Encrypted files are not read, but their names count.
 - For replacement files only the path is compared, not what is in them.
 

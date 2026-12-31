@@ -214,7 +214,7 @@ fn a_replacement_file_the_game_does_not_have_is_reported() {
         "assets/media/hero/COAT.txt",
         "assets/Media/Heroes/coat.txt",
         "assets/Thumbs.db",
-        "assets/Media/Hero/coat.unseen",
+        "assets/coat.unseen",
         "new_assets/hat.txt",
     ] {
         put(&coats.join(file), "mod");
@@ -243,7 +243,7 @@ fn a_replacement_file_the_game_does_not_have_is_reported() {
     assert_eq!(report["game_files"]["replaced"], 1);
     let skipped = report["game_files"]["not_checked"].as_array().unwrap();
     assert_eq!(skipped.len(), 1, "{skipped:?}");
-    assert_eq!(skipped[0]["path"], "Media/Hero/coat.unseen");
+    assert_eq!(skipped[0]["path"], "coat.unseen");
 
     let (without, _) = s.check(&[]);
     assert!(findings(&without).iter().all(|(code, _)| code != "FX-W219"));
