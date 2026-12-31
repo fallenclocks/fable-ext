@@ -9,7 +9,7 @@ If something isn't working, run the **doctor** first. It checks your install and
 
 - **No extra download (browser):** drop `FableExtMods/_runtime/logs/fablex.jsonl` or a `crash_report_*.zip` onto [Read a log](/getting-started/read-a-log/) to see the same findings in your browser.
 - **Double-click (optional Diagnostics add-on):** install `fable-ext-<tag>-win64-diagnostics.zip` from [GitHub Releases](https://github.com/fallenclocks/fable-ext/releases), open `FableExtMods`, and double-click **`Run-FableExt-Doctor.cmd`**. A window opens with the report. With Mod Organizer 2 the `FableExtMods` folder is inside the FableExt Diagnostics mod's folder in MO2 (right-click the mod, **Open in Explorer**).
-- **Fable Mod Manager:** open **Fix a problem** and choose **Check my setup**.
+- **Fable Mod Manager:** open **Fix a problem** and choose **Check my setup**. **Last time you played** says [why a mod didn't load](/mod-manager/fix-a-problem/#a-mod-didnt-load).
 - **Vortex:** double-click the `.cmd` file as above. The optional [Vortex diagnostics extension](/getting-started/vortex/) (not part of the launch download) adds a **Run FableExt doctor** button to the Mods toolbar.
 - **Mod Organizer 2:** problems appear in MO2's **Problems** list (the warning triangle). MO2 runs the doctor for you.
 - **Command line:** `fablex doctor`, from the game folder or with `--game-dir "<game folder>"`.

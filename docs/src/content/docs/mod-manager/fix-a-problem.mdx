@@ -1,16 +1,34 @@
 ---
 title: Fix a problem with Fable Mod Manager
-description: Check your setup, find the mod that crashes Fable (2027), and back up mod save data with Fable Mod Manager.
+description: See why a mod didn't load, find the mod that crashes Fable (2027), get help after a game update and back up mod save data with Fable Mod Manager.
 ---
 
 import { Image } from 'astro:assets';
+import conflicts from '../../../assets/mod-manager/conflicts.png';
 import crashFinder from '../../../assets/mod-manager/crash-finder.png';
+import gameSupport from '../../../assets/mod-manager/game-support.png';
+import lastSession from '../../../assets/mod-manager/last-session.png';
 
 :::caution[Early test build]
 [Fable Mod Manager](/mod-manager/) is a pre-alpha that has never run with the real game. Expect problems, and expect details on this page to change.
 :::
 
 Open **Fix a problem** in the app and start with **Check my setup**. It looks at your game, FableExt and every mod, and tells you what is wrong.
+
+## A mod didn't load
+
+After you have played, a mod that FableExt left out says **Did not load last time** in the list. Its details say why and what you can do. To see all your mods at once, choose **Last time you played** under **Fix a problem**.
+
+<Image src={lastSession} width={524} densities={[1, 2]} alt="Last time you played: four mods loaded. Winter Blades did not load because it does not work together with Summer Blades, and Winter Blades Glow needs Winter Blades." />
+
+Common reasons are:
+
+- **It doesn't work together with another mod.** FableExt keeps the one that loads first. Switch one of them off.
+- **It needs another mod that didn't load.** Look at that mod first.
+- **It needs a part of the game that FableExt doesn't know yet.** This can happen [after a game update](#fable-was-updated).
+- **It crashed the game.** FableExt leaves such a mod out until the mod, FableExt or the game is updated. To try it again as it is, switch it off and on.
+
+If the game closed too early several times, FableExt may have started without some or all mods to be safe. The window says so.
 
 ## The game crashes
 
@@ -27,11 +45,36 @@ Some of your mods are off during the tests, and a bar at the bottom of the windo
 
 ## A mod doesn't do anything
 
+- Look at **Last time you played** to see whether it loaded.
 - Restart the game. Switches and settings apply at the next start.
 - Run **Check my setup** to see whether the mod needs another mod or a newer FableExt.
-- Look at **File conflicts** to see whether another mod changes the same file.
+- Look at **File conflicts** to see whether [another mod changes the same thing](#two-mods-change-the-same-thing).
 
 Codes such as `FX-E304` are explained in the [error catalog](/reference/error-codes/).
+
+## Two mods change the same thing
+
+**File conflicts** lists the mods that are on and get in each other's way. Files are under **Conflicts**, the rest is under **Values and keys**.
+
+- **Same file or same value:** the mod that loads last wins. To use the other one, choose **Use the file from** or **Use the value from** that mod. This moves it later in the load order.
+- **Same key:** pressing it can do several things at once. Open the settings of one of the mods and choose another key, if the mod lets you. The list goes by the keys the mods come with, so a key you already changed still shows up.
+
+<Image src={conflicts} alt="File conflicts: Cheaper Potions and Fair Trade set the same price, with a button to use the other value, and Photo Tools and Quick Travel both use F6." />
+
+Changes that add up, such as two mods that each make potions a bit cheaper, are not a problem. The app only counts them.
+
+## Fable was updated
+
+A game update can move things that mods need. The app notices the new version and offers two steps:
+
+1. **Get game support…** looks for a small file from FableExt that supports the new version. Choose **Look on GitHub**. The app checks the file it finds, tells you whether it supports your version of the game, and installs it when you confirm. If there is nothing new yet, try again in a day or two. Most mods keep working in the meantime.
+2. **Check my mods** lists the mods with changes that no longer fit the game's files. FableExt skips those changes and the rest of the mod still works. Look for an update of the mod.
+
+<Image src={gameSupport} width={524} densities={[1, 2]} alt="Game support: version 4 of the game support data was found, and it supports your version of the game. Buttons to install it or close." />
+
+Both are also there later: **Settings > Updates > Game support…** and **Fix a problem > Check mods after a game update**.
+
+Checking your mods compares changes to the game's data files. It can't check scripts, DLLs, replaced files or changes to game databases. [When Fable updates](/getting-started/game-updates/) explains what FableExt does by itself.
 
 ## Back up your saves
 
