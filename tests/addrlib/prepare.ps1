@@ -60,8 +60,22 @@ try {
     Assert ((Split-Path $passed[3] -Leaf) -eq 'fable ext') 'the framework is this checkout'
     Assert ($script:code -eq 3) 'the exit code is passed on'
 
-    $passed = @(Invoke-Prepare @("$game$slash", '-NoBuild', '-Menu', "$game$slash", '-Json') | ForEach-Object { $_ })
-    Assert ($passed.Count -eq 7 -and $passed[1] -eq $game -and $passed[5] -eq $game) 'a slash at the end breaks nothing'
+    # Called from a running shell, the path arrives whole and the script has to pass it on whole.
+    $caller = Join-Path $root 'caller.ps1'
+    $line = "& '$script:prepare' '$game$slash' -NoBuild -Menu '$game$slash' -Json`nexit `$LASTEXITCODE"
+    Set-Content -LiteralPath $caller -Value $line -Encoding ascii
+    $direct = $script:prepare
+    $script:prepare = $caller
+    $passed = @(Invoke-Prepare @() | ForEach-Object { $_ })
+    $script:prepare = $direct
+    Assert ($passed.Count -eq 7 -and $passed[1] -eq $game -and $passed[5] -eq $game) "a slash at the end breaks nothing: $script:text"
+
+    # Windows PowerShell 5.1 garbles such a path when it starts another shell.
+    $passed = @(Invoke-Prepare @("$game$slash", '-NoBuild', '-Json') | ForEach-Object { $_ })
+    $whole = $passed.Count -eq 5 -and $passed[1] -eq $game
+    # The console can break the message into lines.
+    $named = $passed.Count -eq 0 -and $script:code -ne 0 -and ($script:text -replace '\s+', ' ') -match 'arrived garbled'
+    Assert ($whole -or $named) "a garbled path is named: $script:text"
 
     $passed = @(Invoke-Prepare @($game, '-NoBuild', '-Sledgehammer', $other) | ForEach-Object { $_ })
     Assert ($passed.Count -eq 4 -and $passed[0].Replace('\', '/') -like '*/other tool/*') '-Sledgehammer still wins'

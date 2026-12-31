@@ -17,6 +17,11 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# Windows PowerShell 5.1 joins a path that has a space and ends in a backslash with whatever
+# follows it, before this script starts. No Windows path has a quote in it.
+if ($Game.Contains('"')) {
+    throw "The game path arrived garbled: $Game. Leave out the backslash at its end and try again."
+}
 $framework = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "../..")).Path
 # Windows PowerShell 5.1 leaves $PSScriptRoot empty while it fills in parameter defaults.
 if (-not $Sledgehammer) { $Sledgehammer = Join-Path $framework "../sledgehammer" }
