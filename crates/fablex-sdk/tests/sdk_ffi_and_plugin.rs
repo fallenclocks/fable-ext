@@ -67,13 +67,13 @@ struct FakeHostState {
     ui_draw_cb: Option<(fablex_abi::FablexUiDrawCallbackFn, usize)>,
     menu_cb: Option<(fablex_abi::FablexMenuEventCallbackFn, usize)>,
     routine_cb: Option<(fablex_abi::FablexNpcRoutineCallbackFn, usize)>,
-    // Domain vtable pointers owned separately
-    char_vtable: FablexCharacterV0,
-    ui_vtable: FablexUiV0,
-    econ_vtable: FablexEconomyV0,
-    npc_vtable: FablexNpcSocialV0,
-    combat_vtable: FablexCombatV0,
-    world_vtable: FablexWorldV0,
+    // Boxed, because the SDK borrows them while a fake host function holds `&mut` to the state.
+    char_vtable: Box<FablexCharacterV0>,
+    ui_vtable: Box<FablexUiV0>,
+    econ_vtable: Box<FablexEconomyV0>,
+    npc_vtable: Box<FablexNpcSocialV0>,
+    combat_vtable: Box<FablexCombatV0>,
+    world_vtable: Box<FablexWorldV0>,
     // ABI 0.2 interop: name -> (invoke fn, ctx, raw vtable)
     interfaces: BTreeMap<String, (fablex_abi::FablexInterfaceInvokeFn, usize, usize)>,
     invoke_calls: usize,
@@ -91,18 +91,48 @@ enum ConfigBugMode {
     InfiniteGrowth,
 }
 
-impl FakeHostState {
-    fn new_all_domains() -> Box<Self> {
-        let mut boxed = Box::new(Self {
+/// Owns the state through the pointer that the host functions get as `host_ctx`. With a `Box` or a
+/// local instead, each use by the test would invalidate that pointer.
+struct FakeHost(*mut FakeHostState);
+
+impl FakeHost {
+    fn new(state: FakeHostState) -> Self {
+        Self(Box::into_raw(Box::new(state)))
+    }
+}
+
+impl std::ops::Deref for FakeHost {
+    type Target = FakeHostState;
+
+    fn deref(&self) -> &FakeHostState {
+        unsafe { &*self.0 }
+    }
+}
+
+impl std::ops::DerefMut for FakeHost {
+    fn deref_mut(&mut self) -> &mut FakeHostState {
+        unsafe { &mut *self.0 }
+    }
+}
+
+impl Drop for FakeHost {
+    fn drop(&mut self) {
+        drop(unsafe { Box::from_raw(self.0) });
+    }
+}
+
+impl FakeHost {
+    fn new_all_domains() -> Self {
+        let mut state = Self::new(FakeHostState {
             domains_enabled: [true; 6],
             overlay_enabled: true,
             config_toml: b"enabled = true\nspeed = 1.25\n".to_vec(),
             next_handle: 1,
-            ..Self::default()
+            ..FakeHostState::default()
         });
-        let ctx_ptr = (&mut *boxed as *mut Self).cast::<c_void>();
+        let ctx_ptr = state.0.cast::<c_void>();
 
-        boxed.char_vtable = FablexCharacterV0 {
+        *state.char_vtable = FablexCharacterV0 {
             domain_ctx: ctx_ptr,
             set_slot_mesh_override: Some(fake_set_slot_mesh_override),
             get_morph_weight: Some(fake_get_morph_weight),
@@ -110,7 +140,7 @@ impl FakeHostState {
             register_wardrobe_item: Some(fake_register_wardrobe_item),
             ..FablexCharacterV0::empty()
         };
-        boxed.ui_vtable = FablexUiV0 {
+        *state.ui_vtable = FablexUiV0 {
             domain_ctx: ctx_ptr,
             is_overlay_enabled: Some(fake_is_overlay_enabled),
             register_panel: Some(fake_register_panel),
@@ -119,7 +149,7 @@ impl FakeHostState {
             subscribe_menu_event: Some(fake_subscribe_menu_event),
             ..FablexUiV0::empty()
         };
-        boxed.econ_vtable = FablexEconomyV0 {
+        *state.econ_vtable = FablexEconomyV0 {
             domain_ctx: ctx_ptr,
             register_shop_populate_hook: Some(fake_reg_shop),
             register_price_calc_hook: Some(fake_reg_price),
@@ -127,7 +157,7 @@ impl FakeHostState {
             register_job_reward_hook: Some(fake_reg_job),
             ..FablexEconomyV0::empty()
         };
-        boxed.npc_vtable = FablexNpcSocialV0 {
+        *state.npc_vtable = FablexNpcSocialV0 {
             domain_ctx: ctx_ptr,
             get_memory_flag: Some(fake_get_mem_flag),
             set_memory_flag: Some(fake_set_mem_flag),
@@ -137,7 +167,7 @@ impl FakeHostState {
             register_relationship_hook: Some(fake_reg_relationship),
             ..FablexNpcSocialV0::empty()
         };
-        boxed.combat_vtable = FablexCombatV0 {
+        *state.combat_vtable = FablexCombatV0 {
             domain_ctx: ctx_ptr,
             register_damage_hook: Some(fake_reg_damage),
             register_spell_upgrade_hook: Some(fake_reg_spell),
@@ -146,7 +176,7 @@ impl FakeHostState {
             register_encounter_spawn_hook: Some(fake_reg_encounter),
             ..FablexCombatV0::empty()
         };
-        boxed.world_vtable = FablexWorldV0 {
+        *state.world_vtable = FablexWorldV0 {
             domain_ctx: ctx_ptr,
             get_quest_stage: Some(fake_get_quest),
             set_quest_stage: Some(fake_set_quest),
@@ -159,15 +189,15 @@ impl FakeHostState {
             ..FablexWorldV0::empty()
         };
 
-        boxed
+        state
     }
 
-    fn host_api(&mut self) -> FablexHostApi {
+    fn host_api(&self) -> FablexHostApi {
         FablexHostApi {
             struct_size: size_of::<FablexHostApi>() as u32,
             abi_major: FABLEX_ABI_MAJOR,
             abi_minor: FABLEX_ABI_MINOR,
-            host_ctx: (self as *mut Self).cast::<c_void>(),
+            host_ctx: self.0.cast::<c_void>(),
             log: Some(fake_log),
             emit_event: Some(fake_emit_event),
             subscribe_event: Some(fake_subscribe_event),
@@ -210,7 +240,9 @@ impl FakeHostState {
             input_capture: None,
         }
     }
+}
 
+impl FakeHostState {
     fn next_cb_handle(&mut self) -> FablexCallbackHandle {
         let h = self.next_handle;
         self.next_handle += 1;
@@ -543,20 +575,20 @@ unsafe extern "C" fn fake_query_domain(
     st.query_domain_calls += 1;
     match domain_id {
         FABLEX_DOMAIN_CHARACTER if st.domains_enabled[0] => {
-            (&st.char_vtable as *const FablexCharacterV0).cast()
+            (&*st.char_vtable as *const FablexCharacterV0).cast()
         }
-        FABLEX_DOMAIN_UI if st.domains_enabled[1] => (&st.ui_vtable as *const FablexUiV0).cast(),
+        FABLEX_DOMAIN_UI if st.domains_enabled[1] => (&*st.ui_vtable as *const FablexUiV0).cast(),
         FABLEX_DOMAIN_ECONOMY if st.domains_enabled[2] => {
-            (&st.econ_vtable as *const FablexEconomyV0).cast()
+            (&*st.econ_vtable as *const FablexEconomyV0).cast()
         }
         FABLEX_DOMAIN_NPC_SOCIAL if st.domains_enabled[3] => {
-            (&st.npc_vtable as *const FablexNpcSocialV0).cast()
+            (&*st.npc_vtable as *const FablexNpcSocialV0).cast()
         }
         FABLEX_DOMAIN_COMBAT if st.domains_enabled[4] => {
-            (&st.combat_vtable as *const FablexCombatV0).cast()
+            (&*st.combat_vtable as *const FablexCombatV0).cast()
         }
         FABLEX_DOMAIN_WORLD if st.domains_enabled[5] => {
-            (&st.world_vtable as *const FablexWorldV0).cast()
+            (&*st.world_vtable as *const FablexWorldV0).cast()
         }
         _ => core::ptr::null(),
     }
@@ -950,7 +982,7 @@ fn host_api_from_raw_rejects_invalid_vtable_and_negotiates_abi() {
         Err(SdkError::InvalidStructSize { .. })
     ));
 
-    let mut state = FakeHostState::new_all_domains();
+    let state = FakeHost::new_all_domains();
     let mut api = state.host_api();
 
     // Major mismatch (host 1.x on a 0.x plugin)
@@ -986,7 +1018,7 @@ fn host_api_from_raw_rejects_invalid_vtable_and_negotiates_abi() {
 
 #[test]
 fn host_api_log_events_cosave_and_bounded_config_buffer_sizing() {
-    let mut state = FakeHostState::new_all_domains();
+    let mut state = FakeHost::new_all_domains();
     let api = state.host_api();
     let host = unsafe { HostApi::from_raw_for_mod(&api, "albion_test") }.expect("host");
 
@@ -1133,7 +1165,7 @@ fn host_api_log_events_cosave_and_bounded_config_buffer_sizing() {
 
 #[test]
 fn all_six_domains_happy_path_degradation_and_strict_validation() {
-    let mut state = FakeHostState::new_all_domains();
+    let mut state = FakeHost::new_all_domains();
     let api = state.host_api();
     let host = unsafe { HostApi::from_raw_for_mod(&api, "albion_domains") }.expect("host");
 
@@ -1437,7 +1469,7 @@ mod custom_ctor_export {
 
 #[test]
 fn export_fablex_plugin_two_arg_custom_constructor_works() {
-    let mut state = FakeHostState::new_all_domains();
+    let state = FakeHost::new_all_domains();
     let api = state.host_api();
     let mut vtable = FablexPluginVTable::empty();
     let status = unsafe { custom_ctor_export::fablex_plugin_entry(&api, &mut vtable) };
@@ -1512,7 +1544,7 @@ impl FablexPlugin for LifecyclePlugin {
 
 #[test]
 fn plugin_full_lifecycle_double_unload_and_post_unload_safety() {
-    let mut state = FakeHostState::new_all_domains();
+    let state = FakeHost::new_all_domains();
     let api = state.host_api();
 
     let events = Arc::new(Mutex::new(Vec::new()));
@@ -1587,7 +1619,7 @@ fn plugin_full_lifecycle_double_unload_and_post_unload_safety() {
 
 #[test]
 fn plugin_panic_barriers_across_every_boundary() {
-    let mut state = FakeHostState::new_all_domains();
+    let state = FakeHost::new_all_domains();
     let api = state.host_api();
 
     // 1. Panic in constructor
@@ -1659,7 +1691,7 @@ fn plugin_panic_barriers_across_every_boundary() {
 
 #[test]
 fn all_six_try_query_domains_reject_v1_and_v0_0_vtables() {
-    let mut state = FakeHostState::new_all_domains();
+    let mut state = FakeHost::new_all_domains();
     // Simulate a future host serving V1.1 vtables for all 6 domains.
     let v1_1 = pack_domain_version(1, 1);
     let v1_0 = pack_domain_version(1, 0);
@@ -1871,7 +1903,7 @@ fn reentrant_on_unload_returns_err_conflict_without_deadlock() {
     ] {
         let (done_tx, done_rx) = mpsc::channel::<()>();
         let worker = thread::spawn(move || {
-            let mut state = FakeHostState::new_all_domains();
+            let state = FakeHost::new_all_domains();
             let api = state.host_api();
             let target = Arc::new(Mutex::new(None));
             let observed_status = Arc::new(Mutex::new(None));
@@ -1994,7 +2026,7 @@ fn reentrant_on_unload_returns_err_conflict_without_deadlock() {
         }
     }
 
-    let mut state = FakeHostState::new_all_domains();
+    let state = FakeHost::new_all_domains();
     let api = state.host_api();
     let entered = Arc::new(Barrier::new(2));
     let (rel_tx, rel_rx) = mpsc::channel::<()>();
@@ -2042,7 +2074,7 @@ fn reentrant_on_unload_returns_err_conflict_without_deadlock() {
 
 #[test]
 fn domain_callback_trampolines_trap_panics_and_config_file_too_large_status() {
-    let mut state = FakeHostState::new_all_domains();
+    let state = FakeHost::new_all_domains();
     let api = state.host_api();
     let host = unsafe { HostApi::from_raw_for_mod(&api, "panic_domain") }.expect("host");
     let domains = host.domains();
@@ -2153,7 +2185,7 @@ fn domain_callback_trampolines_trap_panics_and_config_file_too_large_status() {
 
 #[test]
 fn host_api_resolve_id_and_missing_optional_pointers() {
-    let mut state = FakeHostState::default();
+    let state = FakeHost::new(FakeHostState::default());
     let raw = state.host_api();
     // SAFETY: `raw` is a fully populated host table that outlives `api`.
     let api = unsafe { HostApi::from_raw_for_mod(&raw, "addr_test") }.expect("host api");
@@ -2178,7 +2210,7 @@ fn host_api_resolve_id_and_missing_optional_pointers() {
 
 #[test]
 fn interop_provide_call_and_actor_cosave_through_the_sdk() {
-    let mut state = FakeHostState::new_all_domains();
+    let state = FakeHost::new_all_domains();
     let api = state.host_api();
     let host = unsafe { HostApi::from_raw_for_mod(&api, "native_fw") }.expect("host");
 
@@ -2256,7 +2288,7 @@ fn prefix_vtable_copy_zero_fills_trailing_fields_without_reading_past_prefix() {
     #[repr(C, align(8))]
     struct PrefixOnlyBuf([u8; fablex_sdk::MIN_BASE_HOST_API_SIZE]);
 
-    let mut state = FakeHostState::new_all_domains();
+    let state = FakeHost::new_all_domains();
     let mut full = state.host_api();
     full.struct_size = fablex_sdk::MIN_BASE_HOST_API_SIZE as u32;
 

@@ -238,7 +238,7 @@ fn call_original_frame(original: usize, frame: &mut fablex_addrlib::RawCallFrame
     {
         #[allow(unsafe_code)]
         // SAFETY: `original` is the backend trampoline; non-Win64 targets only run synthetic tests.
-        let f: Fn8 = unsafe { core::mem::transmute::<usize, Fn8>(original) };
+        let f: Fn8 = unsafe { core::mem::transmute::<*const (), Fn8>(original as *const ()) };
         frame.ret_int = f(
             frame.ints[0],
             frame.ints[1],
@@ -890,8 +890,9 @@ mod tests {
 
     #[allow(unsafe_code)]
     fn call_save_detour_for_test() -> u64 {
-        let f: Fn8 =
-            unsafe { core::mem::transmute::<usize, Fn8>(detour_for(LifecycleKind::Saved)) };
+        let f: Fn8 = unsafe {
+            core::mem::transmute::<*const (), Fn8>(detour_for(LifecycleKind::Saved) as *const ())
+        };
         f(0, 0, 0, 0, 0, 0, 0, 0)
     }
 
@@ -1095,8 +1096,9 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(|_| {}));
 
         type FloatUpdateFn = extern "C" fn(usize, f32, f64) -> f64;
-        let entry: FloatUpdateFn =
-            unsafe { core::mem::transmute::<usize, FloatUpdateFn>(detour_game_update_addr()) };
+        let entry: FloatUpdateFn = unsafe {
+            core::mem::transmute::<*const (), FloatUpdateFn>(detour_game_update_addr() as *const ())
+        };
         let res = entry(10, 0.25_f32, 4.0_f64);
 
         clear_game_update();

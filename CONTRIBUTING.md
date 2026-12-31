@@ -35,6 +35,13 @@ cargo deny check licenses bans sources
 
 For docs changes, run `npm ci && npm run build` in `docs/`. Every `lua`, `json` and `toml` code block in the docs is checked against the Lua stubs and the schemas by `cargo test -p fablex-cli --test docs_code_blocks`. Mark a block that is deliberately partial with `nocheck` after the language (```` ```json nocheck ````).
 
+Every night, [`nightly.yml`](.github/workflows/nightly.yml) runs the tests around our `unsafe` code in [Miri](https://github.com/rust-lang/miri), which reports undefined behaviour and data races, and runs the [fuzz tests](fuzz/README.md). If you change `unsafe` code, you can run Miri yourself first. It needs `cargo-nextest`:
+
+```bash
+rustup toolchain install nightly --component miri,rust-src
+MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-ignore-leaks" cargo +nightly miri nextest run --lib --tests -p fablex-sdk
+```
+
 ## In-game test reports
 
 Unit tests and the WARP CI host can't show that hooks, boot, crash handling, the proxy DLL or asset loading still work inside a real game. Pull requests that change those parts need an **in-game test report** before they can merge. The "In-game test" status on the pull request says whether yours does and why.

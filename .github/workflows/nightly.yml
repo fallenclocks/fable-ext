@@ -1,0 +1,120 @@
+name: Nightly safety checks
+
+# Checks that are too slow for each pull request:
+# - Miri runs tests in an interpreter that reports undefined behaviour in `unsafe` code and data
+#   races between threads. `.config/nextest.toml` lists the tests it leaves out, and why.
+# - The fuzz targets feed random, broken data to the code that reads game files, saves, patches
+#   and ID tables.
+on:
+  schedule:
+    - cron: "23 8 * * *"
+  workflow_dispatch:
+    inputs:
+      fuzz_seconds:
+        description: Seconds to run each fuzz target
+        default: "600"
+  # A pull request that changes the checks themselves tries them, with a short fuzz run.
+  pull_request:
+    paths:
+      - .github/workflows/nightly.yml
+      - .config/nextest.toml
+      - fuzz/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  miri:
+    name: Miri
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install nightly Rust with Miri
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
+      # Another seed each night means another order of thread switches. To repeat a failure, use
+      # the seed that this step prints.
+      - name: Run the tests with unsafe code under Miri
+        env:
+          SEED: ${{ github.run_number }}
+        run: |
+          # Leaks are not checked: a callback registered outside a plugin's lifetime is kept forever
+          # on purpose, so that the game can never call freed memory.
+          export MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-ignore-leaks -Zmiri-seed=$SEED"
+          echo "MIRIFLAGS=$MIRIFLAGS"
+          cargo +nightly miri nextest run --locked --lib --tests \
+            -p fablex-abi -p fablex-sdk -p fablex-bridge-api -p forzatech-bridge -p fablex-stage
+
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [bxml_parse, cosave_decode, formats_inspect, id_table, patch_eval]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install nightly Rust
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Restore the inputs from earlier nights
+        uses: actions/cache/restore@v6
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+
+      - name: Fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+          SECONDS_EACH: ${{ github.event_name == 'pull_request' && '60' || inputs.fuzz_seconds || '600' }}
+        run: |
+          mkdir -p "fuzz/corpus/$TARGET"
+          cargo +nightly fuzz run "$TARGET" -- -max_total_time="$SECONDS_EACH" -print_final_stats=1
+
+      - name: Drop inputs that add nothing
+        if: github.event_name != 'pull_request'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo +nightly fuzz cmin "$TARGET"
+
+      - name: Keep the inputs for the next night
+        if: github.event_name != 'pull_request'
+        uses: actions/cache/save@v6
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+
+      - name: Upload the input that failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore

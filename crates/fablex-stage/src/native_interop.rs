@@ -271,7 +271,7 @@ unsafe fn ctx_ref<'a>(raw: *mut c_void) -> Option<&'a NativeHostContext> {
     if raw.is_null() {
         return None;
     }
-    // SAFETY: `host_ctx` points to the boxed `NativeHostContext` owned by the plugin manager.
+    // SAFETY: `host_ctx` points to the `NativeHostContext` owned by the plugin manager.
     Some(unsafe { &*raw.cast::<NativeHostContext>() })
 }
 

@@ -1,0 +1,42 @@
+# `cargo miri nextest run` uses this profile by itself. A normal `cargo nextest run` does not.
+#
+# Miri interprets the code, so it is about a thousand times slower and can't call SQLite, Lua,
+# `dlopen` or another process. The filter leaves out, in this order:
+#
+# 1. Tests that run other programs, such as a C compiler.
+# 2. Random save data (the nightly `cosave_decode` fuzz test covers the reader), tests that measure
+#    time, and loops that take minutes in Miri.
+# 3. In fablex-stage, every module except those with `unsafe` code that Miri can run. Add a module
+#    here when it gets `unsafe` code.
+# 4. Tests in those modules that start Lua or load a library.
+# 5. Tests whose plugin returns a `FablexStatus`. The host reads it as a plain `i32`, because a C
+#    plugin can return any number. The two are the same in the C ABI, but Miri refuses the call.
+[profile.default-miri]
+fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 5 }
+default-filter = """
+not (
+  binary(header_sync)
+
+  or binary(cosave_property)
+  or binary(vfs_scale)
+  or test(a_plugin_is_not_charged_for_another_plugin_it_calls)
+  or test(single_crossing_hot_path_is_fast)
+  or test(a_reader_never_sees_a_torn_crumb_while_writers_run)
+  or test(concurrent_writers_never_produce_torn_lines)
+  or test(fit_json_array_keeps_valid_json)
+
+  or (package(fablex-stage) and not test(/^(addressing|causal|crash_protocol|inprocess_crash|integrity_canary|lifecycle|memory|native_[a-z]+|player_message|safety_gate|timing)::/))
+
+  or test(a_table_alone_lets_a_mod_change_a_price)
+  or test(each_part_of_a_mod_only_cleans_up_its_own_registrations)
+  or test(a_plugin_reads_the_world_flags_of_its_mod)
+  or test(plugin_state_follows_the_plugin)
+  or test(load_plugin_library_error_names_missing_pe64_dependency)
+
+  or test(a_failing_or_unloaded_plugin_gives_the_input_back)
+  or test(failing_native_plugin_is_suspended_then_quarantined)
+  or test(a_suspended_plugin_gets_the_world_ready_it_missed)
+  or test(no_plugin_code_runs_while_the_plugin_is_off)
+)
+"""
