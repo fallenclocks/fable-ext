@@ -8,10 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fablex_bridge_api::VPath;
-use fablex_bxml::game_files::{GameFiles, GameFilesOptions};
+use fablex_bxml::game_files::{GameFiles, GameFilesOptions, NameMatch};
 use fablex_formats::{inspect_file, AssetInspection, SltInspection};
 use fablex_scene::{
-    check_mods_dir, CheckReport, Diagnostic, ErrorCode, GameFilesChecked, ModManifest,
+    check_mods_dir, CheckReport, Diagnostic, ErrorCode, GameFilesChecked, ModManifest, NotChecked,
     PatchDocument, SceneCheckOptions, Severity,
 };
 
@@ -730,18 +730,22 @@ pub fn open_game_files(game_dir: &Path, mods_dir: &Path) -> Result<Arc<GameFiles
         .iter()
         .filter_map(|dir| dir.canonicalize().ok())
         .collect();
-    Ok(Arc::new(GameFiles::new(
-        vec![root],
-        GameFilesOptions {
-            skip,
-            archive_index: None,
-            search_limit: GAME_SEARCH_LIMIT,
-        },
-    )))
+    Ok(Arc::new(
+        GameFiles::new(
+            vec![root],
+            GameFilesOptions {
+                skip,
+                archive_index: None,
+                search_limit: GAME_SEARCH_LIMIT,
+            },
+        )
+        .with_all_names(),
+    ))
 }
 
-/// The whole `fablex check` pipeline with every option. With `game`, patches are compared with
-/// the game's own files (`FX-W217`, `FX-W218`, [`CheckReport::game_files`]).
+/// The whole `fablex check` pipeline with every option. With `game`, patches and replacement
+/// files are compared with the game's own files (`FX-W217` to `FX-W219`,
+/// [`CheckReport::game_files`]).
 ///
 /// # Errors
 /// When a built-in schema does not compile.
@@ -867,24 +871,98 @@ pub fn run_check_pipeline_from(
 
     let ratings = outcome.report.content_ratings;
     let trust_levels = outcome.report.trust_levels;
+    let game_files = game.map(|files| {
+        let mut checked = GameFilesChecked {
+            found: outcome
+                .traces
+                .keys()
+                .filter(|target| files.has_found(target))
+                .map(|target| target.as_str().to_owned())
+                .collect(),
+            replaced: 0,
+            not_checked: outcome
+                .database_plans
+                .keys()
+                .map(|target| NotChecked {
+                    path: target.as_str().to_owned(),
+                    why: ".slt patches are only compared in the running game".to_owned(),
+                })
+                .collect(),
+        };
+        for resolved in &outcome.resolved_mods {
+            if let Some(mod_dir) = &resolved.mod_dir {
+                check_replaced_names(
+                    &resolved.mod_id,
+                    mod_dir,
+                    files,
+                    &mut checked,
+                    &mut diagnostics,
+                );
+            }
+        }
+        checked
+    });
     let mut report =
         CheckReport::from_parts(outcome.report.load_order, diagnostics, base_opts.strict)
             .with_content_ratings(ratings.iter().map(|(id, r)| (id.as_str(), *r)))
             .with_trust_levels(trust_levels.iter().map(|(id, t)| (id.as_str(), *t)));
-    report.game_files = game.map(|files| GameFilesChecked {
-        found: outcome
-            .traces
-            .keys()
-            .filter(|target| files.has_found(target))
-            .map(|target| target.as_str().to_owned())
-            .collect(),
-        not_checked: outcome
-            .database_plans
-            .keys()
-            .map(|target| target.as_str().to_owned())
-            .collect(),
-    });
+    report.game_files = game_files;
     Ok(report)
+}
+
+/// Looks up each file in the mod's `assets/` among the game's own files (`FX-W219`). A file
+/// that is new on purpose belongs in `new_assets/`, and one that replaces another mod's new file
+/// is checked elsewhere (`FX-E241`).
+fn check_replaced_names(
+    mod_id: &str,
+    mod_dir: &Path,
+    game: &GameFiles,
+    checked: &mut GameFilesChecked,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let assets = mod_dir.join("assets");
+    for file in collect_files_sorted(&assets) {
+        let Ok(relative) = file.strip_prefix(&assets) else {
+            continue;
+        };
+        if should_exclude_relative(&Path::new("assets").join(relative)) {
+            continue;
+        }
+        let Ok(path) = VPath::from_relative_path(relative) else {
+            continue; // Reported as FX-E201.
+        };
+        if fablex_scene::content::is_additive(&path) {
+            continue;
+        }
+        match game.look_up_name(&path) {
+            NameMatch::Found => checked.replaced += 1,
+            NameMatch::Unknown(why) => checked.not_checked.push(NotChecked {
+                path: path.as_str().to_owned(),
+                why,
+            }),
+            NameMatch::Missing(same_name) => {
+                let hint = if same_name.is_empty() {
+                    "Compare the path after assets/ with the game's files.".to_owned()
+                } else {
+                    format!(
+                        "The game has a file with this name at {}. Move yours to the same path in assets/.",
+                        same_name.join(" and ")
+                    )
+                };
+                diagnostics.push(
+                    Diagnostic::new(
+                        ErrorCode::FxW219,
+                        Severity::Warning,
+                        format!("'{path}' of mod '{mod_id}' replaces nothing, because the game has no file with this path"),
+                        vec![mod_id.to_owned()],
+                        "A file in assets/ is used when the game opens a file with the same path.",
+                        format!("{hint} If the file is new on purpose, put it in new_assets/ instead."),
+                    )
+                    .with_location(file.display().to_string()),
+                );
+            }
+        }
+    }
 }
 
 /// The ID table FableExt would use for these mods (the newer of `_bin/fablex-ids.json`
@@ -1530,11 +1608,19 @@ pub(crate) fn print_human_report(report: &CheckReport) {
             game.found.join(", ")
         };
         println!("Game files compared with patches: {found}");
-        if !game.not_checked.is_empty() {
-            println!(
-                "Not compared (.slt patches are only checked in the running game): {}",
-                game.not_checked.join(", ")
-            );
+        println!(
+            "Files in assets/ that replace a game file: {}",
+            game.replaced
+        );
+        let mut by_reason: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for skipped in &game.not_checked {
+            by_reason
+                .entry(&skipped.why)
+                .or_default()
+                .push(&skipped.path);
+        }
+        for (why, paths) in by_reason {
+            println!("Not compared ({why}): {}", paths.join(", "));
         }
     }
 

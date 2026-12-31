@@ -82,14 +82,16 @@ Check manifests, load order, patches (paths and value types), Lua syntax, the he
 fablex check <mods_dir> [--json] [--load-order <path>] [--game-build <ver>] [--game <game_dir>] [--strict] [--capabilities <list>] [--permute <n> [--seed <u64>]]
 ```
 
-`--game` names the folder of your installed game. Patches are then compared with the game's own files, so you find a misspelled item ID before you start the game:
+`--game` names the folder of your installed game. Patches and the files in `assets/` are then compared with the game's own files, so you find a misspelled item ID or file name before you start the game:
 
 - `FX-W217` means that the game has no usable file at the patch's `target`. The message says why.
 - `FX-W218` means that the file is there, but the patch does not fit it. The message names the operation that failed.
-- Both are warnings. Add `--strict` if they should fail the check.
-- The report lists the files it compared. With `--json` they are in `game_files.found`. `.slt` databases are in `game_files.not_checked`, because their patches are only compared in the running game.
-- The check finds files [the way the game does at start-up](/architecture/runtime-asset-serving/#where-a-patch-gets-its-original), but its search may take up to two minutes. It reads the game's folder and writes nothing to it. Encrypted files are not read.
-- Replacement files in `assets/` are not compared with the game's files.
+- `FX-W219` means that a file in `assets/` replaces nothing, because the game has no file with that path. If the game has a file with the same name in another folder, the message says where. Files in `new_assets/` are new on purpose and are not reported.
+- All three are warnings. Add `--strict` if they should fail the check.
+- The report lists the patched files it compared and counts the files that `assets/` replaces. With `--json` these are `game_files.found` and `game_files.replaced`.
+- `game_files.not_checked` lists what could not be compared, each with a `why`. This happens with `.slt` databases, whose patches are only compared in the running game. It also happens with replacement files when the game has archives without readable file names, such as `.minizip`, or no visible file of that type.
+- The check finds files [the way the game does at start-up](/architecture/runtime-asset-serving/#where-a-patch-gets-its-original), but its search may take up to two minutes. It reads the game's folder and writes nothing to it. Encrypted files are not read, but their names count.
+- For replacement files only the path is compared, not what is in them.
 
 `--capabilities` takes a comma-separated list of capability flags to treat as present, so each mod's `required_capabilities` can be checked as if the game offered them (`FX-E111` otherwise; the core's own capabilities are always included).
 

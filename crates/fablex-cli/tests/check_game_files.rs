@@ -33,7 +33,7 @@ fn put(path: &Path, bytes: impl AsRef<[u8]>) {
     fs::write(path, bytes).unwrap();
 }
 
-fn add_patch(mods: &Path, id: &str, target: &str, selector: &str) {
+fn add_manifest(mods: &Path, id: &str) {
     put(
         &mods.join(id).join("manifest.json"),
         json!({
@@ -42,6 +42,10 @@ fn add_patch(mods: &Path, id: &str, target: &str, selector: &str) {
         })
         .to_string(),
     );
+}
+
+fn add_patch(mods: &Path, id: &str, target: &str, selector: &str) {
+    add_manifest(mods, id);
     put(
         &mods.join(id).join("patches/p.patch.json"),
         json!({
@@ -125,7 +129,7 @@ fn a_selector_that_matches_nothing_in_the_game_is_found_before_the_game_starts()
     assert_eq!(findings(&report), one("FX-W218", "typo"), "{report:#}");
     assert_eq!(
         report["game_files"],
-        json!({ "found": ["Media/Data/Items.bxml"], "not_checked": [] })
+        json!({ "found": ["Media/Data/Items.bxml"], "replaced": 0, "not_checked": [] })
     );
     assert!(ok, "a warning alone does not fail the check");
     assert!(!s.check(&["--game", game, "--strict"]).1);
@@ -195,9 +199,54 @@ fn a_database_patch_is_listed_as_not_compared() {
     let report = s.check_with_game();
     assert!(findings(&report).is_empty(), "{report:#}");
     assert_eq!(
-        report["game_files"]["not_checked"],
-        json!(["Media/Data/game.slt"])
+        report["game_files"]["not_checked"][0]["path"],
+        "Media/Data/game.slt"
     );
+}
+
+#[test]
+fn a_replacement_file_the_game_does_not_have_is_reported() {
+    let s = setup();
+    put(&s.game.join("Media/Hero/coat.txt"), "game");
+    add_manifest(&s.mods, "coats");
+    let coats = s.mods.join("coats");
+    for file in [
+        "assets/media/hero/COAT.txt",
+        "assets/Media/Heroes/coat.txt",
+        "assets/Thumbs.db",
+        "assets/Media/Hero/coat.unseen",
+        "new_assets/hat.txt",
+    ] {
+        put(&coats.join(file), "mod");
+    }
+    // Replaces a file that `coats` adds.
+    add_manifest(&s.mods, "hats");
+    put(
+        &s.mods.join("hats/assets/fablex_content/coats/hat.txt"),
+        "mod",
+    );
+
+    let report = s.check_with_game();
+    let wrong: Vec<&Value> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["code"] == "FX-W219")
+        .collect();
+    assert_eq!(wrong.len(), 1, "{report:#}");
+    assert!(wrong[0]["what"].as_str().unwrap().contains("Heroes"));
+    let fix = wrong[0]["how_to_fix"].as_str().unwrap();
+    assert!(
+        fix.contains("media/hero/coat.txt") && fix.contains("new_assets/"),
+        "{fix}"
+    );
+    assert_eq!(report["game_files"]["replaced"], 1);
+    let skipped = report["game_files"]["not_checked"].as_array().unwrap();
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert_eq!(skipped[0]["path"], "Media/Hero/coat.unseen");
+
+    let (without, _) = s.check(&[]);
+    assert!(findings(&without).iter().all(|(code, _)| code != "FX-W219"));
 }
 
 #[test]
