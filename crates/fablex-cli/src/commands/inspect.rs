@@ -1,12 +1,14 @@
 //! `fablex inspect` — inspects ForzaTech binary assets, archives, archive members (`--entry`),
 //! SQLite `.slt` schemas, and applies/traces `.patch.json` provenance chains, semantic diffs
-//! (`--diff`), `--game-build` conditions, and binary preview exports (`--write-preview`) on `.bxml`.
+//! (`--diff`), `--game-build` conditions, and preview exports (`--write-preview`) on `.bxml` and
+//! `.xml`.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use fablex_bridge_api::VPath;
+use fablex_bxml::TextXml;
 use fablex_formats::{
     diff_bxml_documents, extract_zip_entry_from_file, inspect_bytes, inspect_file,
     normalize_zip_entry_path, AssetInspection, BxmlDiffEntry, BxmlDiffKind, BxmlDocument,
@@ -18,9 +20,69 @@ use fablex_scene::{
 };
 use serde::Serialize;
 
-use crate::bxml_adapter::{bxml_to_data_document, data_to_bxml_document_with_base};
+use crate::bxml_adapter::{
+    bxml_to_data_document, data_to_bxml_document, data_to_bxml_document_with_base,
+};
 use crate::cli::InspectArgs;
 use crate::commands::check::collect_mod_patch_files;
+
+/// Binary XML, or plain-text XML in the same shape.
+struct XmlFile {
+    /// Of a plain-text file, this is only for the summary and the diff.
+    bxml: BxmlDocument,
+    text: Option<TextXml>,
+    view: DataDocument,
+}
+
+impl XmlFile {
+    /// `Ok(None)` when `bytes` are not plain-text XML.
+    fn read_text(bytes: &[u8]) -> Result<Option<Self>, String> {
+        if !TextXml::is_likely(bytes) {
+            return Ok(None);
+        }
+        let text = TextXml::parse(bytes)?;
+        let view = text.to_data_document();
+        Ok(Some(Self {
+            bxml: data_to_bxml_document(&view).map_err(|e| e.to_string())?,
+            text: Some(text),
+            view,
+        }))
+    }
+
+    fn read(bytes: &[u8]) -> Result<Self, String> {
+        if let Some(text) = Self::read_text(bytes)? {
+            return Ok(text);
+        }
+        let bxml = BxmlDocument::from_bytes(bytes).map_err(|e| e.to_string())?;
+        Ok(Self {
+            view: bxml_to_data_document(&bxml).map_err(|e| e.to_string())?,
+            bxml,
+            text: None,
+        })
+    }
+
+    fn format(&self) -> &'static str {
+        if self.text.is_some() {
+            "xml"
+        } else {
+            "bxml"
+        }
+    }
+
+    /// The first words of the report for people.
+    fn label(&self, summary: &BxmlSummary) -> String {
+        if self.text.is_some() {
+            "plain text".to_owned()
+        } else {
+            format!("v{}", summary.version)
+        }
+    }
+}
+
+fn has_xml_extension(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("xml"))
+}
 
 #[derive(Debug, Serialize)]
 struct BxmlInspectPayload {
@@ -79,21 +141,39 @@ pub fn execute(args: &InspectArgs) -> Result<(), String> {
         return execute_bxml_trace(args);
     }
     if args.patches.is_some() {
-        return Err("--patches requires --trace on a .bxml file".to_owned());
+        return Err("--patches requires --trace on a .bxml or .xml file".to_owned());
     }
     if args.diff {
-        return Err("--diff requires --trace on a .bxml file".to_owned());
+        return Err("--diff requires --trace on a .bxml or .xml file".to_owned());
     }
     if args.write_preview.is_some() {
-        return Err("--write-preview requires --trace on a .bxml file".to_owned());
+        return Err("--write-preview requires --trace on a .bxml or .xml file".to_owned());
     }
     if args.game_build.is_some() {
-        return Err("--game-build requires --trace on a .bxml file".to_owned());
+        return Err("--game-build requires --trace on a .bxml or .xml file".to_owned());
     }
 
     let path = &args.file_or_archive;
     if !path.is_file() {
         return Err(format!("asset file '{}' does not exist", path.display()));
+    }
+
+    if has_xml_extension(args.entry.as_deref().map_or(path.as_path(), Path::new)) {
+        let entry = args.entry.as_deref().map(normalize_zip_entry_path);
+        let bytes = match &args.entry {
+            Some(raw) => extract_zip_entry_from_file(path, raw, DEFAULT_MAX_ZIP_ENTRY_BYTES)
+                .map_err(|e| format!("failed to extract entry '{raw}': {e}"))?,
+            None => {
+                fs::read(path).map_err(|e| format!("failed to read '{}': {e}", path.display()))?
+            }
+        };
+        let name = entry.as_deref().unwrap_or("the file");
+        let read = XmlFile::read_text(&bytes)
+            .map_err(|e| format!("failed to parse {name} in '{}': {e}", path.display()))?;
+        if let Some(file) = read {
+            let summary = file.bxml.summary(bytes.len());
+            return print_xml(args, entry, &file, summary);
+        }
     }
 
     let (entry_norm, entry_bytes, inspection) = if let Some(ref entry_raw) = args.entry {
@@ -156,24 +236,9 @@ pub fn execute(args: &InspectArgs) -> Result<(), String> {
                 None => fs::read(path)
                     .map_err(|e| format!("failed to read '{}': {e}", path.display()))?,
             };
-            let doc = BxmlDocument::from_bytes(&bytes)
+            let file = XmlFile::read(&bytes)
                 .map_err(|e| format!("failed to parse .bxml '{}': {e}", path.display()))?;
-            if args.json {
-                let payload = BxmlInspectPayload {
-                    format: "bxml",
-                    file: path.display().to_string(),
-                    entry: entry_norm,
-                    summary,
-                    document: bxml_to_data_document(&doc)
-                        .map_err(|e| format!("failed to build typed view: {e}"))?,
-                };
-                let out = serde_json::to_string_pretty(&payload)
-                    .map_err(|e| format!("failed to serialize BXML inspection JSON: {e}"))?;
-                println!("{out}");
-            } else {
-                print_bxml_human(path, entry_norm.as_deref(), &summary, &doc);
-            }
-            return Ok(());
+            return print_xml(args, entry_norm, &file, summary);
         }
         other => {
             if args.json {
@@ -186,6 +251,30 @@ pub fn execute(args: &InspectArgs) -> Result<(), String> {
         }
     }
 
+    Ok(())
+}
+
+fn print_xml(
+    args: &InspectArgs,
+    entry: Option<String>,
+    file: &XmlFile,
+    summary: BxmlSummary,
+) -> Result<(), String> {
+    let path = &args.file_or_archive;
+    if !args.json {
+        print_bxml_human(path, entry.as_deref(), &summary, file);
+        return Ok(());
+    }
+    let payload = BxmlInspectPayload {
+        format: file.format(),
+        file: path.display().to_string(),
+        entry,
+        summary,
+        document: file.view.clone(),
+    };
+    let out = serde_json::to_string_pretty(&payload)
+        .map_err(|e| format!("failed to serialize BXML inspection JSON: {e}"))?;
+    println!("{out}");
     Ok(())
 }
 
@@ -216,15 +305,20 @@ fn execute_bxml_trace(args: &InspectArgs) -> Result<(), String> {
         (None, path.clone(), raw)
     };
 
-    let bxml_doc = BxmlDocument::from_bytes(&bytes).map_err(|e| match entry_norm {
-        Some(ref entry) => format!(
-            "failed to parse .bxml entry '{entry}' in '{}': {e}",
-            path.display()
-        ),
-        None => format!("failed to parse .bxml '{}': {e}", path.display()),
+    let base = XmlFile::read(&bytes).map_err(|e| {
+        let kind = if has_xml_extension(&match_path) {
+            ".xml"
+        } else {
+            ".bxml"
+        };
+        match entry_norm {
+            Some(ref entry) => format!(
+                "failed to parse {kind} entry '{entry}' in '{}': {e}",
+                path.display()
+            ),
+            None => format!("failed to parse {kind} '{}': {e}", path.display()),
+        }
     })?;
-    let base_data_doc = bxml_to_data_document(&bxml_doc)
-        .map_err(|e| format!("failed to convert .bxml to DataDocument: {e}"))?;
 
     let mut load_order_ids = Vec::new();
     let mut diagnostics = Vec::new();
@@ -335,21 +429,25 @@ fn execute_bxml_trace(args: &InspectArgs) -> Result<(), String> {
     let loaded_set: BTreeSet<String> = load_order_ids.iter().cloned().collect();
     let apply_res = PatchEngine::apply_to_document(
         &resolved_vpath,
-        &base_data_doc,
+        &base.view,
         &matching_patches,
         &loaded_set,
         args.game_build.as_deref(),
     );
     diagnostics.extend(apply_res.diagnostics);
 
-    let patched_data_doc = apply_res.document.unwrap_or(base_data_doc);
-    let patched_bxml = data_to_bxml_document_with_base(&patched_data_doc, Some(&bxml_doc))
+    let patched_data_doc = apply_res.document.unwrap_or_else(|| base.view.clone());
+    let layout = base.text.is_none().then_some(&base.bxml);
+    let patched_bxml = data_to_bxml_document_with_base(&patched_data_doc, layout)
         .map_err(|e| format!("failed to convert patched DataDocument back to BXML: {e}"))?;
     let diff_entries = args
         .diff
-        .then(|| diff_bxml_documents(&bxml_doc, &patched_bxml));
+        .then(|| diff_bxml_documents(&base.bxml, &patched_bxml));
 
-    let encoded_bytes_res = patched_bxml.to_bytes();
+    let encoded_bytes_res = match &base.text {
+        Some(text) => text.patched(&patched_data_doc),
+        None => patched_bxml.to_bytes().map_err(|e| e.to_string()),
+    };
     let encoded_len = encoded_bytes_res
         .as_ref()
         .map(Vec::len)
@@ -361,11 +459,12 @@ fn execute_bxml_trace(args: &InspectArgs) -> Result<(), String> {
     if !has_errors {
         if let Some(ref out_path) = args.write_preview {
             let encoded_bytes = encoded_bytes_res
-                .map_err(|e| format!("failed to serialize patched .bxml preview: {e}"))?;
-            let round_trip = BxmlDocument::from_bytes(&encoded_bytes)
-                .map_err(|e| format!("patched .bxml preview round-trip decode failed: {e}"))?;
-            if round_trip != patched_bxml {
-                return Err("patched .bxml preview round-trip verification mismatch".to_owned());
+                .map_err(|e| format!("failed to serialize the patched preview: {e}"))?;
+            let round_trip = XmlFile::read(&encoded_bytes)
+                .map_err(|e| format!("patched preview round-trip decode failed: {e}"))?;
+            // Text has no types, so "2.50" set by a patch reads back as the number 2.5.
+            if base.text.is_none() && round_trip.bxml != patched_bxml {
+                return Err("patched preview round-trip verification mismatch".to_owned());
             }
             if let Some(parent) = out_path.parent() {
                 if !parent.as_os_str().is_empty() {
@@ -379,7 +478,7 @@ fn execute_bxml_trace(args: &InspectArgs) -> Result<(), String> {
             }
             fs::write(out_path, &encoded_bytes).map_err(|e| {
                 format!(
-                    "failed to write patched .bxml preview '{}': {e}",
+                    "failed to write patched preview '{}': {e}",
                     out_path.display()
                 )
             })?;
@@ -388,7 +487,7 @@ fn execute_bxml_trace(args: &InspectArgs) -> Result<(), String> {
 
     if args.json {
         let payload = BxmlTracePayload {
-            format: "bxml",
+            format: base.format(),
             file: path.display().to_string(),
             entry: entry_norm,
             target: resolved_vpath.as_str().to_owned(),
@@ -403,12 +502,13 @@ fn execute_bxml_trace(args: &InspectArgs) -> Result<(), String> {
             .map_err(|e| format!("failed to serialize trace JSON: {e}"))?;
         println!("{out}");
     } else {
+        let kind = base.format().to_uppercase();
+        let label = base.label(&summary);
         if let Some(ref entry) = entry_norm {
             println!(
-                "BXML: {}!{} (v{}, root=<{}>, nodes={}, attrs={}, depth={})",
+                "{kind}: {}!{} ({label}, root=<{}>, nodes={}, attrs={}, depth={})",
                 path.display(),
                 entry,
-                summary.version,
                 summary.root_tag,
                 summary.node_count,
                 summary.attribute_count,
@@ -416,9 +516,8 @@ fn execute_bxml_trace(args: &InspectArgs) -> Result<(), String> {
             );
         } else {
             println!(
-                "BXML: {} (v{}, root=<{}>, nodes={}, attrs={}, depth={})",
+                "{kind}: {} ({label}, root=<{}>, nodes={}, attrs={}, depth={})",
                 path.display(),
-                summary.version,
                 summary.root_tag,
                 summary.node_count,
                 summary.attribute_count,
@@ -440,7 +539,7 @@ fn execute_bxml_trace(args: &InspectArgs) -> Result<(), String> {
         if !has_errors {
             if let Some(ref out_path) = args.write_preview {
                 println!(
-                    "Wrote patched BXML preview ({encoded_len} bytes) -> {}",
+                    "Wrote patched {kind} preview ({encoded_len} bytes) -> {}",
                     out_path.display()
                 );
             }
@@ -536,10 +635,11 @@ fn format_bxml_value_compact(val: &str) -> String {
     fablex_scene::TypedValue::infer_from_attr_string(val).display_compact()
 }
 
-fn print_bxml_human(path: &Path, entry: Option<&str>, summary: &BxmlSummary, doc: &BxmlDocument) {
+fn print_bxml_human(path: &Path, entry: Option<&str>, summary: &BxmlSummary, file: &XmlFile) {
     println!(
-        "Format: BXML (v{}, {} bytes)\nRoot: <{}>\nNodes: {}, Attributes: {}, Max depth: {}",
-        summary.version,
+        "Format: {} ({}, {} bytes)\nRoot: <{}>\nNodes: {}, Attributes: {}, Max depth: {}",
+        file.format().to_uppercase(),
+        file.label(summary),
         summary.total_bytes,
         summary.root_tag,
         summary.node_count,
@@ -551,7 +651,7 @@ fn print_bxml_human(path: &Path, entry: Option<&str>, summary: &BxmlSummary, doc
     } else {
         println!("File: {}", path.display());
     }
-    print_bxml_node_tree(&doc.root, 0);
+    print_bxml_node_tree(&file.bxml.root, 0);
 }
 
 fn print_bxml_node_tree(node: &fablex_formats::BxmlNode, indent: usize) {

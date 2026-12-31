@@ -57,7 +57,7 @@ fn run() {
     for runtime in ["sledgehammer", "fablex"] {
         // Off by default: the patch does nothing and nothing is searched.
         let log = start(&mods, runtime, "");
-        assert!(log.contains("only change .bxml and .str"), "{log}");
+        assert!(log.contains("only change .bxml, .xml and .str"), "{log}");
         assert!(!log.contains("fablex-database"), "{log}");
         assert_eq!(cost(&open()), 100);
         shutdown_runtime();
@@ -74,7 +74,7 @@ fn run() {
 
         let early = open();
         let log = start(&mods, runtime, on);
-        assert!(!log.contains("only change .bxml and .str"), "{log}");
+        assert!(!log.contains("only change .bxml, .xml and .str"), "{log}");
         if cfg!(all(windows, target_arch = "x86_64")) {
             assert_eq!(cost(&early), 250, "{log}");
             let game = open();

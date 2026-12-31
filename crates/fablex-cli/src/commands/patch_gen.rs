@@ -1,5 +1,5 @@
 //! `fablex patch-gen` — synthesizes attribute-keyed, zero-`[N]`, schema-validated `.patch.json`
-//! files from a `(base, edited)` pair of `.bxml`, `.str`, or JSON `DataDocument` files.
+//! files from a `(base, edited)` pair of `.bxml`, `.xml`, `.str`, or JSON `DataDocument` files.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use fablex_bxml::{
     synthesize_bxml_patch, synthesize_data_patch, synthesize_str_patch, NumericDiffMode,
-    PatchGenOptions, PatchGenOutcome,
+    PatchGenOptions, PatchGenOutcome, TextXml,
 };
 use fablex_formats::{detect_format, AssetFormat, BxmlDocument, StrTable};
 use fablex_scene::{DataDocument, PatchDocument};
@@ -190,6 +190,17 @@ fn synthesize_from_pair(
     let base_fmt = detect_format(base_bytes, base_ext);
     let edited_fmt = detect_format(edited_bytes, edited_ext);
 
+    if TextXml::is_likely(base_bytes) && TextXml::is_likely(edited_bytes) {
+        let read = |path: &Path, bytes: &[u8]| {
+            TextXml::parse(bytes)
+                .map(|xml| xml.to_data_document())
+                .map_err(|e| format!("failed parsing .xml '{}': {e}", path.display()))
+        };
+        let base = read(base_path, base_bytes)?;
+        let edited = read(edited_path, edited_bytes)?;
+        return synthesize_data_patch(&base, &edited, opts).map_err(|e| e.to_string());
+    }
+
     match (base_fmt, edited_fmt) {
         (AssetFormat::Bxml, AssetFormat::Bxml) => {
             let b = BxmlDocument::from_bytes(base_bytes)
@@ -231,7 +242,7 @@ fn synthesize_from_pair(
             synthesize_data_patch(&b, &e, opts).map_err(|e| e.to_string())
         }
         _ => Err(format!(
-            "unsupported or mismatched input formats for patch-gen: base='{}' ({base_fmt:?}), edited='{}' ({edited_fmt:?}); provide a pair of .bxml, .str, or DataDocument .json files",
+            "unsupported or mismatched input formats for patch-gen: base='{}' ({base_fmt:?}), edited='{}' ({edited_fmt:?}); provide a pair of .bxml, .xml, .str, or DataDocument .json files",
             base_path.display(),
             edited_path.display()
         )),

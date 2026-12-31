@@ -233,6 +233,22 @@ pub struct DataNode {
     /// Ordered child elements.
     #[serde(default)]
     pub children: Vec<DataNode>,
+    /// The element of the source file this node was read from.
+    #[serde(skip)]
+    pub origin: NodeOrigin,
+}
+
+/// Which element of its source file a [`DataNode`] was read from. A node that a patch adds has
+/// none. Writers use it to keep what the tree does not show, such as comments.
+///
+/// It is not part of the data: any two origins compare equal.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NodeOrigin(pub Option<usize>);
+
+impl PartialEq for NodeOrigin {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl DataNode {
@@ -243,6 +259,7 @@ impl DataNode {
             tag: tag.into(),
             attributes: BTreeMap::new(),
             children: Vec::new(),
+            origin: NodeOrigin::default(),
         }
     }
 
@@ -793,6 +810,7 @@ pub fn data_node_from_patch_json(raw: &serde_json::Value) -> Result<DataNode, St
         tag: tag.to_owned(),
         attributes,
         children,
+        origin: NodeOrigin::default(),
     })
 }
 

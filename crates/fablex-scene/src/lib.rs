@@ -61,8 +61,8 @@ pub use content_ids::{
 pub use data_doc::{
     apply_add, apply_clamp, apply_multiply, attr_map_from_patch_json, coerce_json_value,
     data_node_from_patch_json, is_numeric_or_vec3_json, is_scalar_or_vec3_json, is_valid_ident,
-    parse_numeric_operand, CoercionError, DataDocument, DataNode, NumericOperand, TypedValue,
-    ValueType,
+    parse_numeric_operand, CoercionError, DataDocument, DataNode, NodeOrigin, NumericOperand,
+    TypedValue, ValueType,
 };
 pub use default_config::{ensure_default_fablex_toml, DEFAULT_FABLEX_TOML};
 pub use diagnostics::{

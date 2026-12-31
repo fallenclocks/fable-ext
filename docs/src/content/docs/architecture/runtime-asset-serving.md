@@ -119,7 +119,7 @@ File hooks run on the game's streaming threads, so they must be cheap and must n
   `\??\` prefixes are ignored.
 - **Re-entrancy.** `TL_IN_HOOK` stops a redirected open from being redirected again, which also
   keeps MO2's USVFS working.
-- **Pre-materialized data.** Patched `.bxml`, binary `.xml` and `.str` files are written to `_runtime/cache/` at boot, as
+- **Pre-materialized data.** Patched `.bxml`, `.xml` and `.str` files are written to `_runtime/cache/` at boot, as
   real `.bxml`, before streaming starts. Nothing is merged inside a hook.
 
 ## How we know a replacement was used

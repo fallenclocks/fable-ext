@@ -81,12 +81,14 @@ fn perf_gate_patch_engine_1000_ops_on_500_nodes() {
             tag: "Item".to_owned(),
             attributes: attrs,
             children: Vec::new(),
+            origin: Default::default(),
         });
     }
     let base_doc = DataDocument::new(DataNode {
         tag: "Economy".to_owned(),
         attributes: BTreeMap::new(),
         children,
+        origin: Default::default(),
     });
     let target = VPath::new("Media/Data/Economy.bxml").unwrap();
 

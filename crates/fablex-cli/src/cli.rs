@@ -97,7 +97,7 @@ pub enum Commands {
     /// Compile, unpack, inspect, and lint `.dds` <-> ForzaTech `.swatchbin` / `.pb` textures.
     #[cfg(feature = "full-dev")]
     Texture(TextureArgs),
-    /// Synthesize an attribute-keyed `.patch.json` diff from `(base, edited)` `.bxml` or `.str` files.
+    /// Synthesize an attribute-keyed `.patch.json` diff from `(base, edited)` `.bxml`, `.xml` or `.str` files.
     #[cfg(feature = "full-dev")]
     PatchGen(PatchGenArgs),
     /// Dependency-aware DAG load-order & crash bisector (`start`, `good`, `bad`, `status`, `reset`, `run`).
@@ -463,9 +463,9 @@ pub enum PatchNumericMode {
 /// Arguments for `fablex patch-gen`.
 #[derive(Debug, Clone, Args)]
 pub struct PatchGenArgs {
-    /// Base `.bxml`, `.str`, or `DataDocument` `.json` file.
+    /// Base `.bxml`, `.xml`, `.str`, or `DataDocument` `.json` file.
     pub base: PathBuf,
-    /// Edited `.bxml`, `.str`, or `DataDocument` `.json` file.
+    /// Edited `.bxml`, `.xml`, `.str`, or `DataDocument` `.json` file.
     pub edited: PathBuf,
     /// Target virtual path written into `PatchDocument.target` (inferred from `assets/<rel>` if omitted).
     #[arg(long, value_name = "VPATH")]
@@ -1065,22 +1065,22 @@ pub struct CheckArgs {
 /// Arguments for `fablex inspect`.
 #[derive(Debug, Clone, Args)]
 pub struct InspectArgs {
-    /// Path to a ForzaTech asset, archive, `.slt` SQLite database, or `.bxml` file.
+    /// Path to a ForzaTech asset, archive, `.slt` SQLite database, or `.bxml` or `.xml` file.
     pub file_or_archive: PathBuf,
     /// Extract and inspect (or `--trace`) a member path inside a `.zip` archive in memory.
     #[arg(long, value_name = "ARCHIVE_PATH")]
     pub entry: Option<String>,
-    /// Trace patch application and per-node provenance transformations on a `.bxml` file.
+    /// Trace patch application and per-node provenance transformations on a `.bxml` or `.xml` file.
     #[arg(long)]
     pub trace: bool,
     /// Mods directory containing `<mod_id>/patches/*.patch.json` to apply during `--trace`.
     #[arg(long, value_name = "MODS_DIR")]
     pub patches: Option<PathBuf>,
-    /// Compute and display semantic before→after `.bxml` diff (requires `--trace`).
+    /// Compute and display semantic before→after diff (requires `--trace`).
     #[arg(long)]
     pub diff: bool,
-    /// Serialize and round-trip verify patched `.bxml` preview to an output file (requires `--trace`).
-    #[arg(long, value_name = "OUT_BXML")]
+    /// Serialize and round-trip verify the patched file to an output file (requires `--trace`).
+    #[arg(long, value_name = "OUT")]
     pub write_preview: Option<PathBuf>,
     /// Active Fable game build version or Steam BuildID for `when.build_gte` and `game_build_range` (requires `--trace`).
     #[arg(long, value_name = "VER")]

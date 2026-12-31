@@ -259,9 +259,20 @@ fn find_shows_where_a_known_name_is() {
     assert!(ok);
     assert!(out.contains("Not found"), "{out}");
 
-    // A game can have thousands of files that cannot be read, such as plain-text XML.
+    // Plain-text XML, with the name in an attribute or between two tags.
+    put(
+        &s.game.join("Ui/Names.xml"),
+        b"<Names>\r\n <N id='007 agent'/><N>agent &amp; co</N></Names>",
+    );
+    let (ok, out, _) = s.run(&["--find", "agent"]);
+    assert!(ok);
+    for expected in ["007 agent", "agent & co", "_text"] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+
+    // A game can have thousands of files that cannot be read, such as encrypted ones.
     for i in 0..30 {
-        put(&s.game.join(format!("Ui/{i}.xml")), b"<Ui/>");
+        put(&s.game.join(format!("Ui/{i}.xml")), b"\x9E\x02");
     }
     let (ok, out, _) = s.run(&["--find", "tough"]);
     assert!(ok);

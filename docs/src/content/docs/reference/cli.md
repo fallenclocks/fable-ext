@@ -123,19 +123,19 @@ See [Character data](/reference/character-data/#why-does-this-actor-look-like-th
 
 ## `fablex inspect`
 
-Look inside the game's binary files, including files in a `.zip` archive, and see what patches do to a `.bxml` file:
+Look inside the game's binary files, including files in a `.zip` archive, and see what patches do to a `.bxml` or `.xml` file:
 
 ```bash
-fablex inspect <file_or_archive> [--entry <ARCHIVE_PATH>] [--trace] [--patches <mods_dir>] [--diff] [--write-preview <OUT_BXML>] [--game-build <VER>] [--json]
+fablex inspect <file_or_archive> [--entry <ARCHIVE_PATH>] [--trace] [--patches <mods_dir>] [--diff] [--write-preview <OUT>] [--game-build <VER>] [--json]
 ```
 
 Supported flags:
 
 - `--entry <ARCHIVE_PATH>`: inspect (or `--trace`) one file inside a `.zip` archive, in memory. Store, Deflate and Forza LZX (method `21`, `XMemCompress` framing) entries are decoded. For encrypted entries (method `22`, TransformIT in Forza Horizon 5) you get a message that says so. FableExt ships no keys and only reads those files at runtime, after the game has decrypted them.
-- `--trace`: show which mod changed each value in a `.bxml` file or archive entry, step by step (`base -> mod_a(*1.2) -> mod_b(+10)`).
+- `--trace`: show which mod changed each value in a `.bxml` or `.xml` file or archive entry, step by step (`base -> mod_a(*1.2) -> mod_b(+10)`).
 - `--patches <MODS_DIR>`: the folder to load `<mod_id>/patches/*.patch.json` from during `--trace`.
-- `--diff`: show what changed between the original and the patched `.bxml` (requires `--trace`).
-- `--write-preview <OUT_BXML>`: save the patched `.bxml` and read it back to check it. Nothing is written if the trace has errors (requires `--trace`).
+- `--diff`: show what changed between the original and the patched file (requires `--trace`).
+- `--write-preview <OUT>`: save the patched file and read it back to check it. Nothing is written if the trace has errors (requires `--trace`).
 - `--game-build <VER>`: apply `when.build_gte` and `game_build_range` conditions as if on this Steam build or version (requires `--trace`).
 - `--json`: print JSON on stdout.
 
@@ -162,6 +162,7 @@ Supported `fablex-formats` containers and tables:
 - `.swatchbin` / `.pb` (`TXCB` / `TXCH` DXGI texture metadata)
 - `.materialbin` / `.shaderbin` (`Grub`, `MATL`/`MATI`, `DXBC`, `SHDR`/`DXIL`)
 - `.bxml` (ForzaTech binary XML, shown as the typed patch view; see [Binary XML format](/reference/bxml-format/); `--trace` / `--diff` / `--write-preview`)
+- `.xml` (binary XML or plain text, with the same options as `.bxml`; see [XML files in plain text](/cookbook/tier1-patches-and-assets/#xml-files-in-plain-text))
 - `.str` (`FSTR` / `LSBL` / `LSB2` localization tables, and the tables of Forza Horizon 6)
 - `.zip` / `.minizip` (ZIP64, Forza LZX method `21` decoding, encrypted method `22` detection, `PGZP` streams)
 - `.slt` / SQLite 3 (schema inspector with clean TFIT-encryption detection)
@@ -227,7 +228,7 @@ Edit a copy of a game table and let `fablex` write the [patch](/cookbook/tier1-p
 fablex patch-gen <base.bxml> <edited.bxml> --target Media/Data/Items.bxml -o patches/items.patch.json
 ```
 
-- Both files can be `.bxml`, `.str` or a JSON data document. Without `-o` the patch is printed.
+- Both files can be `.bxml`, `.xml`, `.str` or a JSON data document. Without `-o` the patch is printed.
 - `--numeric set|add|multiply` chooses how changed numbers are written (default `set`). `add` and `multiply` combine with other mods' changes; `set` overrides them.
 - `--weak` writes `set_if_default`, `--prefer-upsert` writes `upsert` for new entries, and `--exclusive` marks the patch as exclusive.
 - It refuses edits that only change the order of entries.
@@ -689,7 +690,7 @@ Nobody can know where Fable keeps its names before it is out, so for now you hav
 - The names belong to the game, so don't publish that file. Git ignores its folder and `fablex pack` leaves it out.
 - Items and stats are suggested as FableExt IDs. `HealthPotion` in the game's files becomes `fable:health_potion`, and the suggestion also shows the game's own spelling. Quests and character templates keep the game's spelling. IDs of other mods don't get a warning.
 - A suggested name exists in the game's files, but that doesn't mean FableExt can already use it. `fablex.inventory.known_items()` lists the items that work.
-- It reads `.bxml`, binary `.xml` and `.str` files and unencrypted `.slt` databases, also inside `.zip` archives. It can't read XML files in plain text yet. It never decrypts anything and never writes to the game folder.
+- It reads `.bxml`, `.xml` and `.str` files and unencrypted `.slt` databases, also inside `.zip` archives. It never decrypts anything and never writes to the game folder.
 - It exits with `1` and keeps the old file if it finds no names.
 
 A rules file says where to look:
@@ -707,7 +708,7 @@ A rules file says where to look:
 
 - `kind` is `item`, `stat`, `quest` or `template` (the kind of character, as in `ev.template`).
 - `file` is the end of the path, and `*` stands for any text. A `.zip` archive counts as a folder with the same name.
-- `tag` and `attribute` are for `.bxml` and `.xml` files, `table` and `column` for `.slt` databases. Leave them all out for the keys of a `.str` file.
+- `tag` and `attribute` are for `.bxml` and `.xml` files, and the attribute `_text` is the text between two tags. Use `table` and `column` for `.slt` databases. Leave them all out for the keys of a `.str` file.
 - `prefix` keeps only the names that start with it. Item and stat IDs leave it out.
 
 To write a rule, look for a name you know with `--find "health potion"`. It shows each file, tag and attribute (or table and column) that holds the text.

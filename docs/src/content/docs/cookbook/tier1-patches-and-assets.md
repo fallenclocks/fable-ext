@@ -32,7 +32,7 @@ Set `"tiers": { "assets": true }` in `manifest.json`. If your mod breaks when an
 
 ## Change values with a patch (`patches/*.patch.json`)
 
-A patch can change a file that another mod ships, or one of the game's own `.bxml`, binary `.xml` and `.str` files. For how FableExt finds the game's file, see [Where a patch gets its original](/architecture/runtime-asset-serving/#where-a-patch-gets-its-original). If a patch does nothing, the log says why: `FX-W217` when there is no usable original, `FX-W218` when the patch does not fit the game's current file. You can see both without starting the game: `fablex check . --game "<game folder>"`. Values in a `.slt` database can be patched too when the player switches on [`[database] live_patches`](/architecture/runtime-asset-serving/#patching-a-database-the-game-has-open).
+A patch can change a file that another mod ships, or one of the game's own `.bxml`, `.xml` and `.str` files. For how FableExt finds the game's file, see [Where a patch gets its original](/architecture/runtime-asset-serving/#where-a-patch-gets-its-original). If a patch does nothing, the log says why: `FX-W217` when there is no usable original, `FX-W218` when the patch does not fit the game's current file. You can see both without starting the game: `fablex check . --game "<game folder>"`. Values in a `.slt` database can be patched too when the player switches on [`[database] live_patches`](/architecture/runtime-asset-serving/#patching-a-database-the-game-has-open).
 
 The `path` names the entry by its ID, as in `Items/Weapon[@id='sword_iron']`. You can't say "the third weapon" (`Items/Weapon[3]`), because a game update that adds a weapon would make it a different one:
 
@@ -74,6 +74,34 @@ The `path` names the entry by its ID, as in `Items/Weapon[@id='sword_iron']`. Yo
   ]
 }
 ```
+
+### XML files in plain text
+
+The game's `.xml` files can hold binary XML or plain text. You write the same patch for both. In a plain-text file, some values can stand between two tags instead of in an attribute. Use `@_text` for those:
+
+```xml
+<Items>
+    <Weapon id="sword_iron" base_damage="20">
+        <Price>120</Price>
+    </Weapon>
+</Items>
+```
+
+```json
+{
+  "op": "multiply",
+  "path": "Items/Weapon[@id='sword_iron']/Price/@_text",
+  "value": 2
+}
+```
+
+FableExt changes only that value. Comments, spacing and everything else in the file stay as they were.
+
+A few things in a plain-text file can't be patched:
+
+- A name with a colon in it, such as `ui:Button`.
+- Text that shares its element with other elements, or that a comment splits in two.
+- A file with a mistake in it, such as a missing end tag, or with its own `<!ENTITY>` declarations. The log gives the reason and the line (`FX-W217`).
 
 ### What a patch can do
 

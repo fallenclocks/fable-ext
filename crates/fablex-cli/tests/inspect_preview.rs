@@ -589,3 +589,59 @@ fn inspect_forza_lzx_entries_decode_and_encrypted_entries_fail_cleanly() {
     let payload: serde_json::Value = serde_json::from_slice(&ok.stdout).expect("json");
     assert_eq!(payload["summary"]["root_tag"], "Items");
 }
+
+#[test]
+fn plain_text_xml_is_inspected_patched_and_compared() {
+    let tmp = TempDir::new().expect("tempdir");
+    let base = "<Shop>\r\n  <!-- weapons -->\r\n  <Item id=\"bow\" price=\"2.50\"/>\r\n</Shop>\r\n";
+    let edited = base.replace("2.50", "4");
+    let (file, changed) = (tmp.path().join("Shop.xml"), tmp.path().join("Edited.xml"));
+    fs::write(&file, base).unwrap();
+    fs::write(&changed, &edited).unwrap();
+    let mods = tmp.path().join("mods");
+    write_mod(
+        &mods,
+        "shop_mod",
+        serde_json::json!({}),
+        serde_json::json!({}),
+    );
+    let run = |args: &[&std::ffi::OsStr]| {
+        let out = Command::new(fablex_exe()).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    let patch = mods.join("shop_mod/patches/patch.patch.json");
+    run(&[
+        "patch-gen".as_ref(),
+        file.as_ref(),
+        changed.as_ref(),
+        "--target=Data/Shop.xml".as_ref(),
+        "--out".as_ref(),
+        patch.as_ref(),
+    ]);
+
+    let shown = run(&["inspect".as_ref(), file.as_ref()]);
+    assert!(shown.contains("Format: XML (plain text, "), "{shown}");
+
+    let preview = tmp.path().join("Preview.xml");
+    let traced = run(&[
+        "inspect".as_ref(),
+        file.as_ref(),
+        "--trace".as_ref(),
+        "--patches".as_ref(),
+        mods.as_ref(),
+        "--diff".as_ref(),
+        "--json".as_ref(),
+        "--write-preview".as_ref(),
+        preview.as_ref(),
+    ]);
+    let report: serde_json::Value = serde_json::from_str(&traced).unwrap();
+    assert_eq!(report["format"], "xml");
+    assert_eq!(report["diff"][0]["after"]["value"], 4);
+    assert_eq!(fs::read_to_string(&preview).unwrap(), edited);
+}

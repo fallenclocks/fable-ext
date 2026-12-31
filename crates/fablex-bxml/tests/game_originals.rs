@@ -156,7 +156,7 @@ fn a_named_text_table_takes_no_new_keys() {
 }
 
 #[test]
-fn a_binary_xml_is_patched_and_a_text_one_is_left_alone() {
+fn an_xml_file_is_patched_in_the_form_it_has() {
     let tmp = tempfile::tempdir().unwrap();
     let change = json!([add("Prices/@cost", 5)]);
     patch(tmp.path(), "mod_a", "p.patch.json", on(COSTS, &change));
@@ -165,9 +165,68 @@ fn a_binary_xml_is_patched_and_a_text_one_is_left_alone() {
     let table = bxml_to_data_document(&BxmlDocument::from_bytes(bytes).unwrap()).unwrap();
     assert_eq!(table.root.attributes["cost"], TypedValue::I32(105));
 
-    let outcome = check(tmp.path(), Some(b"<Prices cost=\"100\"/>".to_vec()));
-    assert_eq!(with_code(&outcome, ErrorCode::FxW217).len(), 1);
+    let text = b"\r\n<Prices tax='1.50' cost='100' /> <!-- gold -->\r\n";
+    let outcome = check(tmp.path(), Some(text.to_vec()));
+    assert!(outcome.report.diagnostics.is_empty());
+    assert_eq!(
+        outcome.patched_originals[&VPath::new(COSTS).unwrap()],
+        b"\r\n<Prices tax='1.50' cost='105' /> <!-- gold -->\r\n"
+    );
+
+    // A patch that changes nothing leaves the game's file alone.
+    patch(
+        tmp.path(),
+        "mod_a",
+        "p.patch.json",
+        on(COSTS, &json!([add("Prices/@cost", 0)])),
+    );
+    let outcome = check(tmp.path(), Some(text.to_vec()));
     assert!(outcome.patched_originals.is_empty());
+}
+
+#[test]
+fn a_text_xml_that_is_not_well_formed_is_left_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let change = json!([add("Prices/@cost", 5)]);
+    patch(tmp.path(), "mod_a", "p.patch.json", on(COSTS, &change));
+    let outcome = check(tmp.path(), Some(b"<Prices cost='1'>\n<Tax>".to_vec()));
+    let without = with_code(&outcome, ErrorCode::FxW217);
+    assert_eq!(without.len(), 1);
+    assert!(
+        without[0].what.contains("line 2: <Tax> has no end tag"),
+        "{}",
+        without[0].what
+    );
+    assert!(outcome.report.ok && outcome.patched_originals.is_empty());
+
+    let outcome = check(tmp.path(), Some(b"\x9E\x02<A/>".to_vec()));
+    let encrypted = with_code(&outcome, ErrorCode::FxW217);
+    assert!(encrypted[0].what.contains("may be encrypted"));
+}
+
+#[test]
+fn a_mods_own_text_xml_is_patched_by_later_mods() {
+    let tmp = tempfile::tempdir().unwrap();
+    let change = json!([add("Prices/Cost/@_text", 5)]);
+    patch(tmp.path(), "mod_b", "p.patch.json", on(COSTS, &change));
+    let asset = tmp.path().join("mod_a/assets").join(COSTS);
+    // Any patch gives mod_a its manifest.
+    patch(
+        tmp.path(),
+        "mod_a",
+        "q.patch.json",
+        json!({ "operations": change }),
+    );
+    fs::remove_file(tmp.path().join("mod_a/patches/q.patch.json")).unwrap();
+    fs::create_dir_all(asset.parent().unwrap()).unwrap();
+    fs::write(asset, "<Prices><Cost>10</Cost></Prices>").unwrap();
+    let outcome = check(tmp.path(), None);
+    assert!(outcome.report.ok, "{:?}", outcome.report.diagnostics);
+    let layer = outcome.vfs.resolve(&VPath::new(COSTS).unwrap()).unwrap();
+    let fablex_bridge_api::OverrideSource::InMemory { bytes, .. } = &layer.source else {
+        panic!("not patched: {:?}", layer.source);
+    };
+    assert_eq!(&bytes[..], b"<Prices><Cost>15</Cost></Prices>");
 }
 
 #[test]

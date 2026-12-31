@@ -205,13 +205,14 @@ mod tests {
             &timings,
             "a",
             || "event x".to_owned(),
-            || std::thread::sleep(Duration::from_millis(6)),
+            // Far above the first call: a busy machine, or Miri, can stretch that one by several ms.
+            || std::thread::sleep(Duration::from_millis(100)),
         );
         assert!(finish_frame(&timings, SLOW).is_empty());
         let map = timings.lock().unwrap();
         let a = &map["a"];
-        assert!(a.last_ms >= 8.0, "{a:?}");
-        assert!(a.slowest_call_ms >= 6.0, "{a:?}");
+        assert!(a.last_ms >= 102.0, "{a:?}");
+        assert!(a.slowest_call_ms >= 100.0, "{a:?}");
         assert!(a.slowest_call_ms < a.last_ms, "{a:?}");
         assert_eq!(a.slowest_call, "event x");
         assert_eq!(a.frames, 1);

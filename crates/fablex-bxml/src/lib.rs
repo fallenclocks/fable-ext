@@ -16,18 +16,20 @@ use std::collections::{BTreeMap, HashMap};
 use fablex_formats::bxml::BxmlAttribute;
 use fablex_formats::{BxmlDocument, BxmlNode, FormatError};
 use fablex_scene::check::{AuthoredBase, BaseFile};
-use fablex_scene::{DataDocument, DataNode, TypedValue};
+use fablex_scene::{DataDocument, DataNode, NodeOrigin, TypedValue};
 
 pub mod game_files;
 pub mod patch_gen;
 pub mod slt_target;
 pub mod str_target;
+pub mod text_xml;
 pub use patch_gen::{
     synthesize_bxml_patch, synthesize_data_patch, synthesize_str_patch, NumericDiffMode,
     PatchGenError, PatchGenOptions, PatchGenOutcome,
 };
 pub use slt_target::patch_plan_to_slt_plan;
 pub use str_target::StrTableTarget;
+pub use text_xml::TextXml;
 
 /// Checks mod-authored BXML layers with the same codec for the CLI and runtime.
 #[must_use]
@@ -50,15 +52,15 @@ pub fn check_mods_dir_with_discovery(
         opts,
         |target, file| {
             let lower = target.to_ascii_lowercase();
-            // Forza Horizon 6 gives its binary XML the extension .xml.
-            let (kind, decode): (_, Decoder) =
-                if lower.ends_with(".bxml") || lower.ends_with(".xml") {
-                    ("BXML", decode_bxml_asset)
-                } else if lower.ends_with(".str") {
-                    ("STR", decode_str_asset)
-                } else {
-                    return None;
-                };
+            let (kind, decode): (_, Decoder) = if lower.ends_with(".bxml") {
+                ("BXML", decode_bxml_asset)
+            } else if lower.ends_with(".xml") {
+                ("XML", decode_xml_asset)
+            } else if lower.ends_with(".str") {
+                ("STR", decode_str_asset)
+            } else {
+                return None;
+            };
             Some(match file {
                 BaseFile::Mod(path) => {
                     read_regular_mod_asset(mods_dir, path, kind).and_then(|bytes| decode(&bytes))
@@ -118,16 +120,25 @@ fn read_regular_mod_asset(
     Ok(bytes)
 }
 
-/// Whether the first character after a byte order mark and spaces is `<`.
-fn is_text_xml(bytes: &[u8]) -> bool {
-    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    text.trim_ascii_start().starts_with(b"<")
+/// Forza Horizon 6 has both kinds of XML under the extension `.xml`.
+fn decode_xml_asset(bytes: &[u8]) -> Result<AuthoredBase, String> {
+    if bytes.starts_with(&fablex_formats::bxml::BXML_MAGIC) {
+        return decode_bxml_asset(bytes);
+    }
+    if !TextXml::is_likely(bytes) {
+        return Err("it holds neither XML text nor binary XML, so it may be encrypted".to_owned());
+    }
+    let base = TextXml::parse(bytes)?;
+    Ok(AuthoredBase {
+        document: base.to_data_document(),
+        encode: Box::new(move |doc| base.patched(doc)),
+    })
 }
 
 fn decode_bxml_asset(bytes: &[u8]) -> Result<AuthoredBase, String> {
-    if !bytes.starts_with(&fablex_formats::bxml::BXML_MAGIC) && is_text_xml(bytes) {
+    if TextXml::is_likely(bytes) {
         return Err(
-            "it is plain XML text, and only binary XML can be patched. Replace the whole file"
+            "it is plain XML text, and a .bxml file must hold binary XML. Replace the whole file"
                 .to_owned(),
         );
     }
@@ -351,6 +362,7 @@ fn bxml_node_to_data_node(root: &BxmlNode) -> DataNode {
             tag: done.source.tag.clone(),
             attributes,
             children: done.built_children,
+            origin: NodeOrigin::default(),
         };
         match stack.last_mut() {
             Some(parent) => parent.built_children.push(built),
