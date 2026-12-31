@@ -19,6 +19,14 @@ cargo +nightly fuzz run patch_eval -- -max_total_time=60
 cargo +nightly fuzz run id_table -- -max_total_time=60
 ```
 
+The nightly workflow (`.github/workflows/nightly.yml`) runs each target for 10 minutes and keeps
+the inputs it learned from for the next night. When one fails, download the `fuzz-<target>`
+artifact from that run and replay the input:
+
+```bash
+cargo +nightly fuzz run <target> path/to/crash-file
+```
+
 Shorter tests of the same kind, with fixed seeds, run on stable Rust in normal CI with `cargo test --workspace`:
 - `crates/fablex-formats/tests/fuzz_parsers.rs`
 - `crates/fablex-addrlib/tests/gameplay_recipes.rs`

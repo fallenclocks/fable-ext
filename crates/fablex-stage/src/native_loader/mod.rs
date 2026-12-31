@@ -151,8 +151,10 @@ pub use crate::timing::NativeTickStats;
 #[derive(Debug, Default)]
 pub struct NativePluginManager {
     plugins: Vec<LoadedNativePlugin>,
-    host_ctx: Option<Box<NativeHostContext>>,
-    host_api: Option<Box<FablexHostApi>>,
+    // Plugins keep pointers to both. They are in an `Arc` because moving a `Box`, as each move of
+    // this manager does, invalidates the pointers taken from it before (Rust's aliasing rules).
+    host_ctx: Option<Arc<NativeHostContext>>,
+    host_api: Option<Arc<FablexHostApi>>,
     supervisor_policy: Mutex<SupervisorPolicy>,
     /// Shared per-mod worst supervisor state snapshot (`Quarantined > Suspended > Running`)
     /// so the F10 Mod Status panel can reflect live native plugin health without locking the runtime.
@@ -175,13 +177,15 @@ impl NativePluginManager {
         host_ctx.interop_state.bind_current_thread();
         let timings = host_ctx.interop_state.timings();
         let shared_states = host_ctx.interop_state.gate().states();
-        let mut ctx_box = Box::new(host_ctx);
-        let ctx_ptr: *mut NativeHostContext = &mut *ctx_box;
-        let host_api = Box::new(FablexHostApi {
+        let host_ctx = Arc::new(host_ctx);
+        // The table is never written after this, so plugin threads may read it.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let host_api = Arc::new(FablexHostApi {
             struct_size: core::mem::size_of::<FablexHostApi>() as u32,
             abi_major: FABLEX_ABI_MAJOR,
             abi_minor: FABLEX_ABI_MINOR,
-            host_ctx: ctx_ptr.cast(),
+            // The host functions only read through it: `NativeHostContext` locks what changes.
+            host_ctx: Arc::as_ptr(&host_ctx).cast_mut().cast(),
             log: Some(host_log),
             emit_event: Some(host_emit_event),
             subscribe_event: Some(host_subscribe_event),
@@ -225,7 +229,7 @@ impl NativePluginManager {
         });
         Self {
             plugins: Vec::new(),
-            host_ctx: Some(ctx_box),
+            host_ctx: Some(host_ctx),
             host_api: Some(host_api),
             supervisor_policy: Mutex::new(SupervisorPolicy::default()),
             shared_states,
@@ -457,7 +461,7 @@ impl NativePluginManager {
         let Some(ref host_api) = self.host_api else {
             return Err("native host API uninitialized".to_string());
         };
-        let host_ptr: *const FablexHostApi = &**host_api;
+        let host_ptr: *const FablexHostApi = Arc::as_ptr(host_api);
 
         type EntryFn =
             unsafe extern "C" fn(*const FablexHostApi, *mut FablexPluginVTable) -> FablexStatus;
@@ -1254,7 +1258,7 @@ unsafe fn host_ctx_ref<'a>(raw: *mut c_void) -> Option<&'a NativeHostContext> {
     if raw.is_null() {
         return None;
     }
-    // SAFETY: `host_ctx` points to a boxed `NativeHostContext` alive for `NativePluginManager`.
+    // SAFETY: `host_ctx` points to the `NativeHostContext` that stays alive for `NativePluginManager`.
     Some(unsafe { &*raw.cast::<NativeHostContext>() })
 }
 

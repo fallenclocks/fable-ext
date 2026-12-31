@@ -28,7 +28,7 @@ unsafe fn with_mod(
         if host_ctx.is_null() {
             return FablexStatus::ErrInvalidArg;
         }
-        // SAFETY: `host_ctx` points to the boxed `NativeHostContext` owned by the plugin manager.
+        // SAFETY: `host_ctx` points to the `NativeHostContext` owned by the plugin manager.
         let ctx = unsafe { &*host_ctx.cast::<NativeHostContext>() };
         if let Err(st) = ctx.interop_state.check_frame_thread() {
             return st;

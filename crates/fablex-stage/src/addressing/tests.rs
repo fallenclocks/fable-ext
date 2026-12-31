@@ -82,7 +82,7 @@ impl RecordingBackend {
             type Fn4 = extern "C" fn(u64, u64, u64, u64) -> u64;
             let detour = self.raw_detour(target).expect("detour recorded");
             // SAFETY: `detour` is a live W^X x64 stub pointing to `fablex_script_hook_entry`.
-            let f: Fn4 = unsafe { core::mem::transmute::<usize, Fn4>(detour) };
+            let f: Fn4 = unsafe { core::mem::transmute::<*const (), Fn4>(detour as *const ()) };
             f(a, b, c, d)
         }
         #[cfg(not(all(windows, target_arch = "x86_64")))]
@@ -97,7 +97,7 @@ impl RecordingBackend {
             frame.ints[3] = d;
             dispatch_slot_with_frame(slot, &mut frame, &|orig, cf| {
                 // SAFETY: Test targets have the `Fn4` signature.
-                let f: Fn4 = unsafe { core::mem::transmute::<usize, Fn4>(orig) };
+                let f: Fn4 = unsafe { core::mem::transmute::<*const (), Fn4>(orig as *const ()) };
                 cf.ret_int = f(cf.ints[0], cf.ints[1], cf.ints[2], cf.ints[3]);
             });
             frame.ret_int
@@ -466,7 +466,7 @@ fn x64_register_preserving_thunk_handles_floats_six_args_and_f64_return() {
         .unwrap()
         .handle;
     let dmg_fn: extern "C" fn(u64, f32) -> f32 =
-        unsafe { core::mem::transmute(backend.raw_detour(t_dmg as usize).unwrap()) };
+        unsafe { core::mem::transmute(backend.raw_detour(t_dmg as usize).unwrap() as *const ()) };
     assert!((dmg_fn(0x1234_0005, 42.5) - 47.5).abs() < 1e-5);
     host.unhook("pass_mod", h_pass).unwrap();
 
@@ -486,7 +486,7 @@ fn x64_register_preserving_thunk_handles_floats_six_args_and_f64_return() {
         .unwrap()
         .handle;
     let dmg_fn: extern "C" fn(u64, f32) -> f32 =
-        unsafe { core::mem::transmute(backend.raw_detour(t_dmg as usize).unwrap()) };
+        unsafe { core::mem::transmute(backend.raw_detour(t_dmg as usize).unwrap() as *const ()) };
     // 50.0 * 0.5 + 5.0 = 30.0
     assert!((dmg_fn(0xABCD_0005, 50.0) - 30.0).abs() < 1e-5);
     host.unhook("half_dmg", h_half).unwrap();
@@ -520,7 +520,7 @@ fn x64_register_preserving_thunk_handles_floats_six_args_and_f64_return() {
         .unwrap()
         .handle;
     let six_fn: extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64 =
-        unsafe { core::mem::transmute(backend.raw_detour(t_six as usize).unwrap()) };
+        unsafe { core::mem::transmute(backend.raw_detour(t_six as usize).unwrap() as *const ()) };
     // (1, 2, 3, 4, 5+1, 6+2) -> 864321
     assert_eq!(six_fn(1, 2, 3, 4, 5, 6), 864_321);
     host.unhook("six_mod", h_six).unwrap();
@@ -547,7 +547,7 @@ fn x64_register_preserving_thunk_handles_floats_six_args_and_f64_return() {
         .unwrap()
         .handle;
     let f64_fn: extern "C" fn(u64, f64) -> f64 =
-        unsafe { core::mem::transmute(backend.raw_detour(t_f64 as usize).unwrap()) };
+        unsafe { core::mem::transmute(backend.raw_detour(t_f64 as usize).unwrap() as *const ()) };
     // 10 * 2.5 + 0.75 = 25.75
     assert!((f64_fn(10, 2.5) - 25.75).abs() < 1e-9);
     host.unhook("f64_mod", h_f64).unwrap();
