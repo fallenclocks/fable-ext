@@ -7,7 +7,6 @@ pub mod dxgi_classify;
 pub mod frame;
 pub mod game_folder;
 pub mod multiplexer;
-pub mod original_files;
 #[cfg(windows)]
 pub mod overlay_fonts;
 #[cfg(windows)]

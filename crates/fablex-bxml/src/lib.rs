@@ -18,6 +18,7 @@ use fablex_formats::{BxmlDocument, BxmlNode, FormatError};
 use fablex_scene::check::{AuthoredBase, BaseFile};
 use fablex_scene::{DataDocument, DataNode, TypedValue};
 
+pub mod game_files;
 pub mod patch_gen;
 pub mod slt_target;
 pub mod str_target;

@@ -32,7 +32,7 @@ Set `"tiers": { "assets": true }` in `manifest.json`. If your mod breaks when an
 
 ## Change values with a patch (`patches/*.patch.json`)
 
-A patch can change a file that another mod ships, or one of the game's own `.bxml`, binary `.xml` and `.str` files. For how FableExt finds the game's file, see [Where a patch gets its original](/architecture/runtime-asset-serving/#where-a-patch-gets-its-original). If a patch does nothing, the log says why: `FX-W217` when there is no usable original, `FX-W218` when the patch does not fit the game's current file. Values in a `.slt` database can be patched too when the player switches on [`[database] live_patches`](/architecture/runtime-asset-serving/#patching-a-database-the-game-has-open).
+A patch can change a file that another mod ships, or one of the game's own `.bxml`, binary `.xml` and `.str` files. For how FableExt finds the game's file, see [Where a patch gets its original](/architecture/runtime-asset-serving/#where-a-patch-gets-its-original). If a patch does nothing, the log says why: `FX-W217` when there is no usable original, `FX-W218` when the patch does not fit the game's current file. You can see both without starting the game: `fablex check . --game "<game folder>"`. Values in a `.slt` database can be patched too when the player switches on [`[database] live_patches`](/architecture/runtime-asset-serving/#patching-a-database-the-game-has-open).
 
 The `path` names the entry by its ID, as in `Items/Weapon[@id='sword_iron']`. You can't say "the third weapon" (`Items/Weapon[3]`), because a game update that adds a weapon would make it a different one:
 

@@ -4,12 +4,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use fablex_bridge_api::VPath;
+use fablex_bxml::game_files::{GameFiles, GameFilesOptions};
 use fablex_formats::{inspect_file, AssetInspection, SltInspection};
 use fablex_scene::{
-    check_mods_dir, CheckReport, Diagnostic, ErrorCode, ModManifest, PatchDocument,
-    SceneCheckOptions, Severity,
+    check_mods_dir, CheckReport, Diagnostic, ErrorCode, GameFilesChecked, ModManifest,
+    PatchDocument, SceneCheckOptions, Severity,
 };
 
 use crate::cli::CheckArgs;
@@ -259,12 +262,22 @@ pub fn execute(args: &CheckArgs) -> Result<bool, String> {
         return run_explain_template(args, template);
     }
     let capabilities = args.capabilities.as_deref().map(parse_capability_list);
-    let mut report = run_check_pipeline_with(
+    let game = args
+        .game
+        .as_deref()
+        .map(|dir| open_game_files(dir, &args.mods_dir))
+        .transpose()?;
+    let mut report = run_check_pipeline_from(
         &args.mods_dir,
-        args.load_order.as_deref(),
-        args.game_build.as_deref(),
-        args.strict,
-        capabilities.clone(),
+        &SceneCheckOptions {
+            load_order_path: args.load_order.clone(),
+            game_build: args.game_build.clone(),
+            available_capabilities: capabilities.clone(),
+            strict: args.strict,
+            pipeline_winners: load_pipeline_winners(&args.mods_dir),
+            ..SceneCheckOptions::default()
+        },
+        game.as_ref(),
     )?;
 
     if let Some(perm_count) = args.permute.filter(|&n| n > 0) {
@@ -282,9 +295,11 @@ pub fn execute(args: &CheckArgs) -> Result<bool, String> {
             all_diags.extend(perm_diags);
             let ratings = report.content_ratings;
             let trust_levels = report.trust_levels;
+            let game_files = report.game_files;
             report = CheckReport::from_parts(report.load_order, all_diags, args.strict)
                 .with_content_ratings(ratings.iter().map(|(id, r)| (id.as_str(), *r)))
                 .with_trust_levels(trust_levels.iter().map(|(id, t)| (id.as_str(), *t)));
+            report.game_files = game_files;
         }
     }
 
@@ -595,7 +610,7 @@ pub fn run_check_permutations(
 }
 
 /// Reads `[pipelines.winners]` from `<mods_dir>/_config/fablex.toml` if present.
-fn load_pipeline_winners(mods_dir: &Path) -> BTreeMap<String, String> {
+pub(crate) fn load_pipeline_winners(mods_dir: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let cfg_path = mods_dir.join("_config").join("fablex.toml");
     let Ok(raw) = fs::read_to_string(&cfg_path) else {
@@ -665,6 +680,7 @@ pub fn run_check_pipeline_with(
             pipeline_winners: load_pipeline_winners(mods_dir),
             ..SceneCheckOptions::default()
         },
+        None,
     )
 }
 
@@ -685,15 +701,69 @@ pub fn run_player_check_pipeline(
             pipeline_winners: load_pipeline_winners(mods_dir),
             ..SceneCheckOptions::default()
         },
+        None,
     )
 }
 
-fn run_check_pipeline_from(
+/// How long [`open_game_files`] lets the search of the game's folder take. Nobody waits for a
+/// game to start here, so this is longer than the runtime's limit.
+const GAME_SEARCH_LIMIT: Duration = Duration::from_secs(120);
+
+/// The game's own files below `game_dir`, for [`run_check_pipeline_from`]. Finds them as the
+/// runtime does. Reads only: it writes neither to the game's folder nor to `mods_dir`.
+///
+/// Keep the result to check again without a second search.
+///
+/// # Errors
+/// When `game_dir` is not a folder.
+pub fn open_game_files(game_dir: &Path, mods_dir: &Path) -> Result<Arc<GameFiles>, String> {
+    let real = |dir: &Path| {
+        dir.canonicalize()
+            .map_err(|e| format!("cannot open the game folder {}: {e}", dir.display()))
+    };
+    let root = real(game_dir)?;
+    if !root.is_dir() {
+        return Err(format!("{} is not a folder", game_dir.display()));
+    }
+    // The checked mods can lie in the game's folder outside FableExtMods.
+    let skip = [root.join("FableExtMods"), mods_dir.to_owned()]
+        .iter()
+        .filter_map(|dir| dir.canonicalize().ok())
+        .collect();
+    Ok(Arc::new(GameFiles::new(
+        vec![root],
+        GameFilesOptions {
+            skip,
+            archive_index: None,
+            search_limit: GAME_SEARCH_LIMIT,
+        },
+    )))
+}
+
+/// The whole `fablex check` pipeline with every option. With `game`, patches are compared with
+/// the game's own files (`FX-W217`, `FX-W218`, [`CheckReport::game_files`]).
+///
+/// # Errors
+/// When a built-in schema does not compile.
+pub fn run_check_pipeline_from(
     mods_dir: &Path,
     base_opts: &SceneCheckOptions,
+    game: Option<&Arc<GameFiles>>,
 ) -> Result<CheckReport, String> {
     let schemas = SchemaSuite::compile()?;
 
+    let with_game;
+    let base_opts = if let Some(files) = game {
+        with_game = SceneCheckOptions {
+            originals: Some(files.clone()),
+            // Plans the patches of `.slt` databases instead of calling them unpatchable.
+            live_databases: true,
+            ..base_opts.clone()
+        };
+        &with_game
+    } else {
+        base_opts
+    };
     let outcome = fablex_bxml::check_mods_dir(mods_dir, base_opts);
 
     let mut diagnostics = outcome.report.diagnostics;
@@ -797,11 +867,24 @@ fn run_check_pipeline_from(
 
     let ratings = outcome.report.content_ratings;
     let trust_levels = outcome.report.trust_levels;
-    Ok(
+    let mut report =
         CheckReport::from_parts(outcome.report.load_order, diagnostics, base_opts.strict)
             .with_content_ratings(ratings.iter().map(|(id, r)| (id.as_str(), *r)))
-            .with_trust_levels(trust_levels.iter().map(|(id, t)| (id.as_str(), *t))),
-    )
+            .with_trust_levels(trust_levels.iter().map(|(id, t)| (id.as_str(), *t)));
+    report.game_files = game.map(|files| GameFilesChecked {
+        found: outcome
+            .traces
+            .keys()
+            .filter(|target| files.has_found(target))
+            .map(|target| target.as_str().to_owned())
+            .collect(),
+        not_checked: outcome
+            .database_plans
+            .keys()
+            .map(|target| target.as_str().to_owned())
+            .collect(),
+    });
+    Ok(report)
 }
 
 /// The ID table FableExt would use for these mods (the newer of `_bin/fablex-ids.json`
@@ -1438,6 +1521,21 @@ pub(crate) fn print_human_report(report: &CheckReport) {
         println!("  why: {}", diag.why);
         println!("  fix: {}", diag.how_to_fix);
         println!("  more: fablex explain {}", diag.code.as_str());
+    }
+
+    if let Some(game) = &report.game_files {
+        let found = if game.found.is_empty() {
+            "none".to_owned()
+        } else {
+            game.found.join(", ")
+        };
+        println!("Game files compared with patches: {found}");
+        if !game.not_checked.is_empty() {
+            println!(
+                "Not compared (.slt patches are only checked in the running game): {}",
+                game.not_checked.join(", ")
+            );
+        }
     }
 
     println!(

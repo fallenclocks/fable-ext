@@ -570,8 +570,10 @@ dependencies = [
  "fablex-bridge-api",
  "fablex-formats",
  "fablex-scene",
+ "serde",
  "serde_json",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]
