@@ -33,6 +33,8 @@ pub mod mcp;
 #[cfg(feature = "full-dev")]
 pub mod mesh;
 #[cfg(feature = "full-dev")]
+pub mod names;
+#[cfg(feature = "full-dev")]
 pub mod new;
 #[cfg(feature = "full-dev")]
 pub mod observations;

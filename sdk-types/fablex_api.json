@@ -561,7 +561,7 @@
       "params": [
         {
           "name": "item_id",
-          "type": "string",
+          "type": "FablexItemId",
           "optional": false,
           "description": ""
         }
@@ -1372,7 +1372,7 @@
       "params": [
         {
           "name": "quest_id",
-          "type": "string",
+          "type": "FablexQuestId",
           "optional": false,
           "description": ""
         },
@@ -1393,7 +1393,7 @@
       "params": [
         {
           "name": "quest_id",
-          "type": "string",
+          "type": "FablexQuestId",
           "optional": false,
           "description": ""
         }
@@ -2500,7 +2500,7 @@
       "params": [
         {
           "name": "item_id",
-          "type": "string",
+          "type": "FablexItemId",
           "optional": false,
           "description": ""
         },
@@ -2527,7 +2527,7 @@
       "params": [
         {
           "name": "item_id",
-          "type": "string",
+          "type": "FablexItemId",
           "optional": false,
           "description": ""
         },
@@ -2554,7 +2554,7 @@
       "params": [
         {
           "name": "item_id",
-          "type": "string",
+          "type": "FablexItemId",
           "optional": false,
           "description": ""
         }
@@ -2610,7 +2610,7 @@
       "params": [
         {
           "name": "stat_id",
-          "type": "string",
+          "type": "FablexStatId",
           "optional": false,
           "description": ""
         }
@@ -2631,7 +2631,7 @@
       "params": [
         {
           "name": "stat_id",
-          "type": "string",
+          "type": "FablexStatId",
           "optional": false,
           "description": ""
         },
@@ -3143,7 +3143,7 @@
       "params": [
         {
           "name": "item_id",
-          "type": "string",
+          "type": "FablexItemId",
           "optional": false,
           "description": ""
         },
@@ -3170,7 +3170,7 @@
       "params": [
         {
           "name": "stat_id",
-          "type": "string",
+          "type": "FablexStatId",
           "optional": false,
           "description": ""
         },
@@ -3535,7 +3535,7 @@
       "fields": [
         {
           "name": "templates",
-          "type": "string[]",
+          "type": "FablexTemplateId[]",
           "optional": true,
           "description": "the actor's template is one of these"
         },
@@ -3577,7 +3577,7 @@
         },
         {
           "name": "template",
-          "type": "string",
+          "type": "FablexTemplateId",
           "optional": false,
           "description": ""
         }
@@ -3607,7 +3607,7 @@
         },
         {
           "name": "template",
-          "type": "string",
+          "type": "FablexTemplateId",
           "optional": false,
           "description": ""
         },
@@ -4117,7 +4117,7 @@
       "fields": [
         {
           "name": "quest_id",
-          "type": "string",
+          "type": "FablexQuestId",
           "optional": false,
           "description": ""
         },
@@ -5670,6 +5670,26 @@
     }
   ],
   "aliases": [
+    {
+      "name": "FablexItemId",
+      "type": "string",
+      "values": []
+    },
+    {
+      "name": "FablexStatId",
+      "type": "string",
+      "values": []
+    },
+    {
+      "name": "FablexQuestId",
+      "type": "string",
+      "values": []
+    },
+    {
+      "name": "FablexTemplateId",
+      "type": "string",
+      "values": []
+    },
     {
       "name": "FablexJsonScalar",
       "type": "nil|boolean|integer|number|string",

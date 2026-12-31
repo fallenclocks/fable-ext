@@ -187,6 +187,10 @@ pub const CATALOG: &[CodeHelp] = &[
         "The game's file does not look the way this patch expects, often because the game was updated. FableExt skipped that patch. The rest of the mod still works.",
         ["Check the mod's Nexus page for an update.", REPORT],
         "The log line names the first operation that failed. Compare the selector and value with the game's current file, or set `\"on_missing\": \"skip\"` for optional operations."),
+    help!("FX-W219", Author, "A mod's file replaces nothing in the game",
+        "The mod ships a file for a path that the game does not have, so the game never uses it. The rest of the mod still works.",
+        ["Check the mod's Nexus page for an update.", REPORT],
+        "Compare the path after `assets/` with the game's files. The path must match to the end, but letter case does not matter. A file that is new on purpose belongs in `new_assets/`."),
     // FX-E22x-E23x: mesh lint (fablex check / fablex mesh check).
     help!("FX-E220", Author, "A mod's mesh is rigged to bones the character does not have",
         "Parts of that mesh would follow the wrong bone or none, so it can stretch or stay behind when the character moves.",

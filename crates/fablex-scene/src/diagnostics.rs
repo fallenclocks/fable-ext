@@ -111,6 +111,8 @@ pub enum ErrorCode {
     FxW217,
     /// A patch does not fit the game's own file, so it is skipped.
     FxW218,
+    /// A file in `assets/` has no counterpart in the game, so it replaces nothing.
+    FxW219,
     /// A vertex is skinned to a bone the skeleton lacks.
     FxE220,
     /// A vertex of a skinned mesh has no bone influence.
@@ -210,7 +212,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// All locked `FX-E*` diagnostic codes in canonical ascending order.
-    pub const ALL: [Self; 72] = [
+    pub const ALL: [Self; 73] = [
         Self::FxE101,
         Self::FxE102,
         Self::FxE103,
@@ -236,6 +238,7 @@ impl ErrorCode {
         Self::FxE216,
         Self::FxW217,
         Self::FxW218,
+        Self::FxW219,
         Self::FxE220,
         Self::FxE221,
         Self::FxE222,
@@ -314,6 +317,7 @@ impl ErrorCode {
             Self::FxE216 => "FX-E216",
             Self::FxW217 => "FX-W217",
             Self::FxW218 => "FX-W218",
+            Self::FxW219 => "FX-W219",
             Self::FxE220 => "FX-E220",
             Self::FxE221 => "FX-E221",
             Self::FxE222 => "FX-E222",
@@ -393,6 +397,7 @@ impl ErrorCode {
             | Self::FxE216
             | Self::FxW217
             | Self::FxW218
+            | Self::FxW219
             | Self::FxE220
             | Self::FxE221
             | Self::FxE222
@@ -450,6 +455,7 @@ impl ErrorCode {
             Self::FxE205 | Self::FxE310 | Self::FxI251 | Self::FxI613 => Severity::Info,
             Self::FxW217
             | Self::FxW218
+            | Self::FxW219
             | Self::FxW243
             | Self::FxW244
             | Self::FxW250
@@ -550,6 +556,7 @@ impl ErrorCode {
             Self::FxE216 => "Patch targets a subtree removed by an earlier mod",
             Self::FxW217 => "Patch has no original file to change",
             Self::FxW218 => "Patch does not fit the game's own file and was skipped",
+            Self::FxW219 => "Replacement file matches no file of the game",
             Self::FxE220 => "Mesh vertex skinned to a bone missing from the target skeleton",
             Self::FxE221 => "Skinned mesh vertex has no bone influence",
             Self::FxE222 => "Too many bone influences on a mesh vertex",
@@ -667,6 +674,7 @@ impl FromStr for ErrorCode {
             "FX-E216" => Ok(Self::FxE216),
             "FX-W217" => Ok(Self::FxW217),
             "FX-W218" => Ok(Self::FxW218),
+            "FX-W219" => Ok(Self::FxW219),
             "FX-E220" => Ok(Self::FxE220),
             "FX-E221" => Ok(Self::FxE221),
             "FX-E222" => Ok(Self::FxE222),
@@ -916,13 +924,25 @@ pub struct CheckReport {
     pub game_files: Option<GameFilesChecked>,
 }
 
-/// The patch targets of a check against an installed game, in [`CheckReport::game_files`].
+/// What was compared in a check against an installed game, in [`CheckReport::game_files`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameFilesChecked {
-    /// Targets that the game has a file for. A patch that does not fit it has an `FX-W218`.
+    /// Patch targets that the game has a file for. A patch that does not fit it has an
+    /// `FX-W218`.
     pub found: Vec<String>,
-    /// `.slt` databases. Their patches are only compared with the database in the running game.
-    pub not_checked: Vec<String>,
+    /// How many files in the mods' `assets/` folders replace one of the game's files.
+    pub replaced: usize,
+    /// What could not be compared.
+    pub not_checked: Vec<NotChecked>,
+}
+
+/// A patch target or a file in `assets/`, in [`GameFilesChecked::not_checked`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotChecked {
+    /// Its path in the game.
+    pub path: String,
+    /// The reason, for the mod's author.
+    pub why: String,
 }
 
 /// Why a mod does not load, in [`CheckReport::switched_off`].

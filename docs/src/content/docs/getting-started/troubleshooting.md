@@ -304,6 +304,15 @@ The game's file does not look the way this patch expects, often because the game
 
 *For the mod's author:* The log line names the first operation that failed. Compare the selector and value with the game's current file, or set `"on_missing": "skip"` for optional operations.
 
+### `FX-W219`: A mod's file replaces nothing in the game
+
+The mod ships a file for a path that the game does not have, so the game never uses it. The rest of the mod still works.
+
+1. Check the mod's Nexus page for an update.
+2. If that does not help, send FableExtMods/_runtime/logs/fablex.jsonl (and the newest crash_report_*.zip, if the game crashed) to the mod's author on its Nexus page.
+
+*For the mod's author:* Compare the path after `assets/` with the game's files. The path must match to the end, but letter case does not matter. A file that is new on purpose belongs in `new_assets/`.
+
 ### `FX-E220`: A mod's mesh is rigged to bones the character does not have
 
 Parts of that mesh would follow the wrong bone or none, so it can stretch or stay behind when the character moves.

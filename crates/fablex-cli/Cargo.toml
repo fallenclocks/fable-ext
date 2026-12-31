@@ -63,6 +63,7 @@ fablex-bridge-api = { path = "../fablex-bridge-api", features = ["mock"] }
 fablex-stage.workspace = true
 lzxc.workspace = true
 sledgehammer-discover.workspace = true
+rusqlite.workspace = true
 
 [lints]
 workspace = true

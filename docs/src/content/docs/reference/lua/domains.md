@@ -422,7 +422,7 @@ Moves a quest to `stage`.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
-| `quest_id` | `string` |  |
+| `quest_id` | `FablexQuestId` |  |
 | `stage` | `integer` |  |
 
 ```lua
@@ -440,7 +440,7 @@ A quest's current stage, or nil if the quest is unknown.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
-| `quest_id` | `string` |  |
+| `quest_id` | `FablexQuestId` |  |
 
 **Returns:** `integer?`
 
@@ -646,7 +646,7 @@ end
 
 | Field | Type | Notes |
 | :--- | :--- | :--- |
-| `quest_id` | `string` |  |
+| `quest_id` | `FablexQuestId` |  |
 | `previous_stage` | `integer` | may be nil |
 | `new_stage` | `integer` |  |
 
@@ -665,6 +665,10 @@ One of: `head`, `torso`, `hands`, `legs`, `hair`, `weapon`
 ### `FablexHookControl`
 
 One of: `continue`, `stop_propagation`, `cancel`
+
+### `FablexQuestId`
+
+`string`
 
 ### `FablexMenuEventKind`
 

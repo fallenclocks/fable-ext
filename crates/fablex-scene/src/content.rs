@@ -298,6 +298,12 @@ pub fn scan_new_assets(
     (index, files, diagnostics)
 }
 
+/// Whether `vpath` is in the folder of files that mods add ([`ADDITIVE_ROOT`]).
+#[must_use]
+pub fn is_additive(vpath: &VPath) -> bool {
+    under_additive_root(vpath).is_some()
+}
+
 /// Checks an `assets/` replacement that lands under the additive root. Returns `false` when
 /// the file must not be mounted (`FX-E241`), and pushes `FX-W244` when it replaces another
 /// mod's new file.

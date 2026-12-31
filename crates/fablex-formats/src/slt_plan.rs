@@ -1286,7 +1286,7 @@ fn coerce_predicate_param(raw: &str, col_kind: ColumnKind) -> Result<SltSqlParam
     Ok(SltSqlParam::Text(raw.to_owned()))
 }
 
-fn quote_ident(name: &str) -> String {
+pub(crate) fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 

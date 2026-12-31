@@ -83,14 +83,17 @@ Check manifests, load order, patches (paths and value types), Lua syntax, the he
 fablex check <mods_dir> [--json] [--load-order <path>] [--game-build <ver>] [--game <game_dir>] [--strict] [--capabilities <list>] [--permute <n> [--seed <u64>]]
 ```
 
-`--game` names the folder of your installed game. Patches are then compared with the game's own files, so you find a misspelled item ID before you start the game:
+`--game` names the folder of your installed game. Patches and the files in `assets/` are then compared with the game's own files, so you find a misspelled item ID or file name before you start the game:
 
 - `FX-W217` means that the game has no usable file at the patch's `target`. The message says why.
 - `FX-W218` means that the file is there, but the patch does not fit it. The message names the operation that failed.
-- Both are warnings. Add `--strict` if they should fail the check.
-- The report lists the files it compared. With `--json` they are in `game_files.found`. `.slt` databases are in `game_files.not_checked`, because their patches are only compared in the running game.
-- The check finds files [the way the game does at start-up](/architecture/runtime-asset-serving/#where-a-patch-gets-its-original), but its search may take up to two minutes. It reads the game's folder and writes nothing to it. Encrypted files are not read.
-- Replacement files in `assets/` are not compared with the game's files.
+- `FX-W219` means that a file in `assets/` replaces nothing, because the game has no file with that path. If the game has a file with the same name in another folder, the message says where. Files in `new_assets/` are new on purpose and are not reported.
+- All three are warnings. Add `--strict` if they should fail the check.
+- The report lists the patched files it compared and counts the files that `assets/` replaces. With `--json` these are `game_files.found` and `game_files.replaced`.
+- `game_files.not_checked` lists what could not be compared, each with a `why`. This happens with `.slt` databases, whose patches are only compared in the running game. It also happens with replacement files when a `.zip` of the game can't be read, or when the check sees no file of that type in the game.
+- `.minizip` archives hold no file names, so the check can't look into them. The `FX-W219` message says so if the game has any.
+- The check finds files [the way the game does at start-up](/architecture/runtime-asset-serving/#where-a-patch-gets-its-original), but its search may take up to two minutes. It reads the game's folder and writes nothing to it. Encrypted files are not read, but their names count.
+- For replacement files only the path is compared, not what is in them.
 
 `--capabilities` takes a comma-separated list of capability flags to treat as present, so each mod's `required_capabilities` can be checked as if the game offered them (`FX-E111` otherwise; the core's own capabilities are always included).
 
@@ -671,6 +674,44 @@ Update the JSON schemas (`.fablex/schemas/`), Lua API stubs (`.fablex/types/fabl
 ```bash
 fablex sync-sdk [<mod_dir>] [--lua] [--native] [--json]
 ```
+
+## `fablex names`
+
+Let your editor suggest the game's own item, stat, quest and character names while you write a Lua mod. The names come from your copy of the game and stay on your PC.
+
+```bash
+fablex names [<mod_dir>] --game <game_dir> [--rules <rules.json>] [--json]
+fablex names --game <game_dir> --find <text> [--json]
+```
+
+Nobody can know where Fable keeps its names before it is out, so for now you have to pass `--rules`. Once we know, `fablex` will have the list built in.
+
+- It writes `.fablex/types/local/game_names.lua` in your mod folder and refreshes the API types next to it. After that, typing `fablex.inventory.add_item("` in VS Code lists the items. Run it again after a game update.
+- The names belong to the game, so don't publish that file. Git ignores its folder and `fablex pack` leaves it out.
+- Items and stats are suggested as FableExt IDs. `HealthPotion` in the game's files becomes `fable:health_potion`, and the suggestion also shows the game's own spelling. Quests and character templates keep the game's spelling. IDs of other mods don't get a warning.
+- A suggested name exists in the game's files, but that doesn't mean FableExt can already use it. `fablex.inventory.known_items()` lists the items that work.
+- It reads `.bxml`, binary `.xml` and `.str` files and unencrypted `.slt` databases, also inside `.zip` archives. It can't read XML files in plain text yet. It never decrypts anything and never writes to the game folder.
+- It exits with `1` and keeps the old file if it finds no names.
+
+A rules file says where to look:
+
+```json
+{
+  "schema_version": 1,
+  "names": [
+    { "kind": "item", "file": "data/items.bxml", "tag": "Item", "attribute": "name", "prefix": "OBJECT_" },
+    { "kind": "stat", "file": "*.slt", "table": "Stats", "column": "Name" },
+    { "kind": "quest", "file": "en/quests.str", "prefix": "Q_" }
+  ]
+}
+```
+
+- `kind` is `item`, `stat`, `quest` or `template` (the kind of character, as in `ev.template`).
+- `file` is the end of the path, and `*` stands for any text. A `.zip` archive counts as a folder with the same name.
+- `tag` and `attribute` are for `.bxml` and `.xml` files, `table` and `column` for `.slt` databases. Leave them all out for the keys of a `.str` file.
+- `prefix` keeps only the names that start with it. Item and stat IDs leave it out.
+
+To write a rule, look for a name you know with `--find "health potion"`. It shows each file, tag and attribute (or table and column) that holds the text.
 
 ## `fablex mcp`
 

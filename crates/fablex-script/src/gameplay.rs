@@ -692,19 +692,19 @@ local FablexInventory = {}
 function FablexInventory.is_available(name) end
 
 ---Adds items to the player's inventory (count 1 to 9999, default 1).
----@param item_id string
+---@param item_id FablexItemId
 ---@param count? integer
 ---@return integer new_total
 function FablexInventory.add_item(item_id, count) end
 
 ---Removes up to `count` items (1 to 9999, default 1).
----@param item_id string
+---@param item_id FablexItemId
 ---@param count? integer
 ---@return integer removed
 function FablexInventory.remove_item(item_id, count) end
 
 ---How many of an item the player carries.
----@param item_id string
+---@param item_id FablexItemId
 ---@return integer count
 function FablexInventory.get_count(item_id) end
 
@@ -722,12 +722,12 @@ local FablexStats = {}
 function FablexStats.is_available(name) end
 
 ---Reads a player stat.
----@param stat_id string
+---@param stat_id FablexStatId
 ---@return number value
 function FablexStats.get(stat_id) end
 
 ---Sets a stat (-1e9 to 1e9).
----@param stat_id string
+---@param stat_id FablexStatId
 ---@param value number
 function FablexStats.set(stat_id, value) end
 
