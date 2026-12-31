@@ -16,7 +16,7 @@ pub const KEEP: [&str; 5] = [
     crate::content_cache::OBJECTS_DIR_NAME,
     crate::content_cache::CACHE_INDEX_FILE,
     crate::content_cache::DIGEST_MEMO_FILE,
-    crate::originals::ARCHIVE_INDEX_FILE,
+    fablex_bxml::game_files::ARCHIVE_INDEX_FILE,
 ];
 
 /// What [`prune_runtime_cache`] removed.

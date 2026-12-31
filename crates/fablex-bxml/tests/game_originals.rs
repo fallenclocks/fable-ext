@@ -242,7 +242,7 @@ fn a_damaged_original_is_reported_and_left_alone() {
     );
     assert!(outcome.report.ok && outcome.patched_originals.is_empty());
 
-    // `fablex check` has no game to look in, so it does not warn.
+    // Without `--game`, `fablex check` has no game to look in, so it does not warn.
     assert!(with_code(&check(tmp.path(), None), ErrorCode::FxW217).is_empty());
 }
 

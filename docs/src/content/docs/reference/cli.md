@@ -67,7 +67,7 @@ fablex dev [<mod_dir>] --game <game_dir> [--once] [--replace] [--interval-ms <ms
 fablex dev [<mod_dir>] --game <game_dir> --stop
 ```
 
-- Checks the mod together with everything else in `<game_dir>/FableExtMods/`, copies it to `FableExtMods/<mod_id>/`, and sets `[dev] hot_reload = true` in `FableExtMods/_config/fablex.toml` (the rest of that file is kept).
+- Checks the mod together with everything else in `<game_dir>/FableExtMods/`, compares patches with the game's own files (like `fablex check --game`), copies it to `FableExtMods/<mod_id>/`, and sets `[dev] hot_reload = true` in `FableExtMods/_config/fablex.toml` (the rest of that file is kept).
 - Then it watches `<mod_dir>` (default: the current folder). It copies every file you save, removes files you delete, and runs the check again. The game hot-reloads Lua and config changes. Native plugins (`.dll`) and `manifest.json` only take effect at the next game start, and `fablex dev` tells you when that applies.
 - It copies the same files `fablex pack` ships (no `target/`, `.vscode/`, `AGENTS.md` and so on), and marks the copy with `.fablex-dev`. It refuses to overwrite a `FableExtMods/<mod_id>/` it did not make, such as an installed release of the same mod, unless you pass `--replace`.
 - `--once` sets everything up and exits (exit `1` when the check finds errors). `--stop` removes the copy and turns hot reload off.
@@ -79,8 +79,17 @@ fablex dev [<mod_dir>] --game <game_dir> --stop
 Check manifests, load order, patches (paths and value types), Lua syntax, the headers of game asset files, and what happens when several mods patch the same `.bxml` file:
 
 ```bash
-fablex check <mods_dir> [--json] [--load-order <path>] [--game-build <ver>] [--strict] [--capabilities <list>] [--permute <n> [--seed <u64>]]
+fablex check <mods_dir> [--json] [--load-order <path>] [--game-build <ver>] [--game <game_dir>] [--strict] [--capabilities <list>] [--permute <n> [--seed <u64>]]
 ```
+
+`--game` names the folder of your installed game. Patches are then compared with the game's own files, so you find a misspelled item ID before you start the game:
+
+- `FX-W217` means that the game has no usable file at the patch's `target`. The message says why.
+- `FX-W218` means that the file is there, but the patch does not fit it. The message names the operation that failed.
+- Both are warnings. Add `--strict` if they should fail the check.
+- The report lists the files it compared. With `--json` they are in `game_files.found`. `.slt` databases are in `game_files.not_checked`, because their patches are only compared in the running game.
+- The check finds files [the way the game does at start-up](/architecture/runtime-asset-serving/#where-a-patch-gets-its-original), but its search may take up to two minutes. It reads the game's folder and writes nothing to it. Encrypted files are not read.
+- Replacement files in `assets/` are not compared with the game's files.
 
 `--capabilities` takes a comma-separated list of capability flags to treat as present, so each mod's `required_capabilities` can be checked as if the game offered them (`FX-E111` otherwise; the core's own capabilities are always included).
 
@@ -664,7 +673,7 @@ fablex sync-sdk [<mod_dir>] [--lua] [--native] [--json]
 
 ## `fablex mcp`
 
-Start a read-only Model Context Protocol (MCP) server over stdio (JSON-RPC 2.0) for AI coding assistants. It offers `fablex_check`, `fablex_explain`, `fablex_api`, `fablex_doctor`, `fablex_inspect`, `fablex_conflicts`, `fablex_mods_list`, `fablex_test`, and `fablex_run`. `fablex_run` plays a mod in the mock game and returns the same report as `fablex run --json`. It runs only sandboxed Lua and data and never loads native plugins:
+Start a read-only Model Context Protocol (MCP) server over stdio (JSON-RPC 2.0) for AI coding assistants. It offers `fablex_check` (with an optional `game` folder), `fablex_explain`, `fablex_api`, `fablex_doctor`, `fablex_inspect`, `fablex_conflicts`, `fablex_mods_list`, `fablex_test`, and `fablex_run`. `fablex_run` plays a mod in the mock game and returns the same report as `fablex run --json`. It runs only sandboxed Lua and data and never loads native plugins:
 
 ```bash
 fablex mcp
