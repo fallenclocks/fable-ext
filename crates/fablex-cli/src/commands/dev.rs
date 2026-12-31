@@ -14,13 +14,16 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use fablex_scene::ModManifest;
+use fablex_bxml::game_files::GameFiles;
+use fablex_scene::{CheckReport, ModManifest, SceneCheckOptions};
 
 use crate::cli::DevArgs;
 use crate::commands::check::{
-    collect_files_sorted, print_human_report, run_check_pipeline, should_exclude_relative,
+    collect_files_sorted, load_pipeline_winners, open_game_files, print_human_report,
+    run_check_pipeline_from, should_exclude_relative,
 };
 
 /// File that marks a `FableExtMods/<mod_id>/` folder as a `fablex dev` copy.
@@ -68,7 +71,8 @@ pub fn execute(args: &DevArgs) -> Result<bool, String> {
     claim_target(&target, &args.mod_dir, args.replace)?;
     let copied = sync_mod(&args.mod_dir, &target)?;
     let hot_reload_toggled = set_hot_reload(&mods_dir, true)?;
-    let check_report = run_check_pipeline(&mods_dir, None, None, false);
+    let game_files = open_game_files(&game, &mods_dir)?;
+    let check_report = check_with_game(&mods_dir, &game_files);
     let ok = match &check_report {
         Ok(rep) => rep.ok,
         Err(_) => false,
@@ -134,7 +138,7 @@ pub fn execute(args: &DevArgs) -> Result<bool, String> {
             Ok(changed) if changed.is_empty() => {}
             Ok(changed) => {
                 if args.json {
-                    let rep = run_check_pipeline(&mods_dir, None, None, false);
+                    let rep = check_with_game(&mods_dir, &game_files);
                     let event = serde_json::json!({
                         "schema": "fablex.dev/1",
                         "action": "update",
@@ -159,7 +163,7 @@ pub fn execute(args: &DevArgs) -> Result<bool, String> {
                             "  note: manifest.json changes take effect at the next game start."
                         );
                     }
-                    check(&mods_dir);
+                    check(&mods_dir, &game_files);
                 }
             }
             Err(e) => {
@@ -197,8 +201,16 @@ fn read_manifest(mod_dir: &Path) -> Result<ModManifest, String> {
         .map_err(|d| format!("{}: {}", d.code, d.what))
 }
 
-fn check(mods_dir: &Path) -> bool {
-    match run_check_pipeline(mods_dir, None, None, false) {
+fn check_with_game(mods_dir: &Path, game: &Arc<GameFiles>) -> Result<CheckReport, String> {
+    let options = SceneCheckOptions {
+        pipeline_winners: load_pipeline_winners(mods_dir),
+        ..SceneCheckOptions::default()
+    };
+    run_check_pipeline_from(mods_dir, &options, Some(game))
+}
+
+fn check(mods_dir: &Path, game_files: &Arc<GameFiles>) -> bool {
+    match check_with_game(mods_dir, game_files) {
         Ok(report) => {
             print_human_report(&report);
             report.ok

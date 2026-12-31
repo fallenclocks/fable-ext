@@ -7,13 +7,15 @@ repository.workspace = true
 description = "Adapter between ForzaTech .bxml documents and the engine-agnostic DataDocument patch model"
 
 [dependencies]
+fablex-bridge-api.workspace = true
 fablex-scene.workspace = true
 fablex-formats.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 fablex-abi.workspace = true
-fablex-bridge-api.workspace = true
 tempfile.workspace = true
 
 [lints]

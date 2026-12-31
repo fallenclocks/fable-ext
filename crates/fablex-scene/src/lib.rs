@@ -66,8 +66,8 @@ pub use data_doc::{
 };
 pub use default_config::{ensure_default_fablex_toml, DEFAULT_FABLEX_TOML};
 pub use diagnostics::{
-    CheckReport, Diagnostic, DiagnosticSummary, ErrorCategory, ErrorCode, ParseErrorCodeError,
-    Severity,
+    CheckReport, Diagnostic, DiagnosticSummary, ErrorCategory, ErrorCode, GameFilesChecked,
+    ParseErrorCodeError, Severity,
 };
 pub use load_order::{
     LoadOrderEntry, LoadOrderFile, LoadOrderGenerator, LOAD_ORDER_SCHEMA_VERSION,

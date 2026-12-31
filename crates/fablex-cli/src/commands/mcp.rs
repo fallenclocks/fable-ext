@@ -7,7 +7,7 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use fablex_formats::inspect_file;
-use fablex_scene::discover_mods_dir;
+use fablex_scene::{discover_mods_dir, SceneCheckOptions};
 use fablex_script::lua_api;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::cli::{McpArgs, RunArgs, TestArgs};
 use crate::codes;
 use crate::commands::bisect::{load_disabled_mods, resolve_mods_dir};
-use crate::commands::check::run_check_pipeline;
+use crate::commands::check::{load_pipeline_winners, open_game_files, run_check_pipeline_from};
 use crate::commands::conflicts::analyze_conflicts;
 use crate::commands::doctor::{inspect_install, DoctorOptions};
 use crate::commands::test::run_tests_report;
@@ -184,7 +184,8 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "mods_dir": { "type": "string", "description": "Path to FableExtMods/ directory" },
                     "load_order": { "type": "string", "description": "Optional path to fablex_load_order.json" },
-                    "game_build": { "type": "string", "description": "Optional SemVer game build for compatibility checks" }
+                    "game_build": { "type": "string", "description": "Optional SemVer game build for compatibility checks" },
+                    "game": { "type": "string", "description": "Optional path to the installed game. Compares patches with the game's own files (FX-W217, FX-W218)" }
                 },
                 "required": ["mods_dir"]
             }
@@ -289,13 +290,22 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<Value, String> {
     match name {
         "fablex_check" => {
             let mods_dir = required_str(args, "mods_dir")?;
-            let load_order = optional_path(args, "load_order");
-            let game_build = args.get("game_build").and_then(Value::as_str);
-            let report = run_check_pipeline(
-                &PathBuf::from(mods_dir),
-                load_order.as_deref(),
-                game_build,
-                false,
+            let mods_dir = PathBuf::from(mods_dir);
+            let game = optional_path(args, "game")
+                .map(|dir| open_game_files(&dir, &mods_dir))
+                .transpose()?;
+            let report = run_check_pipeline_from(
+                &mods_dir,
+                &SceneCheckOptions {
+                    load_order_path: optional_path(args, "load_order"),
+                    game_build: args
+                        .get("game_build")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    pipeline_winners: load_pipeline_winners(&mods_dir),
+                    ..SceneCheckOptions::default()
+                },
+                game.as_ref(),
             )?;
             serde_json::to_value(&report).map_err(|e| e.to_string())
         }

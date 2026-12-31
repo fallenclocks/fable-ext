@@ -911,6 +911,18 @@ pub struct CheckReport {
     /// have to work it out from `diagnostics`. Only `fablex check` fills it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub switched_off: BTreeMap<String, SwitchedOff>,
+    /// What `fablex check --game` compared with the game's own files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_files: Option<GameFilesChecked>,
+}
+
+/// The patch targets of a check against an installed game, in [`CheckReport::game_files`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameFilesChecked {
+    /// Targets that the game has a file for. A patch that does not fit it has an `FX-W218`.
+    pub found: Vec<String>,
+    /// `.slt` databases. Their patches are only compared with the database in the running game.
+    pub not_checked: Vec<String>,
 }
 
 /// Why a mod does not load, in [`CheckReport::switched_off`].
@@ -943,6 +955,7 @@ impl CheckReport {
             content_ratings: BTreeMap::new(),
             trust_levels: BTreeMap::new(),
             switched_off: BTreeMap::new(),
+            game_files: None,
         }
     }
 

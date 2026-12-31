@@ -65,7 +65,7 @@ pub struct SceneCheckOptions {
     pub available_capabilities: Option<BTreeSet<String>>,
     /// Optional pre-decoded base [`DataDocument`]s keyed by normalized `VPath`.
     pub base_documents: BTreeMap<VPath, DataDocument>,
-    /// The game's own files (runtime only). With this set, a patch that no file backs is
+    /// The game's own files (the runtime and `fablex check --game`). With this set, a patch that no file backs is
     /// reported (`FX-W217`), and one that does not fit the game's file is skipped (`FX-W218`).
     pub originals: Option<Arc<dyn GameOriginals>>,
     /// The runtime can change `.slt` databases while the game has them open
