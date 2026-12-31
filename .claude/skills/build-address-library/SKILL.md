@@ -23,9 +23,11 @@ From FableExt on Windows, use a trusted local Sledgehammer checkout containing `
 
 ```powershell
 $game = "<the folder you were given>"
-pwsh -NoProfile -File scripts/addrlib/prepare.ps1 $game -Json
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/addrlib/prepare.ps1 $game -Json
 ```
 
+- `powershell` is the Windows PowerShell 5.1 that comes with Windows. With PowerShell 7 installed, `pwsh` works too.
+- The script expects the Sledgehammer checkout beside FableExt, in a folder named `sledgehammer`.
 - If several executables match, inspect `candidates` and choose the intended relative path with `-Exe`. When `next_offset` is present, use `-CandidateOffset <next_offset>` for the next page. Never guess between copies. Use `-Watch` for the optional Blood viewer. Progress goes to stderr. Pass `-Sledgehammer <trusted checkout>` for another tool location. Use `-NoBuild` only with up-to-date release binaries.
 - Add previously collected type reports with `-Menu <snapshot folder>` and `-Idle <snapshot folder>`. Use a main-menu snapshot before an idle populated world. The reader checks the build, reuses unchanged reports, and counts identical inputs once. A type name alone cannot establish ownership or approve an address.
 - Supply `-Review <completed review directory>` or `-Recordings <parent of passive-play-* folders>` to include local evidence. A retry rechecks prior reviews and rescans selected recording folders for this install and build. Missing, stale or conflicting observations can withdraw a draft.
