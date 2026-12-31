@@ -28,6 +28,8 @@ pub struct SafetySwitches {
     pub kill_switch_invalid: bool,
     /// `block_game_hooks = true`: nothing may patch the game's own code (`#122`).
     pub block_game_hooks: bool,
+    /// `skip_crashed_plugins = false`: load a native plugin again even if it crashed the game.
+    pub keep_crashed_plugins: bool,
 }
 
 impl SafetySwitches {
@@ -45,6 +47,10 @@ impl SafetySwitches {
             kill_switch: is_true(kill_switch),
             allow_store_build: errors.is_empty() && is_true(switch("allow_store_build")),
             block_game_hooks: is_true(switch("block_game_hooks")),
+            keep_crashed_plugins: matches!(
+                switch("skip_crashed_plugins"),
+                Some(DeValue::Boolean(false))
+            ),
             kill_switch_invalid: kill_switch.is_some_and(|v| !matches!(v, DeValue::Boolean(_))),
         }
     }

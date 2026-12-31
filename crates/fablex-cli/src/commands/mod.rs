@@ -24,6 +24,8 @@ pub mod explore;
 pub mod fomod;
 #[cfg(feature = "full-dev")]
 pub mod inspect;
+#[cfg(feature = "full-dev")]
+pub mod live;
 pub mod lock;
 pub mod manage;
 #[cfg(feature = "full-dev")]

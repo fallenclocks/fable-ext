@@ -778,9 +778,17 @@ function Install-BenchMods([string]$mods, $prof, [string]$gameDir) {
 }
 
 function Install-Scratch($paths, [string]$exePath, [string]$scenario, [string]$nonce, [string[]]$exclude, [string[]]$dropMods, [string]$runDir) {
-    Uninstall-Scratch $paths
     $bin = Join-Path $BundleDir 'bin'
     $mods = $paths.Mods
+    if ($scenario -eq 'crash-restart') {
+        # The start after the crash uses the folder that the crash left behind.
+        Write-Utf8 (Join-Path $mods '_selftest\plan.json') (@{
+                nonce = $nonce; scenario = $scenario; cases = @('boot.stage0', 'boot.safety_armed'); exclude = @()
+                budgets = $script:prof.FrameBudgets; watch_overlay = $false
+            } | ConvertTo-Json -Depth 5)
+        return $true
+    }
+    Uninstall-Scratch $paths
     New-Item -ItemType Directory -Force -Path (Join-Path $mods '_bin'), (Join-Path $mods '_config'), (Join-Path $mods '_selftest') | Out-Null
     # bin\version.dll is the proxy that ships. FableExt's own runtime also boots through
     # FableExt's own proxy (fablex-proxy), same install layout.
@@ -820,6 +828,8 @@ function Install-Scratch($paths, [string]$exePath, [string]$scenario, [string]$n
     Add-Content -LiteralPath (Join-Path $runDir 'orchestrator.log') -Value ("standin-table: " + ($out -join ' '))
 
     $overlay = if ($scenario -eq 'overlay') { 'true' } else { 'false' }
+    # Off in the other scenarios, as it is for players.
+    $liveLink = if (@('full', 'crash') -contains $scenario) { 'true' } else { 'false' }
     $exeName = Split-Path -Leaf $exePath
     # With the real table the game says itself when a save is loaded.
     $worldReady = if ($realTable) { '' } else { "world_ready_after_frames = $($script:prof.WorldReadyAfterFrames)" }
@@ -841,6 +851,7 @@ recon = $overlay
 
 [dev]
 hot_reload = true
+live_link = $liveLink
 $worldReady
 
 [selftest]
@@ -1020,7 +1031,7 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
 
     $gameArgs = @($prof.Args)
     # The overlay check works at the game's menu. Only frame generation needs the world.
-    $withSave = $Save -and ($scenario -ne 'overlay' -or $switched -eq 'framegen')
+    $withSave = $Save -and $scenario -ne 'crash-restart' -and ($scenario -ne 'overlay' -or $switched -eq 'framegen')
     if ($withSave) { $gameArgs += @(Get-SaveArgs $prof $Save) }
     if ($scenario -eq 'late-boot') { $env:FABLEX_PROXY_FORCE_FALLBACK = '1' }
     $started = Get-Date
@@ -1053,6 +1064,7 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
     if ($scenario -eq 'gameplay') { $deadline = $deadline.AddSeconds($LoadSaveSeconds) }
     $lines = New-Object System.Collections.ArrayList
     $extra = @()
+    $fablexExe = Join-Path (Join-Path $BundleDir 'bin') 'fablex.exe'
 
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Seconds 2
@@ -1078,6 +1090,8 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
                     $extra += Get-OverlayScreenRows $proc
                     $extra += Get-OverlayInputRows $proc $ctx.Paths.Mods
                 }
+                if ($scenario -eq 'full') { $extra += Get-LiveRows $fablexExe $ctx.Paths.Mods }
+                if ($scenario -eq 'crash-restart') { $extra += Get-RestartRows $fablexExe $ctx.Paths.Mods $proc }
                 if ($Save -and $scenario -eq 'full') { $extra += Get-SaveLoadedRows $prof $Save $proc $started $resultsPath }
                 break
             }
@@ -1145,7 +1159,8 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
     $crashDir = Join-Path $ctx.Paths.Mods '_runtime\crash_reports'
     $crashZips = @()
     if (Test-Path -LiteralPath $crashDir) {
-        $crashZips = @(Get-ChildItem -LiteralPath $crashDir -Filter 'crash_report_*.zip' -ErrorAction SilentlyContinue)
+        $crashZips = @(Get-ChildItem -LiteralPath $crashDir -Filter 'crash_report_*.zip' -ErrorAction SilentlyContinue |
+                Where-Object { $_.LastWriteTime -ge $started })
         if ($crashZips.Count -gt 0) {
             New-Item -ItemType Directory -Force -Path (Join-Path $launchDir 'crash_reports') | Out-Null
             $crashZips | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $launchDir 'crash_reports') -Force }
@@ -1274,6 +1289,83 @@ function Get-CrashDiedRow($launch, [bool]$mayHang) {
     return New-Row 'crash' 'crash.game_died' ($(if ($died) { 'PASS' } else { 'FAIL' })) $detail
 }
 
+function Get-LiveRows([string]$fablex, [string]$mods) {
+    # Talks to the running game the way a mod author does (fablex live).
+    $rows = @()
+    $title = @{
+        'live.status' = 'fablex live reaches the running game'
+        'live.lua'    = 'fablex live runs Lua in the running game'
+        'live.watch'  = 'fablex live follows a value while the game runs'
+        'live.reload' = 'fablex live reloads a mod'
+    }
+    $out = (Invoke-Tool $fablex @('live', 'status', '--game', $mods, '--json') -withNotes) -join "`n"
+    if ($LASTEXITCODE -ne 0) { return New-Row 'full' 'live.status' 'FAIL' $out $false $title['live.status'] }
+    $s = $out | ConvertFrom-Json
+    $names = @($s.mods | ForEach-Object { $_.mod })
+    $ok = [int64]$s.stats.frame -gt 0 -and $names -contains 'fablex_selftest_lua'
+    $rows += New-Row 'full' 'live.status' ($(if ($ok) { 'PASS' } else { 'FAIL' })) `
+        "frame $($s.stats.frame), $($names.Count) Lua mods, an answer takes $($s.answer_ms) ms" $false $title['live.status']
+
+    $out = (Invoke-Tool $fablex @('live', 'lua', '6 * 7', '--mod', 'fablex_selftest_lua', '--game', $mods, '--json') -withNotes) -join "`n"
+    $rows += New-Row 'full' 'live.lua' ($(if ($LASTEXITCODE -eq 0 -and $out.Trim() -eq '42') { 'PASS' } else { 'FAIL' })) "6 * 7 = $out" $false $title['live.lua']
+
+    # A new value at every look, so the values must be 1, 2 and 3.
+    $code = '_selftest_looks = (_selftest_looks or 0) + 1; return _selftest_looks'
+    $seen = @(Invoke-Tool $fablex @('live', 'watch', $code, '--mod', 'fablex_selftest_lua', '--every-ms', '0', '--changes', '3', '--game', $mods) -withNotes) -join ', '
+    $rows += New-Row 'full' 'live.watch' ($(if ($LASTEXITCODE -eq 0 -and $seen -eq '1, 2, 3') { 'PASS' } else { 'FAIL' })) "values: $seen" $false $title['live.watch']
+
+    $out = (Invoke-Tool $fablex @('live', 'reload', 'fablex_selftest_lua', '--game', $mods) -withNotes) -join "`n"
+    $reloaded = $LASTEXITCODE -eq 0
+    if ($reloaded) {
+        # A reload starts the mod afresh, so the counter from above is gone.
+        $left = (Invoke-Tool $fablex @('live', 'lua', '_selftest_looks == nil', '--mod', 'fablex_selftest_lua', '--game', $mods, '--json') -withNotes) -join "`n"
+        $reloaded = $LASTEXITCODE -eq 0 -and $left.Trim() -eq 'true'
+        $out += " Started afresh: $left"
+    }
+    $rows += New-Row 'full' 'live.reload' ($(if ($reloaded) { 'PASS' } else { 'FAIL' })) $out $false $title['live.reload']
+    return $rows
+}
+
+function Get-RestartRows([string]$fablex, [string]$mods, $proc) {
+    # The start after the planned crash: the test plugin is still set to crash on its 30th
+    # tick, so the game only gets far when FableExt leaves the plugin out.
+    $log = Read-SharedText (Join-Path $mods '_runtime\logs\fablex.jsonl')
+    $line = @($log -split "`n" | Where-Object { $_ -match 'FX-W432' -and $_ -match 'fablex_selftest_native' }).Count -gt 0
+    $rows = @(New-Row 'crash' 'crash.plugin_left_out' ($(if ($line) { 'PASS' } else { 'FAIL' })) ($(if ($line) { 'FX-W432 names the test plugin' } else { 'no FX-W432 for the test plugin in the log' })))
+    $frame = 0
+    $until = (Get-Date).AddSeconds(60)
+    while ($frame -lt 300 -and -not $proc.HasExited -and (Get-Date) -lt $until) {
+        $out = (Invoke-Tool $fablex @('live', 'status', '--game', $mods, '--json')) -join "`n"
+        if ($LASTEXITCODE -eq 0) { $frame = [int64]($out | ConvertFrom-Json).stats.frame }
+        Start-Sleep -Milliseconds 500
+    }
+    $rows += New-Row 'crash' 'crash.restart_runs' ($(if ($frame -ge 300 -and -not $proc.HasExited) { 'PASS' } else { 'FAIL' })) "the next start got to frame $frame"
+    return $rows
+}
+
+function Get-RestartResult($launch) {
+    # The row for a start after the crash that never got as far as its checks. When it did,
+    # its own rows (Extra) say everything.
+    if ($launch.Outcome -eq 'done') { return }
+    # A game that does not start again says nothing about FableExt.
+    $status = if ($launch.Outcome -eq 'no-start') { 'SKIP' } else { 'FAIL' }
+    return New-Row 'crash' 'crash.restart_runs' $status "outcome: $($launch.Outcome) $($launch.Note)"
+}
+
+function Stop-CrashReporter([string]$gameDir, [datetime]$after) {
+    # A crash reporter that the game opened keeps Steam from starting the game again. Only
+    # programs from the game's folder that started after this launch.
+    $root = $gameDir.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
+        try {
+            if ($p.Path -and $p.Path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -and $p.StartTime -ge $after) {
+                Write-Host "    closing $($p.ProcessName), which the crash opened"
+                Stop-Process -Id $p.Id -Force
+            }
+        } catch { }
+    }
+}
+
 function Get-ScenarioRows($scenario, $launches, $ctx) {
     $rows = @()
     $last = $launches[-1]
@@ -1293,6 +1385,8 @@ function Get-ScenarioRows($scenario, $launches, $ctx) {
                 $rows += New-Row $scenario 'crash.attributed_to_mod' 'FAIL' 'no crash bundle'
             }
             foreach ($r in (Get-CaseRows $first)) { if ($r.Status -ne 'FAIL' -or $r.Detail -notlike 'no result*') { $rows += $r } }
+            if ($launches.Count -gt 1) { $rows += @(Get-RestartResult $last) }
+            else { $rows += New-Row $scenario 'crash.restart_runs' 'SKIP' 'not tried, because no crash report blames the test plugin' }
         }
         'gamepass' {
             $log = Join-Path $last.Dir 'logs\fablex.jsonl'
@@ -1337,7 +1431,8 @@ function Get-ScenarioRows($scenario, $launches, $ctx) {
     if ($Runtime -eq 'sledgehammer' -and $scenario -ne 'gamepass') {
         # The run only counts for the runtime that ships if FableExt really booted on it:
         # FX-I001 names the runtime, FX-W004 means it fell back to its own plumbing.
-        $log = Join-Path $last.Dir 'logs\fablex.jsonl'
+        # The crash scenario's own start is its first; the game may not start again after it.
+        $log = Join-Path $(if ($scenario -eq 'crash') { $launches[0].Dir } else { $last.Dir }) 'logs\fablex.jsonl'
         $text = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
         $onSh = $text -match [regex]::Escape('"runtime":"sledgehammer"')
         $fellBack = $text -match 'FX-W004'
@@ -1952,6 +2047,8 @@ $script:Catalogue = @{
     'crash.game_died' = 'Test plugin crashed the game on purpose'
     'crash.bundle_written' = 'Crash dump and report bundle written'
     'crash.attributed_to_mod' = 'Crash blamed on the right mod'
+    'crash.plugin_left_out' = 'The next start leaves the crashed plugin out'
+    'crash.restart_runs' = 'The game runs again after the crash'
     'late_boot.fallback_thread' = 'Booted from the proxy fallback thread'
     'ids.resolve_all' = 'Every ID in the table resolves on this build'
     'files.override_served' = 'The game opened the replaced copy of a file'
@@ -2163,11 +2260,19 @@ try {
     foreach ($sc in $Scenario) {
         Write-Step "Scenario: $sc"
         $launches = @()
+        $crashStarted = Get-Date
         $first = Invoke-Launch $ctx $sc @() @() 1
         $launches += $first
         Add-Content -LiteralPath (Join-Path $runDir 'orchestrator.log') -Value ("launch $sc 1: outcome=$($first.Outcome) note=$($first.Note) close=$($first.Close)")
         if ($sc -eq 'crash') {
             Write-Host "    outcome: $($first.Outcome) $($first.Note)"
+            if ($first.CrashMod -eq 'fablex_selftest_native') {
+                Stop-CrashReporter $GameDir $crashStarted
+                $again = Invoke-Launch $ctx 'crash-restart' @() @() 1
+                $launches += $again
+                Add-Content -LiteralPath (Join-Path $runDir 'orchestrator.log') -Value ("launch crash-restart 1: outcome=$($again.Outcome) note=$($again.Note) close=$($again.Close)")
+                Write-Host "    outcome of the next start: $($again.Outcome) $($again.Note)"
+            }
         } elseif (@('crash', 'hang', 'exited', 'no-start') -contains $first.Outcome) {
             # Relaunch once without whatever was running.
             $exclude = @()

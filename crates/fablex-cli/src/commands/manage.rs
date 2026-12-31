@@ -770,7 +770,7 @@ fn cmd_mods_toggle(
     } else {
         let state = if enable { "Enabled" } else { "Disabled" };
         if changed {
-            println!("{state} '{mod_id}' in _config/disabled_mods.toml.");
+            println!("{state} '{mod_id}' for the next game start.");
         } else {
             println!("'{mod_id}' is already {}.", state.to_ascii_lowercase());
         }

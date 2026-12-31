@@ -191,6 +191,8 @@ pub struct BootConfig {
     pub dev_world_ready_after_frames: Option<u64>,
     /// `dev.hot_reload`: watch `scripts/` and `_config/` and reload Lua on change.
     pub dev_hot_reload: bool,
+    /// `[dev] live_link`: tools of the same user may talk to the running game.
+    pub dev_live_link: bool,
     /// `lua.frame_budget_ms`, in microseconds: shared Lua time per frame (`0` = no deferral).
     pub lua_frame_budget_us: u64,
     /// `lua.slow_mod_ms`, in microseconds: average per-frame cost that marks a mod slow.
@@ -259,6 +261,7 @@ impl Default for BootConfig {
             tick_source: None,
             dev_world_ready_after_frames: None,
             dev_hot_reload: false,
+            dev_live_link: false,
             lua_frame_budget_us: DEFAULT_LUA_FRAME_BUDGET_US,
             lua_slow_mod_us: DEFAULT_LUA_SLOW_MOD_US,
             lua_throttle_slow_mods: true,
@@ -367,6 +370,10 @@ impl BootConfig {
                 .and_then(toml::Value::as_integer)
                 .and_then(|n| u64::try_from(n).ok())
                 .filter(|n| *n > 0);
+            cfg.dev_live_link = dev
+                .get("live_link")
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(false);
             cfg.dev_hot_reload = dev
                 .get("hot_reload")
                 .and_then(toml::Value::as_bool)

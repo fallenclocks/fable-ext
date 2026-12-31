@@ -51,7 +51,7 @@ Run it
 1. Double-click Run-SelfTest.cmd.
    If Windows shows "Windows protected your PC", click "More info" > "Run anyway".
 2. Leave the PC alone until the window says Done. The game will open and close by
-   itself up to four times (once more if a run crashes).
+   itself up to five times (once more if a run crashes).
    During the crash run the game is crashed on purpose. If Cyberpunk's own crash
    reporter window pops up, close it without sending. Unreal Engine games always show
    one, and the test waits until it is closed.

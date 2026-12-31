@@ -617,6 +617,10 @@ pub const CATALOG: &[CodeHelp] = &[
         "FableExt skipped mounting one asset file because its content did not match its file extension or because it was served right before three consecutive crashes. The rest of the mod keeps running and the game reads its own copy of that file.",
         ["Update the mod, or run `fablex doctor --reset-asset-strikes` to try the file again."],
         "Re-export the named asset in the expected ForzaTech format and verify it with `fablex check`."),
+    help!("FX-W432", Author, "A mod is off because its plugin crashed the game",
+        "The native plugin (DLL) of the named mod crashed the game in an earlier session, so FableExt left the mod out, together with the mods that need it. It loads again on its own when the mod, FableExt or the game is updated.",
+        ["Update the mod, or send its author the crash report from FableExtMods/_runtime/crash_reports.", "To try it as it is, switch it on in the Mod Status page of the F10 menu, or run `fablex mods enable <mod_id>`, and restart the game.", "To stop FableExt from doing this, set `skip_crashed_plugins = false` under `[safety]` in FableExtMods/_config/fablex.toml."],
+        "Open `crash.dmp` from the report named in the log and fix the fault. A rebuilt DLL loads again at once."),
 ];
 
 /// Looks up a code, case-insensitively (`fx-e304` works).

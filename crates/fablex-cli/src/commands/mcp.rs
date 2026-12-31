@@ -1,7 +1,8 @@
 //! `fablex mcp` — Model Context Protocol (MCP) stdio JSON-RPC 2.0 server exposing read-only
 //! FableExt tooling (`fablex_check`, `fablex_explain`, `fablex_api`, `fablex_doctor`,
 //! `fablex_inspect`, `fablex_conflicts`, `fablex_mods_list`, `fablex_test`) directly to AI coding
-//! assistants (Claude Code, Codex, Cursor, VS Code Copilot) without shell-scraping.
+//! assistants (Claude Code, Codex, Cursor, VS Code Copilot) without shell-scraping. With `--live`
+//! it also has tools that act on the running game.
 
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
@@ -18,6 +19,7 @@ use crate::commands::bisect::{load_disabled_mods, resolve_mods_dir};
 use crate::commands::check::{load_pipeline_winners, open_game_files, run_check_pipeline_from};
 use crate::commands::conflicts::analyze_conflicts;
 use crate::commands::doctor::{inspect_install, DoctorOptions};
+use crate::commands::live::{live_mods_dir, LiveTools};
 use crate::commands::test::run_tests_report;
 
 /// MCP protocol version advertised during `initialize`.
@@ -51,14 +53,26 @@ struct JsonRpcError {
 }
 
 /// Runs the line-delimited JSON-RPC 2.0 MCP server on stdio until EOF.
-pub fn execute(_args: &McpArgs) -> Result<(), String> {
+pub fn execute(args: &McpArgs) -> Result<(), String> {
+    let mut live = args
+        .live
+        .then(|| live_mods_dir(args.game.as_deref()).map(LiveTools::new))
+        .transpose()?;
     let stdin = io::stdin();
     let stdout = io::stdout();
-    serve_stdio(stdin.lock(), stdout.lock())
+    serve(stdin.lock(), stdout.lock(), live.as_mut())
 }
 
 /// Runs the MCP server over arbitrary buffered reader/writer streams (testable in-process).
-pub fn serve_stdio<R: BufRead, W: Write>(mut reader: R, mut writer: W) -> Result<(), String> {
+pub fn serve_stdio<R: BufRead, W: Write>(reader: R, writer: W) -> Result<(), String> {
+    serve(reader, writer, None)
+}
+
+fn serve(
+    mut reader: impl BufRead,
+    mut writer: impl Write,
+    mut live: Option<&mut LiveTools>,
+) -> Result<(), String> {
     let mut line = String::new();
     loop {
         line.clear();
@@ -74,7 +88,7 @@ pub fn serve_stdio<R: BufRead, W: Write>(mut reader: R, mut writer: W) -> Result
         }
 
         let response = match serde_json::from_str::<JsonRpcRequest>(trimmed) {
-            Ok(req) => handle_request(req),
+            Ok(req) => handle_request(req, live.as_deref_mut()),
             Err(err) => Some(JsonRpcResponse {
                 jsonrpc: "2.0",
                 id: Value::Null,
@@ -97,7 +111,7 @@ pub fn serve_stdio<R: BufRead, W: Write>(mut reader: R, mut writer: W) -> Result
     Ok(())
 }
 
-fn handle_request(req: JsonRpcRequest) -> Option<JsonRpcResponse> {
+fn handle_request(req: JsonRpcRequest, live: Option<&mut LiveTools>) -> Option<JsonRpcResponse> {
     // Notifications have no `id` and receive no response per JSON-RPC 2.0.
     let id = req.id?;
 
@@ -116,7 +130,13 @@ fn handle_request(req: JsonRpcRequest) -> Option<JsonRpcResponse> {
             }),
         )),
         "ping" => Some(ok_response(id, json!({}))),
-        "tools/list" => Some(ok_response(id, json!({ "tools": tool_definitions() }))),
+        "tools/list" => {
+            let mut tools = tool_definitions();
+            if let (Some(_), Some(list)) = (live, tools.as_array_mut()) {
+                list.extend(LiveTools::definitions());
+            }
+            Some(ok_response(id, json!({ "tools": tools })))
+        }
         "tools/call" => {
             let Some(name) = req.params.get("name").and_then(Value::as_str) else {
                 return Some(err_response(id, -32602, "missing required params.name"));
@@ -126,7 +146,11 @@ fn handle_request(req: JsonRpcRequest) -> Option<JsonRpcResponse> {
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let (is_error, text) = match dispatch_tool(name, &arguments) {
+            let result = match live {
+                Some(live) if name.starts_with("fablex_live_") => live.call(name, &arguments),
+                _ => dispatch_tool(name, &arguments),
+            };
+            let (is_error, text) = match result {
                 Ok(val) => {
                     let pretty = serde_json::to_string_pretty(&val)
                         .unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"));

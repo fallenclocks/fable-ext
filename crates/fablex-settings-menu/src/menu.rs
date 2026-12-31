@@ -13,7 +13,7 @@ use serde_json::{Number, Value};
 
 use crate::backend::{
     CoreSettingsSnapshot, ModProfilerEntry, ModProfilerSnapshot, ModStatusEntry, ModStatusKind,
-    SettingsBackend, FULL_ACCESS, SWITCHED_OFF_BY_PLAYER,
+    SettingsBackend, FULL_ACCESS, PLUGIN_CRASHED_CODE, SWITCHED_OFF_BY_PLAYER,
 };
 
 /// Synthetic sidebar selection ID representing the pinned **Mod Status** page.
@@ -939,7 +939,9 @@ fn draw_status_page(
             }
 
             // A mod that an error keeps off cannot be switched on here, and it is off already.
-            let off_by_player = entry.reason.as_deref() == Some(SWITCHED_OFF_BY_PLAYER);
+            // Or because its plugin crashed the game, which the player may retry.
+            let off_by_player = entry.reason.as_deref() == Some(SWITCHED_OFF_BY_PLAYER)
+                || entry.codes.iter().any(|c| c == PLUGIN_CRASHED_CODE);
             let show_switch = entry.disabled_next_boot
                 || entry.status != ModStatusKind::Disabled
                 || off_by_player;

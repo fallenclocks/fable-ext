@@ -344,6 +344,16 @@ jobs:
           if ($text.Contains($env:RUNNER_TEMP)) { throw "recon summary leaks an absolute path" }
           Remove-Item scripts/selftest/local -Recurse -Force
 
+      - name: Talk to the running WARP dummy DX12 host, crash it and start it again
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # The folders that the self-test step above filled. Windows PowerShell, as on a tester's PC.
+          foreach ($runtime in @("sledgehammer", "fablex")) {
+            powershell -NoProfile -ExecutionPolicy Bypass -File tests/selftest/live-and-restart.ps1 -GameDir "_selftest_ci_$runtime" -Fablex target/release/fablex.exe
+            if ($LASTEXITCODE -ne 0) { throw "the live link and restart checks failed ($runtime)" }
+          }
+
       - name: Use the overlay with keyboard and mouse in the WARP dummy DX12 host
         shell: pwsh
         run: |

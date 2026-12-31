@@ -3,12 +3,12 @@
 //! 1. Checks the mod together with everything else in `FableExtMods/`.
 //! 2. Copies it to `FableExtMods/<mod_id>/` (the same files `fablex pack` would ship) and
 //!    marks the copy with `.fablex-dev` so a later run knows it may overwrite it.
-//! 3. Turns on `[dev] hot_reload` in `_config/fablex.toml`, so the game reloads Lua and
-//!    config files when they change.
+//! 3. Turns on `[dev] hot_reload` and `live_link` in `_config/fablex.toml`, so the game reloads
+//!    Lua and config files when they change, and this command shows what the mod logs.
 //! 4. Watches the mod folder: each save is copied over (the game then hot-reloads it) and
 //!    checked again.
 //!
-//! `--stop` removes the copy and turns hot reload off. Copying (not linking) works the same
+//! `--stop` removes the copy and turns both off. Copying (not linking) works the same
 //! on every Windows setup and never lets the game write into the author's source folder.
 
 use std::collections::BTreeMap;
@@ -25,6 +25,7 @@ use crate::commands::check::{
     collect_files_sorted, load_pipeline_winners, open_game_files, print_human_report,
     run_check_pipeline_from, should_exclude_relative,
 };
+use crate::commands::live::{event_text, follow_log};
 
 /// File that marks a `FableExtMods/<mod_id>/` folder as a `fablex dev` copy.
 pub const DEV_MARKER: &str = ".fablex-dev";
@@ -63,14 +64,17 @@ pub fn execute(args: &DevArgs) -> Result<bool, String> {
                 serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
             );
         } else {
-            println!("Removed {} and turned hot reload off.", target.display());
+            println!(
+                "Removed {} and turned hot reload and the live link off.",
+                target.display()
+            );
         }
         return Ok(true);
     }
 
     claim_target(&target, &args.mod_dir, args.replace)?;
     let copied = sync_mod(&args.mod_dir, &target)?;
-    let hot_reload_toggled = set_hot_reload(&mods_dir, true)?;
+    let hot_reload_toggled = set_dev_switches(&mods_dir, true)?;
     let game_files = open_game_files(&game, &mods_dir)?;
     let check_report = check_with_game(&mods_dir, &game_files);
     let ok = match &check_report {
@@ -110,7 +114,7 @@ pub fn execute(args: &DevArgs) -> Result<bool, String> {
             target.display()
         );
         if hot_reload_toggled {
-            println!("Turned on hot reload in FableExtMods/_config/fablex.toml (fablex dev --stop turns it off).");
+            println!("Turned on hot reload and the live link in FableExtMods/_config/fablex.toml (fablex dev --stop turns them off).");
         }
         match &check_report {
             Ok(rep) => print_human_report(rep),
@@ -124,6 +128,21 @@ pub fn execute(args: &DevArgs) -> Result<bool, String> {
             args.mod_dir.display()
         );
     }
+
+    std::thread::spawn({
+        let (mods_dir, mod_id, json) = (mods_dir.clone(), manifest.mod_id.clone(), args.json);
+        move || {
+            follow_log(&mods_dir, &mod_id, |event| match event {
+                Some(event) if json => println!(
+                    "{}",
+                    serde_json::json!({"schema": "fablex.dev/1", "action": "game_log", "event": event})
+                ),
+                Some(event) => println!("  game {}", event_text(event)),
+                None if json => {}
+                None => println!("  connected to the running game; its log for this mod:"),
+            });
+        }
+    });
 
     let interval = Duration::from_millis(args.interval_ms.max(50));
     let mut last = snapshot(&args.mod_dir);
@@ -259,7 +278,7 @@ fn stop(target: &Path, mods_dir: &Path) -> Result<(), String> {
         }
         fs::remove_dir_all(target).map_err(|e| format!("remove {}: {e}", target.display()))?;
     }
-    set_hot_reload(mods_dir, false)?;
+    set_dev_switches(mods_dir, false)?;
     Ok(())
 }
 
@@ -437,12 +456,12 @@ pub fn sync_mod(mod_dir: &Path, target: &Path) -> Result<Vec<String>, String> {
     Ok(changed)
 }
 
-/// Sets `[dev] hot_reload` in `<mods_dir>/_config/fablex.toml`, keeping the rest of the
-/// file (comments included). Returns true when the file changed.
-pub fn set_hot_reload(mods_dir: &Path, on: bool) -> Result<bool, String> {
+/// Sets `[dev] hot_reload` and `live_link` in `<mods_dir>/_config/fablex.toml`, keeping the rest
+/// of the file (comments included). Returns true when the file changed.
+pub fn set_dev_switches(mods_dir: &Path, on: bool) -> Result<bool, String> {
     let path = mods_dir.join("_config").join("fablex.toml");
     let old = fs::read_to_string(&path).unwrap_or_default();
-    let new = with_hot_reload(&old, on);
+    let new = with_dev_switch(&with_dev_switch(&old, "live_link", on), "hot_reload", on);
     if new == old {
         return Ok(false);
     }
@@ -452,9 +471,9 @@ pub fn set_hot_reload(mods_dir: &Path, on: bool) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Text edit behind [`set_hot_reload`].
+/// Text edit behind [`set_dev_switches`]: sets one switch under `[dev]`.
 #[must_use]
-pub fn with_hot_reload(text: &str, on: bool) -> String {
+pub fn with_dev_switch(text: &str, key: &str, on: bool) -> String {
     let value = if on { "true" } else { "false" };
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let header = |l: &str| l.trim_start().starts_with('[');
@@ -467,7 +486,8 @@ pub fn with_hot_reload(text: &str, on: bool) -> String {
                 .map_or(lines.len(), |p| at + 1 + p);
             let key_at = (at + 1..end).find(|&i| {
                 let t = lines[i].trim_start();
-                t.starts_with("hot_reload") && t["hot_reload".len()..].trim_start().starts_with('=')
+                t.strip_prefix(key)
+                    .is_some_and(|rest| rest.trim_start().starts_with('='))
             });
             match key_at {
                 Some(i) => {
@@ -483,10 +503,10 @@ pub fn with_hot_reload(text: &str, on: bool) -> String {
                     if current == value {
                         return text.to_owned();
                     }
-                    lines[i] = format!("hot_reload = {value}");
+                    lines[i] = format!("{key} = {value}");
                 }
                 None if !on => return text.to_owned(),
-                None => lines.insert(at + 1, format!("hot_reload = {value}")),
+                None => lines.insert(at + 1, format!("{key} = {value}")),
             }
         }
         None if !on => return text.to_owned(),
@@ -495,7 +515,7 @@ pub fn with_hot_reload(text: &str, on: bool) -> String {
                 lines.push(String::new());
             }
             lines.push("[dev]".to_owned());
-            lines.push(format!("hot_reload = {value}"));
+            lines.push(format!("{key} = {value}"));
         }
     }
     let mut out = lines.join("\n");
@@ -506,6 +526,10 @@ pub fn with_hot_reload(text: &str, on: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn with_hot_reload(text: &str, on: bool) -> String {
+        with_dev_switch(text, "hot_reload", on)
+    }
 
     #[test]
     fn hot_reload_edit_keeps_the_rest_of_the_file() {

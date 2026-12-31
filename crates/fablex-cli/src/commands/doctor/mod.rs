@@ -411,6 +411,9 @@ fn run_checks(opts: &DoctorOptions, allow_writes: bool) -> DoctorReport {
     if let Some(c) = check_asset_strikes(&mods_dir, allow_writes && opts.reset_asset_strikes) {
         checks.push(c);
     }
+    if let Some(c) = check_plugin_crashes(&mods_dir) {
+        checks.push(c);
+    }
     if cfg!(target_os = "linux") {
         checks.push(
             DoctorCheck::new("proton", Status::Info, "On Steam Deck / Linux, Proton needs a launch option")

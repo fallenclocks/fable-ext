@@ -88,6 +88,12 @@ pub enum Commands {
     /// Start a read-only Model Context Protocol (MCP) JSON-RPC stdio server for AI coding assistants.
     #[cfg(feature = "full-dev")]
     Mcp(McpArgs),
+    /// Talk to the running game: run Lua, follow the log, watch values, reload a mod.
+    ///
+    /// The game listens when `[dev] live_link = true` is set in `fablex.toml`, which `fablex dev`
+    /// does. Only programs of your own Windows user can connect, never the network.
+    #[cfg(feature = "full-dev")]
+    Live(LiveArgs),
     /// Developer tool: export typed metadata observations for Sledgehammer's offline
     /// discovery, or check an exchange file. Reads the game folder only; prints counts only.
     #[cfg(feature = "full-dev")]
@@ -815,7 +821,7 @@ pub struct DevArgs {
     /// Copy, check and set up once, then exit instead of watching.
     #[arg(long)]
     pub once: bool,
-    /// Remove the copy from `FableExtMods/` and turn hot reload off again.
+    /// Remove the copy from `FableExtMods/` and turn hot reload and the live link off again.
     #[arg(long, conflicts_with = "once")]
     pub stop: bool,
     /// Replace a copy of this mod in `FableExtMods/` that `fablex dev` did not make
@@ -1762,4 +1768,91 @@ pub struct NamesArgs {
 
 /// Arguments for `fablex mcp`.
 #[derive(Debug, Clone, Args, Default)]
-pub struct McpArgs {}
+pub struct McpArgs {
+    /// Add tools that act on the running game: run Lua in it, use its console, reload mods. Only
+    /// for an assistant you trust with your game session.
+    #[arg(long)]
+    pub live: bool,
+    /// With `--live`: the game folder. Default: the `FABLEX_GAME_DIR` environment variable.
+    #[arg(long, value_name = "GAME_DIR", requires = "live")]
+    pub game: Option<PathBuf>,
+}
+
+/// Arguments for `fablex live`.
+#[derive(Debug, Clone, Args)]
+pub struct LiveArgs {
+    /// The game folder. Default: the `FABLEX_GAME_DIR` environment variable, then the current
+    /// folder.
+    #[arg(long, value_name = "GAME_DIR", global = true)]
+    pub game: Option<PathBuf>,
+    /// Print each result or event as one line of JSON.
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// What to do.
+    #[command(subcommand)]
+    pub command: LiveCommand,
+}
+
+/// `fablex live` subcommands.
+#[derive(Debug, Clone, Subcommand)]
+pub enum LiveCommand {
+    /// Show the frame number and the loaded Lua mods.
+    Status,
+    /// Run Lua and print its value. `-` reads the code from stdin.
+    Lua {
+        /// An expression, or lines that end with `return`.
+        code: String,
+        /// Run inside this mod, with its globals.
+        #[arg(long = "mod", value_name = "MOD_ID")]
+        mod_id: Option<String>,
+    },
+    /// Run a line of the in-game console, such as `perf`.
+    Console {
+        /// The line.
+        #[arg(required = true, trailing_var_arg = true)]
+        line: Vec<String>,
+    },
+    /// Follow the mods' log lines and errors until the game closes.
+    Log {
+        /// Only this mod.
+        #[arg(long = "mod", value_name = "MOD_ID")]
+        mod_id: Option<String>,
+        /// Lowest level to show: `trace`, `debug`, `info`, `warn` or `error`.
+        #[arg(long, default_value = "trace")]
+        level: String,
+        /// Start with what the mods logged since the game started.
+        #[arg(long)]
+        history: bool,
+    },
+    /// Print the value of some Lua code now and whenever it changes.
+    Watch {
+        /// The code.
+        code: String,
+        /// Run inside this mod, with its globals.
+        #[arg(long = "mod", value_name = "MOD_ID")]
+        mod_id: Option<String>,
+        /// Shortest time between two looks. 0 looks at every frame.
+        #[arg(long, default_value_t = 100, value_name = "MS")]
+        every_ms: u64,
+        /// Stop after this many values.
+        #[arg(long, value_name = "N")]
+        changes: Option<u64>,
+    },
+    /// Wait until some Lua code gives something other than `false` or `nil`, and print it.
+    Wait {
+        /// The code.
+        code: String,
+        /// Run inside this mod, with its globals.
+        #[arg(long = "mod", value_name = "MOD_ID")]
+        mod_id: Option<String>,
+        /// Give up after this many seconds.
+        #[arg(long, default_value_t = 30, value_name = "SECONDS")]
+        timeout: u64,
+    },
+    /// Reload a mod's Lua scripts from disk.
+    Reload {
+        /// The mod.
+        #[arg(value_name = "MOD_ID")]
+        mod_id: String,
+    },
+}

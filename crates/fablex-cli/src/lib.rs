@@ -102,6 +102,14 @@ pub fn run(cli: Cli) -> ExitCode {
             }
         },
         #[cfg(feature = "full-dev")]
+        Commands::Live(args) => match commands::live::execute(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        #[cfg(feature = "full-dev")]
         Commands::Dev(args) => match commands::dev::execute(&args) {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::from(1),

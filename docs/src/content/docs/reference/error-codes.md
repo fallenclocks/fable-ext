@@ -201,3 +201,4 @@ These appear in `FableExtMods/_runtime/logs/` as JSONL lines. Most of them tell 
 | `FX-W430` | `warn` | The supervisor temporarily suspended a mod (skipping callbacks/timers/pipelines and releasing leases) after repeated faults within the strike window. |
 | `FX-I430` | `info` | A suspended mod's cooldown ended and the supervisor resumed running it. |
 | `FX-W431` | `warn` | The asset breaker refused a mismatched asset at mount time (`AssetRefused`) or disabled a single suspected file after three consecutive crashes (`_runtime/asset_strikes.json`). |
+| `FX-W432` | `warn` | A mod was left out at this start because its native plugin crashed the game in an earlier session (`_runtime/plugin_crashes.json`). It loads again when the mod, FableExt or the game changes, or when the player switches it on. |
