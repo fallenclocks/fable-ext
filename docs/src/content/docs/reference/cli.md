@@ -690,7 +690,7 @@ Nobody can know where Fable keeps its names before it is out, so for now you hav
 - The names belong to the game, so don't publish that file. Git ignores its folder and `fablex pack` leaves it out.
 - Items and stats are suggested as FableExt IDs. `HealthPotion` in the game's files becomes `fable:health_potion`, and the suggestion also shows the game's own spelling. Quests and character templates keep the game's spelling. IDs of other mods don't get a warning.
 - A suggested name exists in the game's files, but that doesn't mean FableExt can already use it. `fablex.inventory.known_items()` lists the items that work.
-- It reads `.bxml`, binary `.xml` and `.str` files and unencrypted `.slt` databases, also inside `.zip` archives. It can't read XML files in plain text yet. It never decrypts anything and never writes to the game folder.
+- It reads `.bxml`, `.xml` and `.str` files and unencrypted `.slt` databases, also inside `.zip` archives. It never decrypts anything and never writes to the game folder.
 - It exits with `1` and keeps the old file if it finds no names.
 
 A rules file says where to look:
@@ -708,7 +708,7 @@ A rules file says where to look:
 
 - `kind` is `item`, `stat`, `quest` or `template` (the kind of character, as in `ev.template`).
 - `file` is the end of the path, and `*` stands for any text. A `.zip` archive counts as a folder with the same name.
-- `tag` and `attribute` are for `.bxml` and `.xml` files, `table` and `column` for `.slt` databases. Leave them all out for the keys of a `.str` file.
+- `tag` and `attribute` are for `.bxml` and `.xml` files, and the attribute `_text` is the text between two tags. Use `table` and `column` for `.slt` databases. Leave them all out for the keys of a `.str` file.
 - `prefix` keeps only the names that start with it. Item and stat IDs leave it out.
 
 To write a rule, look for a name you know with `--find "health potion"`. It shows each file, tag and attribute (or table and column) that holds the text.

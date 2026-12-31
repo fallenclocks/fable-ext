@@ -15,9 +15,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use fablex_bridge_api::gameplay::{validate_gameplay_id, BASE_GAME_NAMESPACE};
+use fablex_bxml::TextXml;
 use fablex_formats::bxml::{BxmlDocument, BxmlNode};
 use fablex_formats::str_table::StrTable;
-use fablex_formats::{visit_slt_text, FormatError};
+use fablex_formats::visit_slt_text;
 use fablex_scene::check::GameOriginal;
 use serde::{Deserialize, Serialize};
 
@@ -99,7 +100,7 @@ struct Rule {
     /// Only names that start with this. Item and stat IDs leave it out.
     #[serde(default)]
     prefix: String,
-    /// For `.bxml` and binary `.xml` files.
+    /// For `.bxml` and `.xml` files.
     tag: Option<String>,
     attribute: Option<String>,
     /// For `.slt` databases.
@@ -200,7 +201,7 @@ fn read_values(
     path: &str,
     wanted: &dyn Fn(&str, &str) -> bool,
     visit: &mut dyn FnMut(&Value<'_>),
-) -> Result<(), FormatError> {
+) -> Result<(), String> {
     if path.ends_with(".slt") {
         return visit_slt_text(bytes, wanted, &mut |table, column, name| {
             visit(&Value {
@@ -208,10 +209,12 @@ fn read_values(
                 name,
                 text: None,
             });
-        });
+        })
+        .map_err(|e| e.to_string());
     }
     if path.ends_with(".str") {
-        for entry in &StrTable::from_bytes(bytes)?.entries {
+        let table = StrTable::from_bytes(bytes).map_err(|e| e.to_string())?;
+        for entry in &table.entries {
             // Without a key there is only a number.
             if let Some(name) = &entry.key {
                 visit(&Value {
@@ -223,7 +226,17 @@ fn read_values(
         }
         return Ok(());
     }
-    let document = BxmlDocument::from_bytes(bytes)?;
+    if TextXml::is_likely(bytes) {
+        for (tag, attribute, name) in TextXml::parse(bytes)?.values() {
+            visit(&Value {
+                place: Some((tag, attribute)),
+                name,
+                text: None,
+            });
+        }
+        return Ok(());
+    }
+    let document = BxmlDocument::from_bytes(bytes).map_err(|e| e.to_string())?;
     let mut nodes: Vec<&BxmlNode> = vec![&document.root];
     while let Some(node) = nodes.pop() {
         for attribute in &node.attributes {
@@ -256,7 +269,7 @@ struct Found {
 }
 
 /// Reads a file with this path and these bytes.
-type ReadFile<'a> = dyn FnMut(&str, &[u8]) -> Result<(), FormatError> + 'a;
+type ReadFile<'a> = dyn FnMut(&str, &[u8]) -> Result<(), String> + 'a;
 
 /// The files of the game that `fits` picks, one at a time. Gives back what could not be read.
 fn for_each_file(
@@ -276,7 +289,7 @@ fn for_each_file(
     }
     for file in list.iter().filter(|f| fits(&f.path)) {
         let result = match files.read_listed(file) {
-            GameOriginal::Found(bytes) => read(&file.path, &bytes).map_err(|e| e.to_string()),
+            GameOriginal::Found(bytes) => read(&file.path, &bytes),
             GameOriginal::Unusable(reason) => Err(reason),
             GameOriginal::Missing => Err("the file is gone".to_owned()),
         };

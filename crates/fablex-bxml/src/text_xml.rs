@@ -120,6 +120,18 @@ impl TextXml {
         })
     }
 
+    /// Every value as `(tag, attribute, value)`, in document order, with an element's text under
+    /// [`TEXT_ATTR`].
+    pub fn values(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.elements.iter().flat_map(|element| {
+            let tag = &self.text[element.name.clone()];
+            let attributes = element.attributes.iter();
+            attributes
+                .map(move |a| (tag, a.name.as_str(), a.value.as_str()))
+                .chain(element.patchable_text().map(|(_, v)| (tag, TEXT_ATTR, v)))
+        })
+    }
+
     /// The tree that patches work on. Each node's [`DataNode::origin`] is its element here.
     #[must_use]
     pub fn to_data_document(&self) -> DataDocument {
@@ -429,11 +441,11 @@ fn line(text: &str, at: usize) -> usize {
 
 fn decode(bytes: &[u8]) -> Result<(String, Encoding), String> {
     let utf16 = |half: fn([u8; 2]) -> u16| {
-        let pairs = bytes[2..].chunks_exact(2);
-        if !pairs.remainder().is_empty() {
+        let (pairs, rest) = bytes[2..].as_chunks::<2>();
+        if !rest.is_empty() {
             return Err("its UTF-16 text is cut off".to_owned());
         }
-        char::decode_utf16(pairs.map(|p| half([p[0], p[1]])))
+        char::decode_utf16(pairs.iter().map(|p| half(*p)))
             .collect::<Result<String, _>>()
             .map_err(|_| "its UTF-16 text is damaged".to_owned())
     };
