@@ -43,6 +43,7 @@ it.
 | [`bxml-economy-rebalance`](./bxml-economy-rebalance/) | Patch | Changes shop prices without replacing the game file. |
 | [`new-item`](./new-item/) | JSON and Lua | Adds a new sword next to the originals. |
 | [`guild-hud-toolkit`](./guild-hud-toolkit/) | Lua | An overlay window with settings, a keybind, tests and an installer. |
+| [`cheat-menu`](./cheat-menu/) | Lua | A finished cheat mod for players. Cheats the game build does not have are greyed out. |
 | [`bounty-board`](./bounty-board/) | Lua | A library that other mods call. |
 | [`bounty-hunter`](./bounty-hunter/) | Lua | Uses the Bounty Board library. |
 | [`market-day`](./market-day/) | Patch, Lua and Rust | All three in one mod, with slow work on its own thread. |

@@ -41,6 +41,14 @@ A settings-driven overlay window: a data patch players can tune, a settings page
 
 Shows: `config-driven patches`, `config.ui.toml color & visible_when`, `fablex.ui`, `fablex.input`, `fablex test`, `fomod.toml`.
 
+### Cheat Menu
+
+**Intermediate** · [`examples/cheat-menu`](https://github.com/fallenclocks/fable-ext/tree/main/examples/cheat-menu) · [Tutorial](/cookbook/write-a-cheat-mod/)
+
+A finished cheat mod for players: god mode, healing, more health and damage, items, gold and stats in one window. Cheats that the game build doesn't have are greyed out.
+
+Shows: `is_available for each function`, `fablex.ui tabs`, `searching a long list`, `a value kept with the save`, `fablex.task`, `require`, `fablex test`.
+
 ### Bounty Board
 
 **Intermediate** · [`examples/bounty-board`](https://github.com/fallenclocks/fable-ext/tree/main/examples/bounty-board)

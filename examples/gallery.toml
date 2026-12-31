@@ -117,6 +117,16 @@ teaches = ["config-driven patches", "config.ui.toml color & visible_when", "fabl
 expect = ["Guild HUD Toolkit loaded", "Guild HUD Toolkit ready"]
 
 [[example]]
+dir = "cheat-menu"
+title = "Cheat Menu"
+language = "Lua"
+level = "Intermediate"
+summary = "A finished cheat mod for players: god mode, healing, more health and damage, items, gold and stats in one window. Cheats that the game build doesn't have are greyed out."
+teaches = ["is_available for each function", "fablex.ui tabs", "searching a long list", "a value kept with the save", "fablex.task", "require", "fablex test"]
+tutorial = "/cookbook/write-a-cheat-mod/"
+expect = ["Cheat Menu ready: 7 of 7 cheats work"]
+
+[[example]]
 dir = "bounty-board"
 title = "Bounty Board"
 language = "Lua"
