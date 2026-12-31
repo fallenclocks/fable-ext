@@ -361,6 +361,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn locked_sledgehammer_sources_match_the_runtime_revision() {
+        let lock = include_str!("../../../Cargo.lock");
+        let source = "git+https://github.com/fallenclocks/sledgehammer";
+        let expected = format!("source = \"{source}?rev={SLEDGEHAMMER_REV}#{SLEDGEHAMMER_REV}\"");
+        let mut count = 0;
+        for block in lock.split("[[package]]") {
+            if !block
+                .lines()
+                .any(|line| line.starts_with("name = \"sledgehammer-"))
+            {
+                continue;
+            }
+            assert!(
+                block.lines().any(|line| line == expected),
+                "locked Sledgehammer dependency has a different source or revision"
+            );
+            count += 1;
+        }
+        assert!(count > 0, "no locked Sledgehammer sources");
+    }
+
     /// Both SEH shims and both hook crates link into one binary without clashing
     /// symbols. FableExt's shim exports `fablex_seh_*`, Sledgehammer's `sh_seh_*`, and
     /// both hook crates share one `minhook` build.
