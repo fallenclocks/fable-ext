@@ -254,6 +254,8 @@ The smallest set that can pass:
    ```
 
    If the game keeps health or gold behind functions, use `call` recipes instead. See [Gameplay recipes](/reference/address-library/#gameplay-recipes).
+
+   With this smallest set, only the gold buttons of the [Cheat Menu](https://github.com/fallenclocks/fable-ext/tree/main/examples/cheat-menu#what-turns-each-cheat-on) work. Its page lists what each other cheat needs. Full heal is the next one, with `player.set_health` and `player.get_max_health`.
 4. Run `regen`, `validate` and `readiness` from step 5 again.
 
 If health or gold cannot be found, or the game opens neither a loose file nor an archive through FableExt, the table stays unpublished. A release with an empty table still builds, but it supports no game build and says so in its `INSTALL.txt`. Never edit a report to get past the check.

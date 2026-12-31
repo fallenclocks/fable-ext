@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "mod_id": "cheat-menu",
+  "name": "Cheat Menu",
+  "version": "0.1.0",
+  "author": "FableExt Contributors",
+  "description": "A cheat menu for Fable: god mode, full heal, more health and damage, items, gold and stats. Everything is off until you turn it on.",
+  "license": "MIT",
+  "tiers": {
+    "scripts": [
+      "scripts/init.lua"
+    ]
+  }
+}

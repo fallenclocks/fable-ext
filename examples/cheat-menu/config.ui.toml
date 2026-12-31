@@ -1,0 +1,18 @@
+# The page in FableExt's settings menu (F10). It only has the key. The cheats are in the mod's own
+# window, because this page can't have buttons or grey out a setting that doesn't work yet.
+schema_version = 1
+title = "Cheat Menu"
+
+[[pages]]
+id = "menu"
+label = "Menu"
+description = "The cheats have their own window. Press the key below in the game to open it."
+
+[[pages.sections]]
+id = "keys"
+label = "Keys"
+
+[[pages.sections.settings]]
+type = "keybind"
+key = "menu.key"
+label = "Open the cheat menu"

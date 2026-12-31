@@ -5,6 +5,8 @@ description: Make a Lua cheat mod for Fable with god mode, a damage slider, a se
 
 You will make `friendly_hero`, a Lua mod that can give the player god mode and change the damage they deal. It has a page in the settings menu (F10) with a checkbox and a slider. If you have not made a Lua mod before, do [Your first Lua mod](/tutorials/first-lua-mod/) first.
 
+For a finished cheat mod with items, gold and stats, look at the [Cheat Menu example](https://github.com/fallenclocks/fable-ext/tree/main/examples/cheat-menu). It uses the same functions as this page.
+
 :::caution[Item and stat IDs are placeholders]
 The item and stat IDs behind `fablex.inventory` and `fablex.stats` are **placeholders** until we have mapped the real game. Names such as `fable:gold`, `fable:health_potion` or `fable:strength` are generic stand-ins, so that scripts and tests have something to refer to. A name stays only if the real game has something that matches it. The others will be dropped and raise an unknown-ID error. Don't hard-code an ID and assume it exists. Ask the running build what it knows with `fablex.inventory.known_items()` and `fablex.stats.known_stats()`.
 
@@ -213,6 +215,26 @@ end)
 ```
 
 Widgets that keep their `id` keep their value when you call `set_widgets` again, so `refresh()` can run whenever the list changes. `win:get(id)` reads a value and `win:set(id, value)` changes one without calling `on_change`. A field with a wrong name does nothing, and the log says so. With the overlay off, `fablex.ui.is_available()` is false and the window is never drawn, but the calls still work. See [Overlay windows](/reference/overlay-windows/#lua-mod-windows) for every widget field. To press its buttons from a test, see [`fablex test`](/reference/cli/#fablex-test).
+
+### Grey out what doesn't work yet
+
+A game build can have some functions and not others. Ask for each one, and set `disabled` on the widget that needs it. The rest of your menu then keeps working:
+
+```lua
+local win = fablex.ui.create_window{ id = "heal", title = "Heal" }
+local can_heal = fablex.player.is_available("set_health") and fablex.player.is_available("get_max_health")
+win:set_widgets{
+  { type = "button", label = "Full heal", disabled = not can_heal,
+    tooltip = can_heal and "Back to full health." or "This doesn't work in this version of Fable yet.",
+    on_click = function() fablex.player.set_health(fablex.player.get_max_health()) end },
+}
+```
+
+Only a window can do this. A setting on the F10 page can't be greyed out, and the page has no buttons. Don't list these functions in `requires_ids` either, because one missing ID there turns your whole mod off (`FX-E304`).
+
+### Max health stays in the save
+
+Damage and god mode go back to normal when your mod is gone. Max health may not, because the game keeps the number you set. If you multiply it each time a save loads, it grows with every load. Keep the normal value in [`fablex.cosave`](/reference/lua/cosave/) and always multiply that one. `scripts/cheats.lua` in the Cheat Menu example shows how, including what to do when the player gains a level.
 
 ### Gold
 
