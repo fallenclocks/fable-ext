@@ -61,6 +61,7 @@ tempfile = { workspace = true, optional = true }
 fablex-bridge-api = { path = "../fablex-bridge-api", features = ["mock"] }
 lzxc.workspace = true
 sledgehammer-discover.workspace = true
+rusqlite.workspace = true
 
 [lints]
 workspace = true

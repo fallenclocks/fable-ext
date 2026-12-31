@@ -59,7 +59,7 @@ Adds an item to the player's inventory (`vanilla_state` for `fable:*`, `mod_stat
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
-| `item_id` | `string` |  |
+| `item_id` | `FablexItemId` |  |
 | `count` | `integer` | optional |
 
 **Returns:** `FablexActuatorOutcome`
@@ -79,7 +79,7 @@ Sets a permanent player stat (`vanilla_state`).
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
-| `stat_id` | `string` |  |
+| `stat_id` | `FablexStatId` |  |
 | `value` | `number` |  |
 
 **Returns:** `FablexActuatorOutcome`
@@ -232,6 +232,14 @@ fablex.log.info("register_interact_prompt: " .. out.status)
 ### `FablexJsonValue`
 
 `FablexJsonScalar|FablexJsonValue[]|table<string, FablexJsonValue>`
+
+### `FablexItemId`
+
+`string`
+
+### `FablexStatId`
+
+`string`
 
 ### `FablexActorRef`
 

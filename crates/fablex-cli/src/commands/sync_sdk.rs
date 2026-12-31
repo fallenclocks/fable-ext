@@ -42,6 +42,21 @@ pub(crate) fn write_mod_schemas(mod_dir: &Path) -> Result<Vec<String>, String> {
     Ok(written)
 }
 
+/// Writes the Lua API types of this CLI into `<mod_dir>/.fablex/types/`.
+pub(crate) fn write_lua_types(mod_dir: &Path) -> Result<Vec<String>, String> {
+    let types_dir = mod_dir.join(".fablex").join("types");
+    fs::create_dir_all(&types_dir)
+        .map_err(|e| format!("failed to create '{}': {e}", types_dir.display()))?;
+    let stubs = fablex_script::generate_luals_stubs();
+    let api_json = fablex_script::generate_api_json();
+    write_lf(&types_dir.join("fablex_api.lua"), &stubs)?;
+    write_lf(&types_dir.join("fablex_api.json"), &api_json)?;
+    Ok(vec![
+        ".fablex/types/fablex_api.lua".to_owned(),
+        ".fablex/types/fablex_api.json".to_owned(),
+    ])
+}
+
 /// Builds the VS Code `settings.json` payload wiring offline JSON Schema validation (and LuaLS
 /// workspace settings when `is_lua` is true).
 #[must_use]
@@ -133,15 +148,7 @@ pub fn execute(args: &SyncSdkArgs) -> Result<(), String> {
         || mod_dir.join(".fablex").join("types").is_dir();
 
     if wants_lua {
-        let types_dir = mod_dir.join(".fablex").join("types");
-        fs::create_dir_all(&types_dir)
-            .map_err(|e| format!("failed to create '{}': {e}", types_dir.display()))?;
-        let stubs = fablex_script::generate_luals_stubs();
-        let api_json = fablex_script::generate_api_json();
-        write_lf(&types_dir.join("fablex_api.lua"), &stubs)?;
-        write_lf(&types_dir.join("fablex_api.json"), &api_json)?;
-        written.push(".fablex/types/fablex_api.lua".to_owned());
-        written.push(".fablex/types/fablex_api.json".to_owned());
+        written.extend(write_lua_types(&mod_dir)?);
     }
 
     let wants_native =
@@ -184,7 +191,7 @@ pub fn execute(args: &SyncSdkArgs) -> Result<(), String> {
     Ok(())
 }
 
-fn write_lf(path: &Path, content: &str) -> Result<(), String> {
+pub(crate) fn write_lf(path: &Path, content: &str) -> Result<(), String> {
     let normalized = content.replace("\r\n", "\n");
     fs::write(path, normalized.as_bytes())
         .map_err(|e| format!("failed to write '{}': {e}", path.display()))

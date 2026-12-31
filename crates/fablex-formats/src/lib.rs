@@ -59,8 +59,8 @@ pub use modelbin::{
 };
 pub use reader::Endianness;
 pub use slt::{
-    inspect_slt_bytes, inspect_slt_file, open_slt_schema, SltInspection, SqliteColumnInfo,
-    SqliteIndexInfo, SqliteSchemaSummary, SqliteTableInfo,
+    inspect_slt_bytes, inspect_slt_file, open_slt_schema, visit_slt_text, SltInspection,
+    SqliteColumnInfo, SqliteIndexInfo, SqliteSchemaSummary, SqliteTableInfo,
 };
 pub use slt_plan::{
     compile_slt_plan, execute_slt_statements, SltCellSelector, SltCompileResult, SltContribution,

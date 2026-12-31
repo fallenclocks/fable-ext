@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::FormatError;
 use crate::reader::hex_encode;
+use crate::slt_plan::quote_ident;
 
 /// Standard 16-byte SQLite 3 database file header magic (`"SQLite format 3\0"`).
 pub const SQLITE_MAGIC: [u8; 16] = *b"SQLite format 3\0";
@@ -141,6 +142,13 @@ pub fn inspect_slt_bytes(bytes: &[u8]) -> Result<SltInspection, FormatError> {
         });
     }
 
+    let conn = open_in_memory(bytes)?;
+    let summary = inspect_connection(&conn, bytes.len() as u64)?;
+    Ok(SltInspection::Sqlite3(summary))
+}
+
+/// Opens a plain database read-only, with every limit of this module applied.
+fn open_in_memory(bytes: &[u8]) -> Result<Connection, FormatError> {
     validate_sqlite_header(bytes)?;
     if bytes.len() > MAX_IN_MEMORY_SLT_BYTES {
         return Err(FormatError::BoundsOverflow {
@@ -184,9 +192,50 @@ pub fn inspect_slt_bytes(bytes: &[u8]) -> Result<SltInspection, FormatError> {
     }
     conn.execute_batch("PRAGMA query_only = ON;")
         .map_err(sqlite_err)?;
+    Ok(conn)
+}
 
-    let summary = inspect_connection(&conn, bytes.len() as u64)?;
-    Ok(SltInspection::Sqlite3(summary))
+/// Calls `visit(table, column, text)` for every text value in the columns that `wanted(table,
+/// column)` picks. Reads a plain `.slt` database from memory and changes nothing.
+///
+/// # Errors
+/// [`FormatError::EncryptedNoKeys`] for an encrypted database. Also fails on a broken one, and on
+/// one that takes longer to read than the inspection limits of this module allow.
+pub fn visit_slt_text(
+    bytes: &[u8],
+    wanted: &dyn Fn(&str, &str) -> bool,
+    visit: &mut dyn FnMut(&str, &str, &str),
+) -> Result<(), FormatError> {
+    let schema = open_slt_schema(bytes)?;
+    // A new connection for each table, because the time limit counts from the opening.
+    for table in &schema.tables {
+        let columns: Vec<&str> = table
+            .columns
+            .iter()
+            .map(|c| c.name.as_str())
+            .filter(|c| wanted(&table.name, c))
+            .collect();
+        if columns.is_empty() {
+            continue;
+        }
+        let conn = open_in_memory(bytes)?;
+        for column in columns {
+            let quoted = quote_ident(column);
+            let sql = format!(
+                "SELECT {quoted} FROM {} WHERE typeof({quoted}) = 'text'",
+                quote_ident(&table.name)
+            );
+            let mut statement = conn.prepare(&sql).map_err(sqlite_err)?;
+            let mut rows = statement.query([]).map_err(sqlite_err)?;
+            while let Some(row) = rows.next().map_err(sqlite_err)? {
+                // Text that is not valid UTF-8 is left out.
+                if let Ok(value) = row.get_ref(0).map_err(sqlite_err)?.as_str() {
+                    visit(&table.name, column, value);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Inspects an on-disk `.slt` file without copying large SQLite databases into RAM.

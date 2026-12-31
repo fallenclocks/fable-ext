@@ -37,7 +37,7 @@ Adds items to the player's inventory (count 1 to 9999, default 1).
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
-| `item_id` | `string` |  |
+| `item_id` | `FablexItemId` |  |
 | `count` | `integer` | optional |
 
 **Returns:** `integer` new_total
@@ -58,7 +58,7 @@ Removes up to `count` items (1 to 9999, default 1).
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
-| `item_id` | `string` |  |
+| `item_id` | `FablexItemId` |  |
 | `count` | `integer` | optional |
 
 **Returns:** `integer` removed
@@ -79,7 +79,7 @@ How many of an item the player carries.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
-| `item_id` | `string` |  |
+| `item_id` | `FablexItemId` |  |
 
 **Returns:** `integer` count
 
@@ -106,3 +106,9 @@ for _, id in ipairs(fablex.inventory.known_items()) do
   fablex.log.debug(id)
 end
 ```
+
+## Types
+
+### `FablexItemId`
+
+`string`

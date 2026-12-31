@@ -475,12 +475,12 @@ function FablexAct.call(name, args) end\n\n\
 ---@return FablexActuatorOutcome\n\
 function FablexAct.adjust_gold(amount, reason) end\n\n\
 ---Adds an item to the player's inventory (`vanilla_state` for `fable:*`, `mod_state` for mod items).\n\
----@param item_id string\n\
+---@param item_id FablexItemId\n\
 ---@param count? integer\n\
 ---@return FablexActuatorOutcome\n\
 function FablexAct.spawn_item(item_id, count) end\n\n\
 ---Sets a permanent player stat (`vanilla_state`).\n\
----@param stat_id string\n\
+---@param stat_id FablexStatId\n\
 ---@param value number\n\
 ---@return FablexActuatorOutcome\n\
 function FablexAct.modify_stat(stat_id, value) end\n\n\

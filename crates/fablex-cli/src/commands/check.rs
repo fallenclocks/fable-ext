@@ -717,6 +717,15 @@ const GAME_SEARCH_LIMIT: Duration = Duration::from_secs(120);
 /// # Errors
 /// When `game_dir` is not a folder.
 pub fn open_game_files(game_dir: &Path, mods_dir: &Path) -> Result<Arc<GameFiles>, String> {
+    open_game_files_and(game_dir, mods_dir, Vec::new())
+}
+
+/// [`open_game_files`], and files with one of these extensions too.
+pub(crate) fn open_game_files_and(
+    game_dir: &Path,
+    mods_dir: &Path,
+    extra_extensions: Vec<&'static str>,
+) -> Result<Arc<GameFiles>, String> {
     let real = |dir: &Path| {
         dir.canonicalize()
             .map_err(|e| format!("cannot open the game folder {}: {e}", dir.display()))
@@ -730,14 +739,15 @@ pub fn open_game_files(game_dir: &Path, mods_dir: &Path) -> Result<Arc<GameFiles
         .iter()
         .filter_map(|dir| dir.canonicalize().ok())
         .collect();
-    Ok(Arc::new(GameFiles::new(
+    let files = GameFiles::new(
         vec![root],
         GameFilesOptions {
             skip,
             archive_index: None,
             search_limit: GAME_SEARCH_LIMIT,
         },
-    )))
+    );
+    Ok(Arc::new(files.with_extensions(extra_extensions)))
 }
 
 /// The whole `fablex check` pipeline with every option. With `game`, patches are compared with

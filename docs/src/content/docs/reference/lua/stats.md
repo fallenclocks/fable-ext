@@ -37,7 +37,7 @@ Reads a player stat.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
-| `stat_id` | `string` |  |
+| `stat_id` | `FablexStatId` |  |
 
 **Returns:** `number` value
 
@@ -57,7 +57,7 @@ Sets a stat (-1e9 to 1e9).
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
-| `stat_id` | `string` |  |
+| `stat_id` | `FablexStatId` |  |
 | `value` | `number` |  |
 
 **Errors:** Raises an error when `is_available()` is false, for a malformed or unknown stat ID, or for a value outside plus or minus 1e9.
@@ -81,3 +81,9 @@ Stat IDs the running build knows, sorted.
 ```lua
 local stats = fablex.stats.known_stats()
 ```
+
+## Types
+
+### `FablexStatId`
+
+`string`

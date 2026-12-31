@@ -88,6 +88,7 @@ These two rules have applied to both Lua scripts and native plugins since `0.1.0
 ```
 
 3. Open the mod folder, open `scripts/init.lua` and type `fablex.` to get completion, signatures, descriptions and type checking. After updating FableExt, run `fablex sync-sdk .` in the mod folder to refresh the API types and schemas in `.fablex/`.
+4. Optional: [`fablex names`](/reference/cli/#fablex-names) adds the game's own item, quest and other names to the suggestions. It reads them from your copy of the game.
 
 ## Events FableExt sends
 
