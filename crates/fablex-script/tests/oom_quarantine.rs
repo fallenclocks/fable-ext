@@ -3,8 +3,9 @@
 //! Here Lua's own allocator refuses the memory. The host's checks do not see that one coming.
 
 use fablex_scene::{ErrorCode, LuaLimits};
-use fablex_script::ScriptHost;
+use fablex_script::{FrameSettings, ScriptHost};
 use serde_json::json;
+use std::time::Duration;
 
 /// Keeps 40 MB. The default limit is 16 MB.
 const KEEP_40_MB: &str = "kept = {} \
@@ -12,6 +13,12 @@ const KEEP_40_MB: &str = "kept = {} \
 
 fn assert_quarantined_in_one_frame(what: &str, source: &str, limits: Option<LuaLimits>) {
     let host = ScriptHost::with_mock_bridge();
+    // No shared time limit (zero): on a busy computer the first mod can use up the 2 ms, and
+    // the second one then runs a frame later.
+    host.set_frame_settings(FrameSettings {
+        budget: Duration::ZERO,
+        ..FrameSettings::default()
+    });
     host.load_inline_mod("healthy", "scripts/main.lua", COUNT_TICKS, None, None)
         .unwrap();
     host.load_inline_mod("memhog", "scripts/main.lua", source, limits, None)
