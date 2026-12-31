@@ -22,7 +22,7 @@ These don't depend on the game. They keep their shape from the first public rele
 | Settings files (`config.defaults.toml`, `config.ui.toml`) | Every field and its meaning. |
 | Error codes (`FX-E*`, `FX-W*`, `FX-I*`) | A code keeps its meaning. Codes are added, never reused. |
 
-Nothing on this list is removed or changed without a deprecation first (see below).
+Nothing on this list is removed or changed without a deprecation first (see below). For the Lua API, a test compares every build with [the list of stable functions](https://github.com/fallenclocks/fable-ext/blob/main/sdk-types/stable_lua_api.json) and fails if one is missing or takes or returns something else.
 
 ## Preview until verified in game
 

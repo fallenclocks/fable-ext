@@ -1,0 +1,698 @@
+{
+  "schema": "fablex.stable-lua-api/1",
+  "functions": {
+    "FablexActorCoSave:delete": {
+      "params": [
+        {
+          "type": "string"
+        }
+      ],
+      "returns": [
+        "boolean"
+      ]
+    },
+    "FablexActorCoSave:get": {
+      "params": [
+        {
+          "type": "string"
+        }
+      ],
+      "returns": [
+        "FablexJsonValue"
+      ]
+    },
+    "FablexActorCoSave:keys": {
+      "params": [],
+      "returns": [
+        "string[]"
+      ]
+    },
+    "FablexActorCoSave:set": {
+      "params": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "FablexJsonValue"
+        }
+      ],
+      "returns": []
+    },
+    "FablexPipeline:add": {
+      "params": [
+        {
+          "type": "fun(ev: table<string, any>): number?"
+        }
+      ],
+      "returns": [
+        "FablexPipelineHandle"
+      ]
+    },
+    "FablexPipeline:after": {
+      "params": [
+        {
+          "type": "fun(ev: table<string, any>, result: FablexPipelineResult)"
+        }
+      ],
+      "returns": [
+        "FablexPipelineHandle"
+      ]
+    },
+    "FablexPipeline:clamp": {
+      "params": [
+        {
+          "type": "fun(ev: table<string, any>): FablexPipelineClamp?"
+        }
+      ],
+      "returns": [
+        "FablexPipelineHandle"
+      ]
+    },
+    "FablexPipeline:constant": {
+      "params": [
+        {
+          "type": "\"add\"|\"multiply\"|\"override\"|\"clamp\""
+        },
+        {
+          "type": "number|FablexPipelineClamp"
+        },
+        {
+          "type": "FablexPipelineOverrideOpts",
+          "optional": true
+        }
+      ],
+      "returns": [
+        "FablexPipelineHandle"
+      ]
+    },
+    "FablexPipeline:multiply": {
+      "params": [
+        {
+          "type": "fun(ev: table<string, any>): number?"
+        }
+      ],
+      "returns": [
+        "FablexPipelineHandle"
+      ]
+    },
+    "FablexPipeline:override": {
+      "params": [
+        {
+          "type": "fun(ev: table<string, any>): number?"
+        },
+        {
+          "type": "FablexPipelineOverrideOpts",
+          "optional": true
+        }
+      ],
+      "returns": [
+        "FablexPipelineHandle"
+      ]
+    },
+    "FablexPipeline:validate": {
+      "params": [
+        {
+          "type": "fun(ev: table<string, any>): boolean?, string?"
+        }
+      ],
+      "returns": [
+        "FablexPipelineHandle"
+      ]
+    },
+    "FablexPipelineHandle:remove": {
+      "params": [],
+      "returns": [
+        "boolean"
+      ]
+    },
+    "fablex.after": {
+      "params": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "fun()"
+        },
+        {
+          "type": "\"session\"|\"world\"",
+          "optional": true
+        }
+      ],
+      "returns": [
+        "integer"
+      ]
+    },
+    "fablex.cancel": {
+      "params": [
+        {
+          "type": "integer"
+        }
+      ],
+      "returns": [
+        "boolean"
+      ]
+    },
+    "fablex.config.get": {
+      "params": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "FablexJsonValue",
+          "optional": true
+        }
+      ],
+      "returns": [
+        "FablexJsonValue"
+      ]
+    },
+    "fablex.config.get_all": {
+      "params": [],
+      "returns": [
+        "table<string, FablexJsonValue>"
+      ]
+    },
+    "fablex.config.on_change": {
+      "params": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "fun(key: string, value: FablexJsonValue, old_value: FablexJsonValue, source: \"script\"|\"menu\"|\"reload\")"
+        }
+      ],
+      "returns": [
+        "integer"
+      ]
+    },
+    "fablex.config.reload": {
+      "params": [],
+      "returns": [
+        "boolean"
+      ]
+    },
+    "fablex.config.set": {
+      "params": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "FablexJsonValue"
+        }
+      ],
+      "returns": [
+        "FablexJsonValue"
+      ]
+    },
+    "fablex.contracts.ask": {
+      "params": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "FablexJsonValue",
+          "optional": true
+        },
+        {
+          "type": "FablexGatherRule",
+          "optional": true
+        }
+      ],
+      "returns": [
+        "FablexJsonValue"
+      ]
+    },
+    "fablex.contracts.list": {
+      "params": [],
+      "returns": [
+        "FablexContractInfo[]"
+      ]
+    },
+    "fablex.contracts.provide": {
+      "params": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "fun(query: FablexJsonValue): FablexJsonValue"
+        }
+      ],
+      "returns": [
+        "FablexGatherRule"
+      ]
+    },
+    "fablex.cosave.actor": {
+      "params": [
+        {
+          "type": "integer|string|{persistent_id: integer|string}"
+        }
+      ],
+      "returns": [
+        "FablexActorCoSave"
+      ]
+    },
+    "fablex.cosave.delete": {
+      "params": [
+        {
+          "type": "string"
+        }
+      ],
+      "returns": [
+        "boolean"
+      ]
+    },
+    "fablex.cosave.get": {
+      "params": [
+        {
+          "type": "string"
+        }
+      ],
+      "returns": [
+        "FablexJsonValue"
+      ]
+    },
+    "fablex.cosave.list_keys": {
+      "params": [],
+      "returns": [
+        "string[]"
+      ]
+    },
+    "fablex.cosave.pairing": {
+      "params": [],
+      "returns": [
+        "\"paired\"|\"repaired\"|\"adopted\"|\"stale\"|\"fresh\""
+      ]
+    },
+    "fablex.cosave.set": {
+      "params": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "FablexJsonValue"
+        }
+      ],
+      "returns": []
+    },
+    "fablex.events.emit": {
+      "params": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "FablexJsonValue",
+          "optional": true
+        }
+      ],
+      "returns": [
+        "integer"
+      ]
+    },
+    "fablex.events.off": {
+      "params": [
+        {
+          "type": "integer"
+        }
+      ],
+      "returns": [
+        "boolean"
+      ]
+    },
+    "fablex.events.on": {
+      "params": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "fun(payload: FablexJsonValue, topic: string)"
+        }
+      ],
+      "returns": [
+        "integer"
+      ]
+    },
+    "fablex.every": {
+      "params": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "fun()"
+        },
+        {
+          "type": "\"session\"|\"world\"",
+          "optional": true
+        }
+      ],
+      "returns": [
+        "integer"
+      ]
+    },
+    "fablex.has": {
+      "params": [
+        {
+          "type": "string"
+        }
+      ],
+      "returns": [
+        "boolean"
+      ]
+    },
+    "fablex.hooks.off": {
+      "params": [
+        {
+          "type": "integer"
+        }
+      ],
+      "returns": [
+        "boolean"
+      ]
+    },
+    "fablex.hooks.on": {
+      "params": [
+        {
+          "type": "FablexHookPoint"
+        },
+        {
+          "type": "fun(ctx: FablexHookContext): FablexHookControl?"
+        },
+        {
+          "type": "integer",
+          "optional": true
+        }
+      ],
+      "returns": [
+        "integer"
+      ]
+    },
+    "fablex.interop.call": {
+      "params": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "FablexJsonValue",
+          "optional": true
+        }
+      ],
+      "returns": [
+        "FablexJsonValue?",
+        "string?"
+      ]
+    },
+    "fablex.interop.get": {
+      "params": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "string",
+          "optional": true
+        }
+      ],
+      "returns": [
+        "table<string, fun(...): FablexJsonValue?, string?>?",
+        "string?"
+      ]
+    },
+    "fablex.interop.provide": {
+      "params": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "table<string, fun(args: FablexJsonValue): FablexJsonValue>"
+        }
+      ],
+      "returns": [
+        "string"
+      ]
+    },
+    "fablex.interop.version": {
+      "params": [
+        {
+          "type": "string"
+        }
+      ],
+      "returns": [
+        "string?"
+      ]
+    },
+    "fablex.log.debug": {
+      "params": [
+        {
+          "type": "any"
+        }
+      ],
+      "returns": []
+    },
+    "fablex.log.error": {
+      "params": [
+        {
+          "type": "any"
+        }
+      ],
+      "returns": []
+    },
+    "fablex.log.info": {
+      "params": [
+        {
+          "type": "any"
+        }
+      ],
+      "returns": []
+    },
+    "fablex.log.trace": {
+      "params": [
+        {
+          "type": "any"
+        }
+      ],
+      "returns": []
+    },
+    "fablex.log.warn": {
+      "params": [
+        {
+          "type": "any"
+        }
+      ],
+      "returns": []
+    },
+    "fablex.mod.active_mods": {
+      "params": [],
+      "returns": [
+        "string[]"
+      ]
+    },
+    "fablex.mod.has_domain": {
+      "params": [
+        {
+          "type": "string"
+        }
+      ],
+      "returns": [
+        "boolean"
+      ]
+    },
+    "fablex.mod.is_mod_loaded": {
+      "params": [
+        {
+          "type": "string"
+        }
+      ],
+      "returns": [
+        "boolean"
+      ]
+    },
+    "fablex.mod.plugin_state": {
+      "params": [
+        {
+          "type": "string",
+          "optional": true
+        }
+      ],
+      "returns": [
+        "\"running\"|\"suspended\"|\"quarantined\"|\"disabled\"|nil"
+      ]
+    },
+    "fablex.now": {
+      "params": [],
+      "returns": [
+        "number"
+      ]
+    },
+    "fablex.pipeline": {
+      "params": [
+        {
+          "type": "string"
+        }
+      ],
+      "returns": [
+        "FablexPipeline"
+      ]
+    },
+    "fablex.task": {
+      "params": [
+        {
+          "type": "fun()"
+        },
+        {
+          "type": "\"session\"|\"world\"",
+          "optional": true
+        }
+      ],
+      "returns": [
+        "integer"
+      ]
+    },
+    "fablex.wait": {
+      "params": [
+        {
+          "type": "number"
+        }
+      ],
+      "returns": []
+    },
+    "fablex.yield": {
+      "params": [],
+      "returns": []
+    }
+  },
+  "callbacks": {
+    "on_init": "fun()?",
+    "on_load": "fun()?",
+    "on_reload": "fun()?",
+    "on_save": "fun()?",
+    "on_shutdown": "fun()?",
+    "on_tick": "fun(dt_seconds: number)?",
+    "on_world_pre_init": "fun()?",
+    "on_world_ready": "fun()?"
+  },
+  "fields": {
+    "FablexActorCoSave.id": {
+      "type": "string"
+    },
+    "FablexContractInfo.gather": {
+      "type": "FablexGatherRule"
+    },
+    "FablexContractInfo.name": {
+      "type": "string"
+    },
+    "FablexContractInfo.providers": {
+      "type": "string[]"
+    },
+    "FablexHookContext.cancelled": {
+      "type": "boolean"
+    },
+    "FablexHookContext.data": {
+      "type": "table<string, boolean|integer|number|string|number[]>"
+    },
+    "FablexHookContext.dt_seconds": {
+      "type": "number"
+    },
+    "FablexHookContext.hook_point": {
+      "type": "FablexHookPoint"
+    },
+    "FablexHookContext.source_mod": {
+      "type": "string",
+      "optional": true
+    },
+    "FablexHookContext.vpath": {
+      "type": "string",
+      "optional": true
+    },
+    "FablexPipeline.seam": {
+      "type": "string"
+    },
+    "FablexPipelineClamp.max": {
+      "type": "number",
+      "optional": true
+    },
+    "FablexPipelineClamp.min": {
+      "type": "number",
+      "optional": true
+    },
+    "FablexPipelineHandle.id": {
+      "type": "integer"
+    },
+    "FablexPipelineOverrideOpts.priority": {
+      "type": "integer",
+      "optional": true
+    },
+    "FablexPipelineOverrideOpts.weak": {
+      "type": "boolean",
+      "optional": true
+    },
+    "FablexPipelineResult.base": {
+      "type": "number"
+    },
+    "FablexPipelineResult.flags": {
+      "type": "integer"
+    },
+    "FablexPipelineResult.override_rival": {
+      "type": "string",
+      "optional": true
+    },
+    "FablexPipelineResult.override_winner": {
+      "type": "string",
+      "optional": true
+    },
+    "FablexPipelineResult.reentrant": {
+      "type": "boolean"
+    },
+    "FablexPipelineResult.trace": {
+      "type": "string",
+      "optional": true
+    },
+    "FablexPipelineResult.value": {
+      "type": "number"
+    },
+    "FablexPipelineResult.vetoed": {
+      "type": "{ mod_id: string, reason: string }",
+      "optional": true
+    }
+  },
+  "types": {
+    "FablexGatherRule": [
+      "\"any\"|\"all\"|\"sum\"|\"min\"|\"max\"|\"list\"|\"first\""
+    ],
+    "FablexHookControl": [
+      "cancel",
+      "continue",
+      "stop_propagation"
+    ],
+    "FablexHookPoint": [
+      "asset_resolve",
+      "combat_damage",
+      "combat_finisher",
+      "demon_door",
+      "encounter_spawn",
+      "job_reward",
+      "menu_event",
+      "npc_relationship",
+      "npc_routine",
+      "price_calc",
+      "property_rent",
+      "quest_stage_changed",
+      "region_stream",
+      "save_load",
+      "save_write",
+      "shop_populate",
+      "spell_upgrade",
+      "string",
+      "tick",
+      "ui_render",
+      "world_pre_init",
+      "world_ready"
+    ],
+    "FablexJsonValue": [
+      "FablexJsonScalar|FablexJsonValue[]|table<string, FablexJsonValue>"
+    ]
+  }
+}

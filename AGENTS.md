@@ -56,6 +56,9 @@ waived.
   `docs/`, `docs/src/data/fx-codes.json`, and the count in `tests/e2e/test_harness_selfcheck.py`.
 - **A new or changed Lua function** needs the generated reference:
   `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`.
+- **The stable Lua API** is locked in `sdk-types/stable_lua_api.json`. After you add a stable
+  function, run `FABLEX_UPDATE_STABLE_API=1 cargo test -p fablex-script --test stable_api`. It only
+  adds entries. Removing or changing one needs the deprecation described in the stability page.
 - **The API list** (`/reference/api/`) is built from the Lua reference and the C header. After
   0.1.0 is released, add each new Lua or host function to `docs/src/data/api-added.json` with the
   version that adds it, such as `"fablex.player.jump": "0.2.0"`. A host function that does nothing
