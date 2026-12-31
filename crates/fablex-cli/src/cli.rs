@@ -55,6 +55,10 @@ pub enum Commands {
     /// Refresh embedded JSON Schemas, LuaLS stubs, and C/C++ SDK headers inside a mod folder.
     #[cfg(feature = "full-dev")]
     SyncSdk(SyncSdkArgs),
+    /// Let your editor suggest the game's own item, quest and other names in a Lua mod. Reads them
+    /// from your copy of the game into a file that stays on your PC.
+    #[cfg(feature = "full-dev")]
+    Names(NamesArgs),
     /// Generate or drift-check `sdk-types/fablex_sdk.h`, `fablex_api.lua` and `fablex_api.json`.
     #[cfg(feature = "full-dev")]
     Codegen(CodegenArgs),
@@ -1732,6 +1736,26 @@ pub struct SyncSdkArgs {
     #[arg(long)]
     pub native: bool,
     /// Emit machine-readable JSON (`fablex.sync-sdk/1`) on stdout.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `fablex names`.
+#[derive(Debug, Clone, Args)]
+pub struct NamesArgs {
+    /// Path to the mod directory (defaults to current working directory).
+    #[arg(value_name = "MOD_DIR", conflicts_with = "find")]
+    pub dir: Option<PathBuf>,
+    /// The game folder (the one with the game's .exe). Nothing there is changed.
+    #[arg(long, value_name = "GAME_DIR")]
+    pub game: PathBuf,
+    /// JSON file that says where the game keeps its names. Replaces the built-in list.
+    #[arg(long, value_name = "FILE", conflicts_with = "find")]
+    pub rules: Option<PathBuf>,
+    /// Show where the game's files hold this text instead, to write a rule from it.
+    #[arg(long, value_name = "TEXT")]
+    pub find: Option<String>,
+    /// Emit machine-readable JSON (`fablex.names/1`) on stdout.
     #[arg(long)]
     pub json: bool,
 }

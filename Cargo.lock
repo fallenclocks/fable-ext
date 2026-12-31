@@ -607,6 +607,7 @@ dependencies = [
  "gltf",
  "jsonschema",
  "lzxc",
+ "rusqlite",
  "semver",
  "serde",
  "serde_json",

@@ -378,7 +378,8 @@ The standalone `fablex-ids-<build>.zip` from the `ids-v<n>` release is optional 
 
 1. In an up-to-date checkout, run `scripts\patchday\Run-PatchDay.cmd` once. It finds the build already in the table and saves its EXE locally as the baseline for the first patch.
 2. Finish [Commit what was learned](/architecture/fable-day-one/#commit-what-was-learned) and tick off the tracking issue.
-3. After each game update, follow the [Patch-day runbook](/architecture/patch-day-runbook/). The public release on Feb 23 may bring one. If the update looks large, run `Run-Recon-Fable.cmd -SkipSelfTest` first, to see whether the build changed shape.
+3. Find out where Fable keeps its item, stat, quest and character names with [`fablex names --find`](/reference/cli/#fablex-names), and fill in the rules in `data/game-names.json`. The rules say where to look and may be committed. The names themselves may not. Then check that a suggested item ID is the same as the one in the ID table.
+4. After each game update, follow the [Patch-day runbook](/architecture/patch-day-runbook/). The public release on Feb 23 may bring one. If the update looks large, run `Run-Recon-Fable.cmd -SkipSelfTest` first, to see whether the build changed shape.
 
 ## The drill
 
