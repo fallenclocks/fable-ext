@@ -4,7 +4,7 @@ description: A standalone Vortex extension that runs fablex check on your deploy
 ---
 
 :::note[Status: post-launch]
-This is a companion tool in the repository's `vortex-extension/` folder. The launch download doesn't include it, and it doesn't add Fable support to Vortex. Treat it as something for after launch.
+This is an optional companion tool, a separate download on [GitHub releases](https://github.com/fallenclocks/fable-ext/releases). The FableExt runtime doesn't include it, and it doesn't add Fable support to Vortex. Treat it as something for after launch.
 :::
 
 The extension runs `fablex check <FableExtMods> --json` on your deployed mods and shows conflicts, schema errors, missing domains and dependency cycles inside Vortex. It works like the MO2 diagnostics plugin, with the same command and the same defaults (errors and warnings shown, info hidden). It is only active when the active game id is `fable`.
@@ -21,7 +21,7 @@ The extension runs `fablex check <FableExtMods> --json` on your deployed mods an
 
 ## Install
 
-1. In `vortex-extension/`, run `npm run package` to create `dist/fablex-vortex-diagnostics-<version>.zip`.
+1. Download `fable-ext-<version>-vortex-extension.zip` from [GitHub releases](https://github.com/fallenclocks/fable-ext/releases). To build it from the source code instead, run `npm run package` in `vortex-extension/`, which creates `dist/fablex-vortex-diagnostics-<version>.zip`.
 2. In Vortex open Extensions, choose **Install From File**, and pick the zip. Alternatively copy the files into `%APPDATA%\Vortex\plugins\fablex-diagnostics\` so `info.json` and `index.js` sit directly in that folder, and restart Vortex.
 
 ## Locating the fablex CLI

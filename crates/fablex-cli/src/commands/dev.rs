@@ -460,6 +460,12 @@ pub fn sync_mod(mod_dir: &Path, target: &Path) -> Result<Vec<String>, String> {
 /// of the file (comments included). Returns true when the file changed.
 pub fn set_dev_switches(mods_dir: &Path, on: bool) -> Result<bool, String> {
     let path = mods_dir.join("_config").join("fablex.toml");
+    if on {
+        // Before the game's first start there is no file yet, and FableExt writes its default
+        // one, with the help text, only when it is missing.
+        fablex_scene::ensure_default_fablex_toml(mods_dir)
+            .map_err(|e| format!("write {}: {e}", path.display()))?;
+    }
     let old = fs::read_to_string(&path).unwrap_or_default();
     let new = with_dev_switch(&with_dev_switch(&old, "live_link", on), "hot_reload", on);
     if new == old {
@@ -529,6 +535,23 @@ mod tests {
 
     fn with_hot_reload(text: &str, on: bool) -> String {
         with_dev_switch(text, "hot_reload", on)
+    }
+
+    #[test]
+    fn before_the_first_start_the_settings_file_keeps_its_help_text() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        assert!(!set_dev_switches(tmp.path(), false).unwrap());
+        assert!(!tmp.path().join("_config").exists());
+
+        assert!(set_dev_switches(tmp.path(), true).unwrap());
+        let text = fs::read_to_string(tmp.path().join("_config/fablex.toml")).unwrap();
+        assert!(
+            text.starts_with(fablex_scene::DEFAULT_FABLEX_TOML),
+            "{text}"
+        );
+        let parsed: toml::Table = toml::from_str(&text).unwrap();
+        assert_eq!(parsed["dev"]["hot_reload"].as_bool(), Some(true));
+        assert_eq!(parsed["dev"]["live_link"].as_bool(), Some(true));
     }
 
     #[test]
