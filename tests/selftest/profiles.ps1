@@ -284,6 +284,12 @@ Check 'crash: a hang passes only where the profile allows it' (
     (Get-CrashDiedRow (New-CrashLaunch 'hang' $own) $true).Status -eq 'PASS' -and (Get-CrashDiedRow (New-CrashLaunch 'hang' $own) $false).Status -eq 'FAIL')
 Check 'crash: a game that never crashed fails' ((Get-CrashDiedRow (New-CrashLaunch 'no-crash' $null) $true).Status -eq 'FAIL')
 
+# The start after the planned crash.
+function New-Restart([string]$outcome) { return [pscustomobject]@{ Outcome = $outcome; Note = '' } }
+Check 'restart: a finished start needs no extra row' (@(Get-RestartResult (New-Restart 'done')).Count -eq 0)
+Check 'restart: another crash fails' ((Get-RestartResult (New-Restart 'crash')).Status -eq 'FAIL')
+Check 'restart: a game that does not start again is skipped' ((Get-RestartResult (New-Restart 'no-start')).Status -eq 'SKIP')
+
 # DLLs of the game for the check of addresses in a DLL.
 $g = New-Fake @('Bin\Game.exe', 'Bin\core.dll', 'Engine\core.dll', 'Engine\render.dll', 'Bin\version.dll', 'Bin\steam_api64.dll', 'Engine\unused.dll')
 Set-Content -LiteralPath (Join-Path $g (Join-Path 'Engine' 'render.dll')) -Value ('x' * 100)

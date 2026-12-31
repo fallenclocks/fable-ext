@@ -30,12 +30,19 @@ pub fn execute(args: &LiveArgs) -> Result<(), String> {
     match &args.command {
         LiveCommand::Status => {
             let mods = game.request(json!({"op": "mods"}))?;
+            let answer_ms = answer_ms(&mut game)?;
             let stats = game.request(json!({"op": "stats"}))?;
             if args.json {
-                println!("{}", json!({"stats": stats, "mods": mods}));
+                println!(
+                    "{}",
+                    json!({"stats": stats, "mods": mods, "answer_ms": answer_ms})
+                );
                 return Ok(());
             }
-            println!("Connected. The game is at frame {}.", stats["frame"]);
+            println!(
+                "Connected. The game is at frame {} and answers in {answer_ms} ms.",
+                stats["frame"]
+            );
             for m in mods.as_array().into_iter().flatten() {
                 println!(
                     "  {}  {}  {:.3} ms per frame",
@@ -123,6 +130,17 @@ pub fn execute(args: &LiveArgs) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// How long one answer takes, in milliseconds: the average of 20 requests one after another.
+fn answer_ms(game: &mut LiveClient) -> Result<f64, String> {
+    const TIMES: u32 = 20;
+    let start = std::time::Instant::now();
+    for _ in 0..TIMES {
+        game.request(json!({"op": "stats"}))?;
+    }
+    let ms = start.elapsed().as_secs_f64() * 1000.0 / f64::from(TIMES);
+    Ok((ms * 100.0).round() / 100.0)
 }
 
 /// Text as it is, everything else as JSON.
