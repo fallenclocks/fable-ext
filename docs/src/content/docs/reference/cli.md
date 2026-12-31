@@ -686,7 +686,7 @@ Nobody can know where Fable keeps its names before it is out, so for now you hav
 - The names belong to the game, so don't publish that file. Git ignores its folder and `fablex pack` leaves it out.
 - Items and stats are suggested as FableExt IDs. `HealthPotion` in the game's files becomes `fable:health_potion`, and the suggestion also shows the game's own spelling. Quests and character templates keep the game's spelling. IDs of other mods don't get a warning.
 - A suggested name exists in the game's files, but that doesn't mean FableExt can already use it. `fablex.inventory.known_items()` lists the items that work.
-- It reads `.bxml`, binary `.xml` and `.str` files and unencrypted `.slt` databases, also inside `.zip` archives. It never decrypts anything and never writes to the game folder.
+- It reads `.bxml`, binary `.xml` and `.str` files and unencrypted `.slt` databases, also inside `.zip` archives. It can't read XML files in plain text yet. It never decrypts anything and never writes to the game folder.
 - It exits with `1` and keeps the old file if it finds no names.
 
 A rules file says where to look:

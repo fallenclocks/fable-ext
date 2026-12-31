@@ -35,6 +35,8 @@ const NAMES_FILE: &str = "game_names.lua";
 const MAX_NAME_BYTES: usize = 128;
 /// Places that `--find` shows.
 const MAX_PLACES: usize = 40;
+/// Problems that are printed one by one. A game can have thousands of unreadable files.
+const MAX_PROBLEMS: usize = 10;
 /// Values that `--find` shows for each place.
 const MAX_EXAMPLES: usize = 3;
 
@@ -336,13 +338,13 @@ fn collect(game: &Path, mod_dir: &Path, rules: &[(&Rule, Place<'_>)]) -> Result<
             )
         },
     )?;
-    found.problems = problems;
     for ((rule, _), _) in rules.iter().zip(seen).filter(|(_, seen)| !seen) {
         found.problems.push(Problem {
             file: rule.file.clone(),
             reason: format!("no {} found with this rule", rule.kind.plural()),
         });
     }
+    found.problems.extend(problems);
     Ok(found)
 }
 
@@ -587,8 +589,14 @@ fn shorten(text: &str) -> String {
 }
 
 fn print_problems(problems: &[Problem]) {
-    for problem in problems {
+    for problem in problems.iter().take(MAX_PROBLEMS) {
         println!("{}: {}", problem.file, problem.reason);
+    }
+    if problems.len() > MAX_PROBLEMS {
+        println!(
+            "{} more like these. --json lists them all.",
+            problems.len() - MAX_PROBLEMS
+        );
     }
 }
 

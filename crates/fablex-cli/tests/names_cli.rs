@@ -258,6 +258,17 @@ fn find_shows_where_a_known_name_is() {
     let (ok, out, _) = s.run(&["--find", "no such thing"]);
     assert!(ok);
     assert!(out.contains("Not found"), "{out}");
+
+    // A game can have thousands of files that cannot be read, such as plain-text XML.
+    for i in 0..30 {
+        put(&s.game.join(format!("Ui/{i}.xml")), b"<Ui/>");
+    }
+    let (ok, out, _) = s.run(&["--find", "tough"]);
+    assert!(ok);
+    assert!(
+        out.contains("table Stats") && out.contains("20 more"),
+        "{out}"
+    );
 }
 
 #[test]
