@@ -816,9 +816,6 @@ mod tests {
     use fablex_bridge_api::{WindowDrawCallback, WindowSpec};
     use std::sync::{Arc, Mutex as StdMutex};
 
-    /// ImGui allows one context at a time.
-    static ONE_CONTEXT: StdMutex<()> = StdMutex::new(());
-
     fn ctx() -> imgui::Context {
         let mut c = imgui::Context::create();
         c.set_ini_filename(None);
@@ -843,10 +840,11 @@ mod tests {
         }
     }
 
-    // The input queue is process-global: run the ImGui scenarios in one test.
     #[test]
     fn a_long_notice_wraps_and_stays_on_the_screen() {
-        let _one = ONE_CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
+        let _imgui = crate::IMGUI_CONTEXT_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut c = ctx();
         let titles = ["FableExt Notices".to_owned()];
         let mut size = |line: &str| {
@@ -871,7 +869,9 @@ mod tests {
 
     #[test]
     fn imgui_windows_take_typing_history_and_close() {
-        let _one = ONE_CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
+        let _imgui = crate::IMGUI_CONTEXT_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         clear_input();
         let reg = OverlayUiRegistry::default();
         let submitted = Arc::new(StdMutex::new(Vec::<String>::new()));
@@ -908,9 +908,6 @@ mod tests {
         let mut spec = WindowSpec::interactive("fablex.console", "Console");
         spec.toggle_key = Some(KeyChord::key(vk::OEM_3));
         reg.register_window("fablex", spec, cb).unwrap();
-        let _imgui = crate::IMGUI_CONTEXT_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         let mut c = ctx();
 
         // Closed: nothing drawn, typing goes nowhere.
