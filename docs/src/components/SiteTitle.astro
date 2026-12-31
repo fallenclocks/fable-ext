@@ -1,29 +1,46 @@
 ---
-// Starlight's logo and name, with a link into the docs. The homepage has no sidebar, and Starlight
-// hides the links on the right of the bar on phones, so the link goes here.
+// Starlight's logo and name, with links into the docs. The homepage has no sidebar, and Starlight
+// hides the links on the right of the bar on phones, so the links go here.
 import Default from '@astrojs/starlight/components/SiteTitle.astro';
 ---
 
 <Default />
-<a class="docs" href="/getting-started/what-is-fableext/">Docs</a>
+<nav aria-label="Main">
+  <a href="/getting-started/what-is-fableext/">Docs</a>
+  <a href="/reference/api/">API</a>
+</nav>
 
 <style>
-  .docs {
+  nav {
+    display: flex;
     align-self: center;
+    gap: 0.75rem;
     margin-inline-start: 1.25rem;
+  }
+  nav a {
     padding: 0.25rem;
     border-radius: 0.25rem;
     color: var(--sl-color-gray-1);
     font-weight: 600;
     text-decoration: none;
   }
-  .docs:hover {
+  nav a:hover {
     color: var(--sl-color-text-accent);
     text-decoration: underline;
   }
-  @media (max-width: 22.5rem) {
-    .docs {
-      margin-inline-start: 0.125rem;
+  @media (max-width: 25rem) {
+    nav {
+      gap: 0.5rem;
+      margin-inline-start: 0.5rem;
+    }
+  }
+  /* On a small phone only the logo fits beside the links. The name stays for screen readers. */
+  @media (max-width: 22rem) {
+    :global(.site-title span) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      clip-path: inset(50%);
     }
   }
 </style>
