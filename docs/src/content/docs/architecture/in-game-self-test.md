@@ -67,7 +67,7 @@ The runner appends JSON lines to `FableExtMods/_runtime/selftest/results.jsonl` 
 
 ## Checks per game
 
-The Sledgehammer gate is a set of test runs: the self-test and the overlay check in Cyberpunk 2077, Red Dead Redemption 2 and Forza Horizon 6, then in Fable from Early Access. Every case runs in every game, but the expected results differ. "Expected PASS" for RDR2 and FH6 is what the case should do there. Nobody has seen that result yet.
+The self-test and the overlay check run in Cyberpunk 2077 before release, then in Fable from Early Access. Red Dead Redemption 2 and Forza Horizon 6 have profiles too, but the release does not wait for them. Every case runs in every game, but the expected results differ. "Expected PASS" for RDR2 and FH6 is what the case should do there. Nobody has seen that result yet.
 
 | Checks | Cyberpunk 2077 | RDR2 | FH6 | Fable |
 | :--- | :--- | :--- | :--- | :--- |
@@ -97,7 +97,7 @@ The Sledgehammer gate is a set of test runs: the self-test and the overlay check
 | `overlay.visible_fg_off`, `overlay.no_flicker_fg_off`, `display.minimise`, `display.resize`, `notice.mods_off`, `menu.f10`, `input.button_outside`, `console.opens`, `console.typing`, `console.history`, `console.mouse`, `console.closes` | Asked only when the automatic check did not pass | Same | Same | Same |
 | `gamepass.*` | Run on its own when owned on Game Pass | Refused (no Store copy) | Refused (account risk) | Run on its own |
 
-A gate run passes when every case is PASS, a canary FAILs, or the case is SKIP for a reason listed above.
+A run passes when every case is PASS, a canary FAILs, or the case is SKIP for a reason listed above.
 
 ## Running it
 

@@ -27,8 +27,8 @@
   Test game profile: the name of a file in the games folder next to this script.
     cyberpunk  Cyberpunk 2077, the pre-release stand-in (default)
     fable      Fable, from Early Access (values marked TODO are filled in on day one)
-    rdr2       Red Dead Redemption 2 (Steam, DX12, Story Mode), a Sledgehammer gate game
-    fh6        Forza Horizon 6 (Steam), a Sledgehammer gate game. Offline only: refuses
+    rdr2       Red Dead Redemption 2 (Steam, DX12, Story Mode), optional
+    fh6        Forza Horizon 6 (Steam), optional. Offline only: refuses
                to run unless Windows Firewall blocks the game EXE
   Everything game-specific (EXE, Steam app ID, launch arguments, other mod tools to
   refuse, crash reporter behaviour, timeouts) lives in games\<name>.psd1.
