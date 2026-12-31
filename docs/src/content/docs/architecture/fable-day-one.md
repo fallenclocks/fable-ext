@@ -12,10 +12,7 @@ Nothing from the game goes into the repository or into CI output: no EXE, no gam
 ## Before Feb 18
 
 - [ ] **Preload** the game on the test PC (Steam).
-- [ ] **Register the self-hosted runner** for address library regeneration on that PC: repository Settings > Actions > Runners > New self-hosted runner (Windows x64), with the labels `self-hosted`, `windows` and `fable-game`. The runner needs PowerShell 7 and a Rust toolchain (`cargo build --release -p fablex-cli` runs on it). Run it as a normal user, not as a service account with access to other data.
-- [ ] Set the **runner's environment** (on the PC, never in the repository): `FABLE_GAME_DIR` = the install folder, for example `D:\SteamLibrary\steamapps\common\Fable`; `FABLE_EXE_NAME` is set on day one.
-- [ ] Set the **repository variable** `FABLE_STEAM_APP_ID` = `2769570` (Settings > Secrets and variables > Actions > Variables).
-- [ ] Set the **`ADDRLIB_PR_TOKEN` secret** (fine-grained token with contents and pull-request write on this repository), so CI runs on the regeneration pull requests.
+- [ ] **Set up the PC for game updates:** a clone of this repository, Rust and a signed-in GitHub CLI, as in the [Patch-day runbook](/architecture/patch-day-runbook/#one-time-setup-maintainer-pc). After each game update, `scripts\patchday\Run-PatchDay.cmd` finds the functions again and opens the pull request. No GitHub settings are needed for it.
 - [x] **Confirm the runtime.** 0.1.0 ships on Sledgehammer (#237, decided on December 31), so `[core] runtime` stays `sledgehammer`. The day-one self-test runs on it; the `*-OwnRuntime.cmd` files (`-Runtime fablex`) run it on FableExt's own.
 - [ ] Do the [release dry run](/architecture/release-day-runbook/#release-dry-run-by-feb-10) (#67) and the [drill](/architecture/release-day-runbook/#the-drill) (#140) by Feb 10, and the drill again in the week before release.
 - [ ] Run the clean-room ForzaTech Day-1 + Day-2 rehearsal suite: `cargo test --locked -p fablex-cli --test day1_rehearsal`. It checks `sledgehammer.toml`, `engine-packs/forzatech.json`, `run-directions/fable.json`, `fablex recon`, empty-baseline `fablex sync-preview --field-specs`, and Build v1 -> v2 patch holds (`min_reader = 2`).
@@ -76,7 +73,7 @@ Only with access to the PC Game Pass / Microsoft Store copy. FableExt must refus
 - [ ] Update the test game in `CONTRIBUTING.md` and the [In-game self-test](/architecture/in-game-self-test/) page once Fable replaces Cyberpunk 2077, and make `fable` the default `-Game` in `Run-SelfTest.cmd`.
 - [ ] File issues for anything that failed, with the redacted `summary.txt`. Attach the newest `local\selftest` folder only if it is needed, and only for people you trust.
 - [ ] Write the screens and keys seen today into `run-directions/fable.json` (its README lists the steps), so an AI model can run the discovery sessions with Sledgehammer's session tools.
-- [ ] Set `FABLE_EXE_NAME` on the runner to the confirmed `ExeRel`, and restart the runner. From the first game update on, the **Address library regeneration** workflow (Actions > Address library regeneration > Run workflow on `main`) then opens the pull request for the new build. IDs it reports as **broken** need a new signature; until then, mods that need them are disabled with `FX-E304`, which is the designed behavior.
+- [ ] From the first game update on, run `scripts\patchday\Run-PatchDay.cmd`, which opens the pull request for the new build. IDs it reports as **broken** need a new signature. Until then, mods that need them are disabled with `FX-E304`, which is the designed behavior.
 
 ## Never commit
 

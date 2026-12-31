@@ -40,7 +40,7 @@ All of them are in the self-test bundle: `fable-ext-selftest-win64.zip` from the
 
 ## Before the day
 
-- Everything under *Before Feb 18* in the [Day-one checklist](/architecture/fable-day-one/), including the self-hosted runner.
+- Everything under *Before Feb 18* in the [Day-one checklist](/architecture/fable-day-one/).
 - **Run the drill** (below) at least once on the newest bundle, and once more in the week before release. Note the times.
 - Preload Fable. The evening before, download the newest bundle and the newest release candidate's `win64-runtime.zip`, and extract the bundle.
 - After the last release candidate, merge nothing into `main` that is not for the launch. The final tag has to be on `main`, so whatever is merged ships.
