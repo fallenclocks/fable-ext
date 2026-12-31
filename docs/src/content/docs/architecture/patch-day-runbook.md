@@ -7,7 +7,7 @@ When Fable updates, function addresses move. Most FableExt IDs are still found b
 
 ```
 Steam updates the game
-  -> patch-day.ps1 on the maintainer's PC (or the self-hosted runner)
+  -> patch-day.ps1 on the maintainer's PC
        regenerate -> check -> repair -> AI agent triage -> pull request
   -> maintainer: in-game self-test, review, merge
   -> "Address library publish" workflow: release ids-v<N> (fablex-ids.json,
@@ -36,12 +36,15 @@ Players only get a table after a maintainer merges it. No game file enters the r
 2. Optional, for the agent step: the [Claude Code CLI](https://code.claude.com/docs/en/overview) installed and signed in. `patch-day.ps1 -Agent auto` (the default) uses it when `claude` is on `PATH`; `-AgentModel opus` picks a model. Without it, the pull request lists the IDs that need review.
 3. On Feb 18, after the first table for the launch build is merged, run `scripts\patchday\Run-PatchDay.cmd` once. It finds the build already in the table, saves its EXE to `%LOCALAPPDATA%\FableExt\patchday\builds\<sha256>\` and stops. **The first patch needs that saved EXE for repairs.** Without it, only the shift of the neighboring IDs is available and nothing is applied automatically.
 4. Optional, for the cross-check: unpack Sledgehammer's self-test bundle next to the clone (`..\sledgehammer-selftest`), or set `SLEDGEHAMMER_DISCOVER` to its `tools\sledgehammer-discover.exe`, or pass `-Discover <path>`. `-Discover none` skips it. Registry carry needs a Sledgehammer build whose `sledgehammer-discover --help` lists `--carry-registries`; an older tool still gives the function match counts.
-5. To run unattended, register the self-hosted runner described in the [Day-one checklist](/architecture/fable-day-one/) and set the repository variable `PATCHDAY_AGENT` (`claude` or `none`). The **Address library regeneration** workflow detects a new Steam build and runs the same script. Keep the runner's baseline folder with `FABLE_PATCHDAY_STORE` if it should not use `%LOCALAPPDATA%`.
+5. Optional, and not recommended: the **Address library regeneration** workflow can run the same script unattended on a self-hosted runner. [GitHub advises against self-hosted runners for public repositories](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/add-runners), because a pull request from a fork could run code on that PC. We don't use one. If you set one up anyway:
+   - Give the runner the labels `self-hosted`, `windows` and `fable-game`, and run it as a normal user without access to other data. It needs PowerShell 7 and Rust.
+   - On the PC, set `FABLE_GAME_DIR` to the install folder and `FABLE_EXE_NAME` to the game's EXE. Set `FABLE_PATCHDAY_STORE` if the saved EXEs should not go to `%LOCALAPPDATA%`.
+   - In the repository, set the variables `FABLE_STEAM_APP_ID` (`2769570`) and `PATCHDAY_AGENT` (`claude` or `none`), and the secret `ADDRLIB_PR_TOKEN`, a fine-grained token with contents and pull-request write. Without the token, CI does not start by itself on the pull requests it opens.
 
 ## On patch day
 
 1. Let Steam finish the update. Do not start the game first if you can avoid it (nothing breaks if you do).
-2. Double-click `scripts\patchday\Run-PatchDay.cmd`, or run the regeneration workflow. It prints each step; the run folder is `local\patchday\<time>\`.
+2. Double-click `scripts\patchday\Run-PatchDay.cmd`. It prints each step; the run folder is `local\patchday\<time>\`.
 3. Open the pull request it made. The report says how many IDs were unchanged, moved, repaired, suspect, need review or are unresolved.
 4. For anything left (draft pull request): read the candidates in `patch-report.json` (or the agent's notes), decide, and apply your picks from a clean table on the pull request's branch:
 

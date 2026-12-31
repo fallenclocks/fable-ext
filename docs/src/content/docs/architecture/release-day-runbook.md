@@ -40,7 +40,7 @@ All of them are in the self-test bundle: `fable-ext-selftest-win64.zip` from the
 
 ## Before the day
 
-- Everything under *Before Feb 18* in the [Day-one checklist](/architecture/fable-day-one/), including the self-hosted runner.
+- Everything under *Before Feb 18* in the [Day-one checklist](/architecture/fable-day-one/).
 - **Run the drill** (below) at least once on the newest bundle, and once more in the week before release. Note the times.
 - Preload Fable. The evening before, download the newest bundle and the newest release candidate's `win64-runtime.zip`, and extract the bundle.
 - After the last release candidate, merge nothing into `main` that is not for the launch. The final tag has to be on `main`, so whatever is merged ships.
@@ -66,7 +66,7 @@ The release workflow is rehearsed end to end before the day, so Feb 18 only adds
 7. **Upload the candidate to Nexus Mods before launch**, on an unpublished page, as soon as Nexus has a Fable page or agrees on another place for it (#36). Nexus scans every upload and can hold a new DLL for a manual review. That should happen now, not on Feb 18. Note how long the scan took.
 8. Fix anything found on `main` and tag `rc.2`. Candidates are never deleted, so links in the Nexus thread keep working.
 
-On Feb 18 the final tag `v0.1.0` goes on `main`, which then holds the last candidate plus only the day-one changes: the ID table with its canary report and evidence, the confirmed profile values, the launch texts, the Nexus game ID in the MO2 plugin if Nexus has given one (#36), and, only if the overlay check on Fable fails, the overlay turned off by default. The `[core] runtime` default (`sledgehammer`) is confirmed or turned back before this, at the Sledgehammer go or no-go (#237, Jan 25), so it is already in the candidates.
+On Feb 18 the final tag `v0.1.0` goes on `main`, which then holds the last candidate plus only the day-one changes: the ID table with its canary report and evidence, the confirmed profile values, the launch texts, the Nexus game ID in the MO2 plugin if Nexus has given one (#36), and, only if the overlay check on Fable fails, the overlay turned off by default. The `[core] runtime` default is `sledgehammer` (#237), and the candidates already ship with it.
 
 `fablex-abi`, `fablex-sdk`, and `fablex-bridge-api` ship via the GitHub release tag (used by `fablex new --lang rust`) and the standalone SDK archives (`--sdk-path`), not on crates.io (#282), so release day has no publish step for them.
 

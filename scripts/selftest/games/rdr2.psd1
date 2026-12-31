@@ -1,5 +1,5 @@
-# Self-test game profile: Red Dead Redemption 2 (Rockstar, RAGE engine), a stand-in
-# for the Sledgehammer gate (Steam, DX12, Story Mode only). See fable.psd1 for what
+# Self-test game profile: Red Dead Redemption 2 (Rockstar, RAGE engine), an
+# optional stand-in (Steam, DX12, Story Mode only). See fable.psd1 for what
 # each key means.
 #
 # Known from backlot's live runs on retail Steam RDR2 (Dec 2026): app ID 1174180,
