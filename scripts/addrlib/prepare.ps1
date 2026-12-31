@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory, Position = 0)][string]$Game,
     [string]$Sledgehammer = (Join-Path $PSScriptRoot "../../../sledgehammer"),
     [string]$Exe,
+    [ValidateRange(0, 2147483647)][int]$CandidateOffset,
     [string[]]$Review = @(),
     [string]$Recordings,
     [string]$Menu,
@@ -38,6 +39,7 @@ if (-not $NoBuild) {
 
 $options = @($prepare, $install, "--framework", $framework)
 if ($Exe) { $options += @("--exe", $Exe) }
+if ($PSBoundParameters.ContainsKey("CandidateOffset")) { $options += @("--candidate-offset", $CandidateOffset) }
 if ($Menu) { $options += @("--menu", $Menu) }
 if ($Idle) { $options += @("--idle", $Idle) }
 if ($Recordings) { $options += @("--recordings", $Recordings) }
