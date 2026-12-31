@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fablex_bxml::check_mods_dir;
 use fablex_scene::diagnostics::SwitchedOff;
+use fablex_scene::plugin_crashes::{PluginCrashes, PLUGIN_CRASHES_CODE};
 use fablex_scene::solver::mods_to_disable;
 use fablex_scene::{
     discover_mods_dir_with_options, Diagnostic, LoadOrderEntry, LoadOrderFile, LoadOrderGenerator,
@@ -860,6 +861,8 @@ impl StagedInstall {
                     dest.display()
                 ));
             }
+            // The new files get another try. The runtime compares them too, so failing is harmless.
+            let _ = PluginCrashes::forgive(&self.mods_dir, id);
             if let Some((parent, old)) = old {
                 // The new version is installed, so a leftover old copy is not a failure.
                 let _ = dispose(&old);
@@ -1105,6 +1108,11 @@ pub fn set_mod_enabled(mods_dir: &Path, mod_id: &str, enable: bool) -> Result<Mo
     if changed {
         save_disabled_mods(mods_dir, &disabled)?;
     }
+    // Switching it on also means: try it again although its plugin crashed the game.
+    let retry = enable
+        && PluginCrashes::forgive(mods_dir, mod_id)
+            .map_err(|e| format!("write _runtime/plugin_crashes.json: {e}"))?;
+    let changed = changed || retry;
     let dependents = if enable {
         Vec::new()
     } else {
@@ -1221,6 +1229,7 @@ pub fn list_installed(mods_dir: &Path) -> Vec<InstalledMod> {
         },
     );
 
+    let crashed = PluginCrashes::load(mods_dir).set_aside;
     let mut mods: Vec<InstalledMod> = Vec::new();
     for cand in &discovered.candidates {
         let id = cand.manifest.mod_id.clone();
@@ -1229,6 +1238,11 @@ pub fn list_installed(mods_dir: &Path) -> Vec<InstalledMod> {
             .map(|lo| lo.mods.iter().find(|e| e.mod_id == id));
         let state = if disabled.contains(&id) {
             ModState::Off
+        } else if let Some(crash) = crashed.get(&id).filter(|_| loaded.contains_key(&id)) {
+            ModState::Blocked {
+                code: PLUGIN_CRASHES_CODE.to_owned(),
+                reason: crash.reason(),
+            }
         } else if let Some(off) = blocked.get(&id).cloned() {
             ModState::Blocked {
                 code: off.code,

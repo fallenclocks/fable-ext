@@ -44,6 +44,7 @@ FableExt has two safe modes, one for problems with mods and one for problems wit
 
 - **Start without mods (`[boot] safe_mode` / `safe_mode_once`):** create an empty file named `safe_mode_once` in `FableExtMods/_config/` (or double-click **`FableExtMods\Start-FableExt-SafeMode.cmd`** if you installed the optional Diagnostics add-on). The **next** start then loads no mods (`FX-W081`), and the one after that loads them again. To stay in safe mode, set `safe_mode = "no_mods"` (no mods at all) or `safe_mode = "no_native"` (Lua and data mods only, no native DLL plugins) under `[boot]` in `FableExtMods/_config/fablex.toml`.
 - **Automatic boot-loop guard (`FX-W080`):** if the game crashes or exits twice in a row before the first frame finishes with mods loaded, the third start skips native DLL plugins (`no_native`), so you can reach the game and run `fablex doctor`. If that start does not finish either, the fourth runs without mods and without the in-game overlay, and a Windows message tells you so. One healthy start clears the guard.
+- **A plugin that crashed the game (`FX-W432`):** when a crash report blames the native plugin of a mod, the next start leaves that mod out, together with the mods that need it. It loads again when the mod, FableExt or the game is updated. To try it as it is, switch it on under **Mod Status** in the F10 menu or run `fablex mods enable <mod_id>`.
 - **Overlay safe mode (`FABLEX_SAFE_MODE=1` or `--mode safe-mode`):** turns off only the DX12 ImGui overlay (`FX-E310`). Mods still load and run normally.
 
 ### Asking for help
@@ -1073,4 +1074,14 @@ FableExt skipped mounting one asset file because its content did not match its f
 1. Update the mod, or run `fablex doctor --reset-asset-strikes` to try the file again.
 
 *For the mod's author:* Re-export the named asset in the expected ForzaTech format and verify it with `fablex check`.
+
+### `FX-W432`: A mod is off because its plugin crashed the game
+
+The native plugin (DLL) of the named mod crashed the game in an earlier session, so FableExt left the mod out, together with the mods that need it. It loads again on its own when the mod, FableExt or the game is updated.
+
+1. Update the mod, or send its author the crash report from FableExtMods/_runtime/crash_reports.
+2. To try it as it is, switch it on in the Mod Status page of the F10 menu, or run `fablex mods enable <mod_id>`, and restart the game.
+3. To stop FableExt from doing this, set `skip_crashed_plugins = false` under `[safety]` in FableExtMods/_config/fablex.toml.
+
+*For the mod's author:* Open `crash.dmp` from the report named in the log and fix the fault. A rebuilt DLL loads again at once.
 <!-- END GENERATED -->

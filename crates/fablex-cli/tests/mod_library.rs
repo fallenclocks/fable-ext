@@ -277,6 +277,37 @@ fn list_gives_each_mod_its_state_and_switches_share_the_in_game_list() {
 }
 
 #[test]
+fn a_mod_whose_plugin_crashed_the_game_is_off_until_it_is_switched_on_or_updated() {
+    use fablex_scene::plugin_crashes::{PluginCrash, PluginCrashes};
+    let f = Fixture::new();
+    f.install("alpha", "1.0.0", "");
+    let crash = || {
+        let mut file = PluginCrashes::default();
+        file.set_aside.insert(
+            "alpha".to_owned(),
+            PluginCrash {
+                digest: "d".to_owned(),
+                report: "crash_report_1.zip".to_owned(),
+                site: "on_tick".to_owned(),
+            },
+        );
+        file.save(&f.mods).unwrap();
+        let state = f.state("alpha");
+        assert!(
+            matches!(&state, ModState::Blocked { code, reason }
+                if code == "FX-W432" && reason.contains("crash_report_1.zip")),
+            "{state:?}"
+        );
+    };
+    crash();
+    assert!(set_mod_enabled(&f.mods, "alpha", true).unwrap().changed);
+    assert_eq!(f.state("alpha"), ModState::On);
+    crash();
+    f.install("alpha", "1.0.1", "");
+    assert_eq!(f.state("alpha"), ModState::On);
+}
+
+#[test]
 fn removing_a_mod_keeps_its_settings_and_clears_its_switch() {
     let f = Fixture::new();
     f.install("alpha", "1.0.0", "");

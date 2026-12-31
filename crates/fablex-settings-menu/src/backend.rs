@@ -32,6 +32,9 @@ impl ModStatusKind {
 /// [`ModStatusEntry::reason`] of a mod that the player switched off.
 pub const SWITCHED_OFF_BY_PLAYER: &str = "You switched this mod off";
 
+/// Code of a mod that is off because its native plugin crashed the game.
+pub const PLUGIN_CRASHED_CODE: &str = "FX-W432";
+
 /// [`ModStatusEntry::trust_level`] of a native plugin. The Mod Status view shows it in yellow.
 pub const FULL_ACCESS: &str = "full access to your PC";
 

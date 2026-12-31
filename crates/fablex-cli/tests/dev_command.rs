@@ -69,7 +69,10 @@ fn dev_once_copies_checks_and_turns_on_hot_reload_then_stop_undoes_it() {
     assert!(!target.join("target").exists());
     let cfg = fs::read_to_string(mods.join("_config/fablex.toml")).unwrap();
     assert!(cfg.starts_with("# player settings\n[boot]"), "{cfg}");
-    assert!(cfg.contains("[dev]\nhot_reload = true"), "{cfg}");
+    assert!(
+        cfg.contains("[dev]\nhot_reload = true\nlive_link = true"),
+        "{cfg}"
+    );
 
     // A deleted source file disappears from the copy on the next sync.
     assert!(target.join("scripts/util.lua").is_file());
@@ -102,7 +105,10 @@ fn dev_once_copies_checks_and_turns_on_hot_reload_then_stop_undoes_it() {
     );
     assert!(!target.exists());
     let cfg = fs::read_to_string(mods.join("_config/fablex.toml")).unwrap();
-    assert!(cfg.contains("hot_reload = false"), "{cfg}");
+    assert!(
+        cfg.contains("hot_reload = false\nlive_link = false"),
+        "{cfg}"
+    );
 }
 
 #[test]

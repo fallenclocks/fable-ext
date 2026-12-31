@@ -28,6 +28,8 @@ use std::time::{Duration, Instant};
 use fablex_abi::{FablexStatus, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
 use fablex_bridge_api::{DomainId, EngineBridge, HookContext, HookPoint, OverrideSource, VPath};
 use fablex_scene::data_doc::DataDocument;
+use fablex_scene::plugin_crashes::PLUGIN_CRASHES_CODE;
+use fablex_scene::safety_config::SafetySwitches;
 use fablex_scene::{ErrorCode, LoadOrderFile, ResolvedMod, SceneCheckOptions, TransactionLog};
 use fablex_script::{ScriptHost, ScriptHostOptions};
 use fablex_sdk::{
@@ -119,6 +121,8 @@ struct LiveRuntime {
     empty_store: CoSaveStore,
     native_plugins: NativePluginManager,
     hot_reloader: Option<HotReloader>,
+    /// The author's tools talking to this game (`[dev] live_link`).
+    live_link: Option<crate::live_link::LiveLink>,
     /// Background flight-recorder chunk writer (`_runtime/flight/chunk_*.jsonl`, `F-77`).
     flight_writer: Option<Arc<crate::flight_recorder::FlightChunkWriter>>,
     /// Recording bridge wrapping `StageRuntime::bridge` for flight-recorder chunks.
@@ -2156,17 +2160,29 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         forgive_frames: rt.boot_cfg.supervisor.forgive_frames,
     });
     let interop_state = crate::native_interop::NativeInteropState::with_save_policy(&script_host);
-    let mut console = fablex_script::Console::new(Arc::clone(&script_host))
-        .with_id_source(Arc::new(crate::console_window::AddressingIds))
-        .with_native_perf(crate::console_window::native_perf_source(
-            interop_state.timings(),
-        ));
-    if let Some(host) = crate::addressing::active() {
+    let explorer = crate::addressing::active().map(|host| {
         let explorer: Arc<dyn fablex_bridge_api::Explorer> =
             Arc::new(crate::explorer_window::GameExplorer::for_game(host));
         crate::explorer_window::attach(Arc::clone(&explorer));
-        console = console.with_explorer(explorer);
-    }
+        explorer
+    });
+    let new_console = || {
+        let console = fablex_script::Console::new(Arc::clone(&script_host))
+            .with_id_source(Arc::new(crate::console_window::AddressingIds))
+            .with_native_perf(crate::console_window::native_perf_source(
+                interop_state.timings(),
+            ));
+        match &explorer {
+            Some(explorer) => console.with_explorer(Arc::clone(explorer)),
+            None => console,
+        }
+    };
+    let live_link = rt
+        .boot_cfg
+        .dev_live_link
+        .then(|| start_live_link(rt, &script_host, new_console()))
+        .flatten();
+    let console = new_console();
     let history_path = mods_dir.join("_runtime").join("console_history.txt");
     crate::console_window::attach_with_history(console, Some(history_path));
     // The self-test listens before any plugin or script loads, so boot-time reports count.
@@ -2229,6 +2245,11 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         rt.effective_safe_mode,
         BootSafeMode::NoMods | BootSafeMode::NoNative
     );
+    let crashed_plugins = if skip_native_plugins {
+        BTreeMap::new()
+    } else {
+        crashed_plugins(rt, &resolved_mods)
+    };
     for resolved in &resolved_mods {
         if rt.disabled_mods.contains(&resolved.mod_id) {
             continue;
@@ -2236,6 +2257,25 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         let (Some(mod_dir), Some(tiers)) = (&resolved.mod_dir, &resolved.manifest.tiers) else {
             continue;
         };
+        if let Some(crash) = crashed_plugins.get(&resolved.mod_id) {
+            let reason = crash.reason();
+            rt.notices.push(
+                PLUGIN_CRASHES_CODE,
+                Some(resolved.mod_id.clone()),
+                crate::notices::NoticeSeverity::Warn,
+                format!("'{}' is off: {reason}", resolved.manifest.name),
+                0,
+            );
+            disable_plugin_mod(
+                rt,
+                &mut native_plugins,
+                &resolved_mods,
+                &resolved.mod_id,
+                PLUGIN_CRASHES_CODE,
+                &reason,
+            );
+            continue;
+        }
         if skip_native_plugins {
             if !tiers.plugins.is_empty() {
                 let code = if rt.boot_loop_guarded {
@@ -2283,27 +2323,14 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
                 .to_string(),
             );
             if let Err(err) = native_plugins.load_plugin(&resolved.mod_id, &dll_path) {
-                // Disable this mod and everything that requires it; keep the rest.
-                for id in dependents_closure(&resolved.mod_id, &resolved_mods) {
-                    if !rt.disabled_mods.insert(id.clone()) {
-                        continue;
-                    }
-                    native_plugins.unload_mod(&id);
-                    let (codes, reason) = if id == resolved.mod_id {
-                        (
-                            vec!["FX-E406".to_owned()],
-                            format!("native plugin '{}' failed: {err}", dll_path.display()),
-                        )
-                    } else {
-                        (
-                            vec!["FX-E102".to_owned()],
-                            format!("requires '{}', which was disabled", resolved.mod_id),
-                        )
-                    };
-                    rt.disabled_codes.insert(id.clone(), codes.clone());
-                    rt.disabled_reasons.insert(id.clone(), reason.clone());
-                    rt.log(&mod_disabled_log_line(&id, &codes, &reason));
-                }
+                disable_plugin_mod(
+                    rt,
+                    &mut native_plugins,
+                    &resolved_mods,
+                    &resolved.mod_id,
+                    "FX-E406",
+                    &format!("native plugin '{}' failed: {err}", dll_path.display()),
+                );
                 break;
             }
         }
@@ -2369,6 +2396,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         empty_store,
         native_plugins,
         hot_reloader,
+        live_link,
         flight_writer,
         recording_bridge: recording_bridge.clone(),
         script_diag_seq: boot_diags.next,
@@ -2784,6 +2812,9 @@ pub(crate) fn process_exit_locked() -> bool {
                 reconcile_pending_cosaves_locked(rt, true);
             }
             if let Some(ref live) = rt.live {
+                if let Some(link) = &live.live_link {
+                    link.forget();
+                }
                 if let Some(ref rb) = live.recording_bridge {
                     rb.record_lifecycle("on_shutdown");
                 }
@@ -3069,6 +3100,9 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
             .overlay_ui()
             .is_window_open(crate::console_window::CONSOLE_WINDOW_ID),
     );
+    if let Some(link) = rt.live.as_mut().and_then(|l| l.live_link.as_mut()) {
+        link.tick(rt.frames_ticked);
+    }
 
     // Drain runtime Lua diagnostics (errors, quarantines) and `fablex.log.*` lines to
     // `fablex.jsonl` every tick so post-boot failures reach the log file immediately (#268).
@@ -3109,6 +3143,92 @@ fn script_diagnostic_log_line(diag: &fablex_scene::Diagnostic) -> String {
         "how_to_fix": diag.how_to_fix,
     })
     .to_string()
+}
+
+/// Starts the live link and says so in the log. A game without it plays on.
+fn start_live_link(
+    rt: &StageRuntime,
+    script_host: &Arc<ScriptHost>,
+    console: fablex_script::Console,
+) -> Option<crate::live_link::LiveLink> {
+    let link = crate::live_link::LiveLink::start(&rt.mods_dir, Arc::clone(script_host), console);
+    let (level, message) = match &link {
+        Ok(link) => (
+            "info",
+            format!(
+                "`[dev] live_link` is on: programs of this Windows user can run Lua in this game through {}",
+                link.address()
+            ),
+        ),
+        Err(err) => ("warn", format!("the live link could not start: {err}")),
+    };
+    rt.log(
+        &serde_json::json!({"level": level, "component": "live-link", "message": message})
+            .to_string(),
+    );
+    link.ok()
+}
+
+/// The mods to leave out because their plugin crashed the game (`FX-W432`).
+fn crashed_plugins(
+    rt: &StageRuntime,
+    resolved_mods: &[ResolvedMod],
+) -> BTreeMap<String, fablex_scene::plugin_crashes::PluginCrash> {
+    let candidates: Vec<crate::plugin_crashes::Candidate> = resolved_mods
+        .iter()
+        .filter(|m| !rt.disabled_mods.contains(&m.mod_id))
+        .filter_map(|m| {
+            let (dir, tiers) = (m.mod_dir.as_ref()?, m.manifest.tiers.as_ref()?);
+            (!tiers.plugins.is_empty()).then(|| crate::plugin_crashes::Candidate {
+                mod_id: m.mod_id.clone(),
+                plugins: tiers.plugins.iter().map(|p| dir.join(p.as_str())).collect(),
+            })
+        })
+        .collect();
+    let info = &rt.identity.info;
+    let build = format!(
+        "{} {} {} {}",
+        env!("CARGO_PKG_VERSION"),
+        crate::boot_state::build_commit_hash().unwrap_or_default(),
+        info.exe_version,
+        info.steam_build_id
+    );
+    let config = fablex_scene::safety_config::read_config_text(&rt.mods_dir);
+    let skip = !SafetySwitches::from_toml_str(&config).keep_crashed_plugins
+        && !crate::plugin_crashes::bisect_running(&rt.mods_dir);
+    crate::plugin_crashes::review(&rt.mods_dir, &candidates, &build, skip).unwrap_or_else(|err| {
+        warn!("_runtime/plugin_crashes.json cannot be written: {err}");
+        BTreeMap::new()
+    })
+}
+
+/// Switches off `mod_id` and everything that requires it for this session; the rest stays.
+fn disable_plugin_mod(
+    rt: &mut StageRuntime,
+    native_plugins: &mut NativePluginManager,
+    resolved_mods: &[ResolvedMod],
+    mod_id: &str,
+    code: &str,
+    why: &str,
+) {
+    for id in dependents_closure(mod_id, resolved_mods) {
+        if !rt.disabled_mods.insert(id.clone()) {
+            continue;
+        }
+        native_plugins.unload_mod(&id);
+        let (code, reason) = if id == mod_id {
+            (code, why.to_owned())
+        } else {
+            (
+                "FX-E102",
+                format!("requires '{mod_id}', which was disabled"),
+            )
+        };
+        let codes = vec![code.to_owned()];
+        rt.log(&mod_disabled_log_line(&id, &codes, &reason));
+        rt.disabled_codes.insert(id.clone(), codes);
+        rt.disabled_reasons.insert(id, reason);
+    }
 }
 
 fn drain_script_logs_and_diagnostics_locked(rt: &mut StageRuntime) {
@@ -3615,6 +3735,11 @@ pub(crate) fn shutdown_runtime_locked() -> FablexStatus {
         crate::settings_menu::uninstall();
         let had_live = rt.live.is_some();
         if let Some(mut live) = rt.live.take() {
+            match live.live_link.take() {
+                // The process is ending, and its other threads may be gone already.
+                Some(link) if rt.exited => std::mem::forget(link),
+                link => drop(link),
+            }
             if !rt.exited {
                 if let Some(ref rb) = live.recording_bridge {
                     rb.record_lifecycle("on_shutdown");

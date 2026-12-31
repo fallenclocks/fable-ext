@@ -33,7 +33,7 @@ use crate::lua_gate::{LuaGateGuard, CALL_WAIT, FRAME_WAIT};
 use crate::runtime::{HostShared, ModOwnedHandles, ModVmHandle, ModVmStatus, ScriptLogEntry};
 use crate::sandbox::{
     activate_memory_limit, classify_lua_error, create_sandboxed_lua, json_to_lua, lua_to_json,
-    with_frame_mode, LuaExecOutcome, QuotaState,
+    readable_error, with_frame_mode, LuaExecOutcome, QuotaState,
 };
 use crate::scheduler::DueWork;
 
@@ -133,6 +133,21 @@ impl std::fmt::Debug for ScriptHost {
             .field("quarantined_mods", &q_count)
             .finish()
     }
+}
+
+/// Compiles a line of Lua, as an expression first, so `1 + 1` has a value.
+fn compile_snippet(
+    lua: &mlua::Lua,
+    chunk_name: &str,
+    source: &str,
+) -> mlua::Result<mlua::Function> {
+    let compile = |text: String| {
+        lua.load(text)
+            .set_name(format!("@{chunk_name}"))
+            .set_mode(ChunkMode::Text)
+            .into_function()
+    };
+    compile(format!("return {source}")).or_else(|_| compile(source.to_owned()))
 }
 
 impl ScriptHost {
@@ -1079,17 +1094,7 @@ impl ScriptHost {
         let _gate = self.enter_lua(&vm.mod_id)?;
         vm.expire_callbacks();
         let _guard = vm.quota.enter_call();
-        let full_chunk = format!("@{chunk_label}");
-        let compile = |text: String| {
-            vm.lua
-                .load(text)
-                .set_name(&full_chunk)
-                .set_mode(ChunkMode::Text)
-                .into_function()
-        };
-        // An expression first, so `1 + 1` has a value.
-        let eval_res: mlua::Result<Value> = compile(format!("return {source}"))
-            .or_else(|_| compile(source.to_owned()))
+        let eval_res: mlua::Result<Value> = compile_snippet(&vm.lua, chunk_label, source)
             .and_then(|script| crash_locals::call(&vm.lua, &script, ()));
 
         match eval_res {
@@ -1164,6 +1169,45 @@ impl ScriptHost {
                 )
             })?;
         self.run_chunk_on_vm(&vm, chunk_name, source)
+    }
+
+    /// Runs `source` in `mod_id`'s VM for a tool outside the game and returns its value.
+    ///
+    /// Unlike [`Self::exec_in_mod`], a mistake in `source` never switches the mod off: a typo in
+    /// a debugging command says nothing about the mod. The VM's limits still stop the code.
+    pub fn try_in_mod(
+        &self,
+        mod_id: &str,
+        chunk_name: &str,
+        source: &str,
+    ) -> Result<JsonValue, String> {
+        let vm = self
+            .vms
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(mod_id)
+            .cloned()
+            .ok_or_else(|| format!("no loaded mod '{mod_id}' with Lua scripts"))?;
+        if !vm.alive.load(Ordering::Acquire) {
+            return Err(format!(
+                "mod '{mod_id}' was switched off after an error; reload it first"
+            ));
+        }
+        let _gate = self.enter_lua(mod_id).map_err(|d| d.what)?;
+        vm.expire_callbacks();
+        let result = {
+            let _guard = vm.quota.enter_call();
+            compile_snippet(&vm.lua, chunk_name, source)
+                .and_then(|script| crash_locals::call::<Value>(&vm.lua, &script, ()))
+                .and_then(|value| lua_to_json(&value))
+        };
+        vm.quota.note_out_of_memory(&result);
+        let stopped = vm.quota.forgive_trips();
+        match result {
+            Ok(value) if !stopped => Ok(value),
+            Ok(_) => Err("stopped at one of the mod's Lua limits".to_owned()),
+            Err(err) => Err(readable_error(&vm.quota, &err.to_string())),
+        }
     }
 
     /// Invokes a global Lua lifecycle callback (e.g., `on_world_pre_init`,

@@ -49,7 +49,7 @@ Each Lua mod runs in its own Lua state with limits on time and memory. A mod tha
 | Asks for a game address that isn't in the ID table | [`missing_id_disables_only_that_mod_and_its_dependents`](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-scene/tests/required_ids.rs) |
 | Loads a native plugin that keeps returning errors | [`failing_native_plugin_is_suspended_then_quarantined_and_its_detour_is_removed`](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-stage/src/native_loader/tests.rs) |
 
-**Where it stops:** a mod that works on very long texts in a loop can still freeze the game for about 2 seconds before it is stopped, or longer if its manifest sets a higher `lua_limits.max_run_ms`. If a native plugin crashes, the game crashes too. FableExt writes a crash report that names the mod it was running. A mod with game memory access can also crash the game or damage a save.
+**Where it stops:** a mod that works on very long texts in a loop can still freeze the game for about 2 seconds before it is stopped, or longer if its manifest sets a higher `lua_limits.max_run_ms`. If a native plugin crashes, the game crashes too. FableExt writes a crash report that names the mod it was running, and leaves that mod out at the next start. A mod with game memory access can also crash the game or damage a save.
 
 ### Sandboxed Lua mods can't reach your files, programs or network
 
@@ -66,6 +66,17 @@ The Lua functions for files, programs, debugging and loading DLLs are removed, a
 FableExt itself opens Lua's `debug` library in each mod's Lua, to put local variables in error reports. The mod gets no reference to it ([test](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-script/src/crash_locals.rs)).
 
 **Where it stops:** a mod with `requires_ids` can call game functions, so it can get around the sandbox. Native mods never run in it. The network check knows a fixed list of common libraries.
+
+### Only your own programs can use the live link
+
+With `live_link = true` under `[dev]` in `fablex.toml`, programs on the same computer can run Lua in the game through a Windows pipe. It is off unless you or `fablex dev` turn it on. Windows lets only your own user open the pipe and refuses connections from other computers.
+
+| What the test does | Test |
+| :--- | :--- |
+| Starts the game side without the setting, then with it | [`the_live_link_is_off_unless_asked_for`](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-stage/src/lib.rs) |
+| Reads who may open the pipe | [`only_the_same_user_may_open_the_pipe`](https://github.com/fallenclocks/fable-ext/blob/main/crates/fablex-stage/src/live_link/pipe.rs) |
+
+**Where it stops:** any program that you run can use the link while it is on. Such a program could already change your mods' files.
 
 ### Memory writes never reach game code
 

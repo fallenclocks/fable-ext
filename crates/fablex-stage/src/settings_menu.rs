@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use fablex_scene::plugin_crashes::PluginCrashes;
 use fablex_scene::ResolvedMod;
 use fablex_script::{
     ConfigChangeSource, ModSettings, ModVmStatus, ScriptHost, SupervisorState, CONFIG_CHANGED_TOPIC,
@@ -81,6 +82,8 @@ struct StageSettingsBackend {
     native_timings: Option<NativeTimings>,
     startup_phases: Vec<StartupPhaseTiming>,
     user_disabled: Mutex<BTreeSet<String>>,
+    /// Left out at this start because their plugin crashed the game, and still will be.
+    crashed: Mutex<BTreeSet<String>>,
     notices: Arc<NoticeQueue>,
 }
 
@@ -101,6 +104,11 @@ impl StageSettingsBackend {
         notices: Arc<NoticeQueue>,
     ) -> Self {
         let initial_disabled = load_user_disabled_mods(&mods_dir);
+        let crashed = PluginCrashes::load(&mods_dir)
+            .set_aside
+            .into_keys()
+            .filter(|id| disabled_mods.contains(id))
+            .collect();
         let override_dir = mods_dir.join("_config");
         let loaded_lua: BTreeSet<String> = script_host.loaded_mod_ids().into_iter().collect();
         let mut load_order_index = BTreeMap::new();
@@ -151,6 +159,7 @@ impl StageSettingsBackend {
             native_timings,
             startup_phases,
             user_disabled: Mutex::new(initial_disabled),
+            crashed: Mutex::new(crashed),
             notices,
         }
     }
@@ -418,11 +427,18 @@ impl SettingsBackend for StageSettingsBackend {
     }
 
     fn mod_statuses(&self) -> Vec<ModStatusEntry> {
-        let disabled_next = self
+        let mut disabled_next = self
             .user_disabled
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        disabled_next.extend(
+            self.crashed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .cloned(),
+        );
         let loaded_lua: BTreeSet<String> = self.script_host.loaded_mod_ids().into_iter().collect();
         let native_states = self
             .native_states
@@ -628,6 +644,13 @@ impl SettingsBackend for StageSettingsBackend {
     fn set_mod_disabled_next_boot(&self, mod_id: &str, disabled: bool) -> Result<(), String> {
         let updated = set_user_mod_disabled(&self.mods_dir, mod_id, disabled)?;
         *self.user_disabled.lock().unwrap_or_else(|e| e.into_inner()) = updated;
+        if !disabled {
+            PluginCrashes::forgive(&self.mods_dir, mod_id).map_err(|e| e.to_string())?;
+            self.crashed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(mod_id);
+        }
         Ok(())
     }
 

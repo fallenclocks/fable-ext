@@ -67,10 +67,11 @@ fablex dev [<mod_dir>] --game <game_dir> [--once] [--replace] [--interval-ms <ms
 fablex dev [<mod_dir>] --game <game_dir> --stop
 ```
 
-- Checks the mod together with everything else in `<game_dir>/FableExtMods/`, compares patches with the game's own files (like `fablex check --game`), copies it to `FableExtMods/<mod_id>/`, and sets `[dev] hot_reload = true` in `FableExtMods/_config/fablex.toml` (the rest of that file is kept).
+- Checks the mod together with everything else in `<game_dir>/FableExtMods/`, compares patches with the game's own files (like `fablex check --game`), copies it to `FableExtMods/<mod_id>/`, and sets `hot_reload = true` and `live_link = true` under `[dev]` in `FableExtMods/_config/fablex.toml` (the rest of that file is kept).
 - Then it watches `<mod_dir>` (default: the current folder). It copies every file you save, removes files you delete, and runs the check again. The game hot-reloads Lua and config changes. Native plugins (`.dll`) and `manifest.json` only take effect at the next game start, and `fablex dev` tells you when that applies.
 - It copies the same files `fablex pack` ships (no `target/`, `.vscode/`, `AGENTS.md` and so on), and marks the copy with `.fablex-dev`. It refuses to overwrite a `FableExtMods/<mod_id>/` it did not make, such as an installed release of the same mod, unless you pass `--replace`.
-- `--once` sets everything up and exits (exit `1` when the check finds errors). `--stop` removes the copy and turns hot reload off.
+- `--once` sets everything up and exits (exit `1` when the check finds errors). `--stop` removes the copy and turns hot reload and the live link off.
+- While the game runs, it prints what your mod logs, with its errors. See [`fablex live`](#fablex-live) for more you can do with the running game.
 - `--game` defaults to the `FABLEX_GAME_DIR` environment variable.
 - In the game, the console command `reload <mod_id>` reloads a Lua mod by hand.
 
@@ -677,7 +678,62 @@ Start a read-only Model Context Protocol (MCP) server over stdio (JSON-RPC 2.0) 
 
 ```bash
 fablex mcp
+fablex mcp --live --game <game_dir>
 ```
+
+`--live` adds tools that act on the running game, through the same connection as [`fablex live`](#fablex-live): `fablex_live_status`, `fablex_live_lua`, `fablex_live_console`, `fablex_live_wait` and `fablex_live_reload`. Each answer also has the lines that your mods logged since the last call. Without `--live` the server can't reach the game.
+
+## `fablex live`
+
+Talk to the running game while you work on a mod. The game listens only when `live_link = true` is set under `[dev]` in [`fablex.toml`](/reference/runtime-config/), which `fablex dev` does for you:
+
+```bash
+fablex live status
+fablex live lua "fablex.player.get_health()"
+fablex live lua --mod my_mod "my_table"
+fablex live lua - < script.lua
+fablex live console perf
+fablex live log [--mod my_mod] [--level warn] [--history]
+fablex live watch --mod my_mod "state.phase" [--every-ms 100] [--changes <n>]
+fablex live wait --mod my_mod "state.ready" [--timeout 30]
+fablex live reload my_mod
+```
+
+- `--game <game_dir>` names the game folder. The default is the `FABLEX_GAME_DIR` environment variable, then the current folder.
+- `lua` runs an expression, or several lines that end with `return`, and prints the value as JSON. With `--mod` the code runs inside that mod and sees its globals. A mistake in your code gives you an error message and never switches the mod off.
+- `log` prints what the mods log and the errors they cause, as it happens. `--history` starts with what they logged since the game started.
+- `watch` prints the value of some code now and whenever it changes. `--every-ms 0` looks at every frame.
+- `wait` returns when the code gives something other than `false` or `nil`, which is useful in scripts.
+- `--json` prints each result or event as one line of JSON.
+- Several of these commands can run at the same time, next to `fablex dev` and an AI assistant.
+
+Lua runs between two frames, for at most 2 ms per frame unless a single request takes longer. If the game draws no frame for 10 seconds, for example because it is minimized, waiting requests end with an error.
+
+### Writing your own tool
+
+The game writes the name of its Windows pipe to `FableExtMods/_runtime/live.json`. Open the pipe and send one JSON object per line. Each request needs an `op` and an `id` of your choice, and its answer has the same `id`. You don't have to wait for an answer before you send the next request.
+
+```json
+{"id": 1, "op": "lua", "code": "1 + 1"}
+```
+
+```json
+{"id": 1, "ok": true, "result": 2}
+```
+
+| `op` | Fields | Result |
+| :--- | :--- | :--- |
+| `lua` | `code`, `mod` | The value of the code |
+| `console` | `line` | The lines that the console prints |
+| `reload` | `mod` | `null` |
+| `mods` | | The loaded Lua mods, their state and time per frame |
+| `stats` | | The frame number and what the connection costs |
+| `subscribe` | `mod`, `level`, `history` | `null`, then a `log` or `problem` event for each line |
+| `watch` | `code`, `mod`, `every_ms` | `null`, then a `value` event for each change, with the `id` of the request |
+| `unwatch` | `watch`: the `id` of the watch | `null` |
+| `wait` | `code`, `mod`, `timeout_ms` | The first value that is not `false` or `nil` |
+
+A failed request answers with `"ok": false` and an `error` text. Events have an `event` field in place of `ok`. The first line you receive is a `hello` event with the protocol name, `fablex.live/1`. This protocol is experimental and may change.
 
 ## `fablex sync-preview`
 

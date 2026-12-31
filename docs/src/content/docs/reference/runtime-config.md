@@ -100,6 +100,9 @@ allow_store_build = false # Store/Game Pass builds are refused (FX-E502). Not su
 # replacements, data edits and everything else do. The hooks FableExt needs in Windows
 # and DirectX stay.
 block_game_hooks = false
+# true = a mod whose native plugin crashed the game stays off at the next start (FX-W432) until
+# the mod, FableExt or the game changes, or you switch the mod on again. false = always load it.
+skip_crashed_plugins = true
 
 [lua]
 # Shared Lua time per frame, across all Lua mods. Once a frame's Lua work passes it, the
@@ -118,6 +121,9 @@ throttle_slow_mods = true
 [dev]
 # Watch mods' scripts/ folders and hot-reload Lua on change. Off for players.
 # hot_reload = true
+# Let programs of your own Windows user talk to the running game: run Lua, follow the log,
+# reload mods (`fablex live`, `fablex mcp --live`). Never reachable over the network. Off for players.
+# live_link = true
 # Test beds only: fire world-ready after this many frames.
 # world_ready_after_frames = 600
 # Pretend to be this game build when checking game_build_range. Without this or a

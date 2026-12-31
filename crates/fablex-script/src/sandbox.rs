@@ -290,6 +290,21 @@ impl QuotaState {
         self.tripped_tick.swap(false, Ordering::AcqRel)
     }
 
+    /// Clears every limit that the last call reached, and says whether there was one.
+    pub fn forgive_trips(&self) -> bool {
+        let mut any = false;
+        for flag in [
+            &self.tripped_instructions,
+            &self.tripped_memory,
+            &self.tripped_tick,
+            &self.tripped_slow_run,
+        ] {
+            any |= flag.swap(false, Ordering::AcqRel);
+        }
+        self.invalid_call_reported.store(false, Ordering::Release);
+        any
+    }
+
     /// Consumes a `max_run_ms` wall-clock trip (`Fault::SlowRun`).
     pub fn take_slow_run_trip(&self) -> bool {
         self.tripped_slow_run.swap(false, Ordering::AcqRel)

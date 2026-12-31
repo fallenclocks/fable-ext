@@ -90,6 +90,19 @@ claude mcp add fablex -- fablex mcp
 Through MCP, an assistant can check, unit test and run a mod in the mock game, look up the API and
 explain codes. It can't change files, reach the real game or load a mod's native plugins.
 
+### Letting an assistant see the running game
+
+With `--live`, an assistant can also run Lua in the game you are playing, use its console, reload a
+mod and read what the mod logs:
+
+```bash
+claude mcp add fablex -- fablex mcp --live --game "C:/Games/Fable"
+```
+
+The game listens only while [`fablex dev`](/reference/cli/#fablex-dev) has set it up, or when you set
+`live_link = true` under `[dev]` in `fablex.toml` yourself. The assistant can do anything a Lua mod can, so
+it can change your running game. Work on a copy of your save.
+
 ## Machine-readable references
 
 | What | Where |

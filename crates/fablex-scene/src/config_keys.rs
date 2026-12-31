@@ -48,7 +48,12 @@ pub const KNOWN_SETTINGS: &[(&str, &[&str])] = &[
     ),
     (
         "safety",
-        &["kill_switch", "allow_store_build", "block_game_hooks"],
+        &[
+            "kill_switch",
+            "allow_store_build",
+            "block_game_hooks",
+            "skip_crashed_plugins",
+        ],
     ),
     (
         "lua",
@@ -58,6 +63,7 @@ pub const KNOWN_SETTINGS: &[(&str, &[&str])] = &[
         "dev",
         &[
             "hot_reload",
+            "live_link",
             "world_ready_after_frames",
             "game_build_override",
             "mark_key",

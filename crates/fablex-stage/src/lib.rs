@@ -23,6 +23,7 @@ pub mod inprocess_crash;
 pub mod integrity_canary;
 pub mod isolation;
 pub mod lifecycle;
+pub mod live_link;
 pub mod memory;
 #[cfg(feature = "mockgame")]
 pub mod mockgame;
@@ -35,6 +36,7 @@ pub mod native_pipelines;
 pub mod notices;
 pub mod originals;
 mod player_message;
+pub mod plugin_crashes;
 pub mod runtime;
 pub mod runtime_log;
 pub mod safety_gate;
@@ -2962,6 +2964,122 @@ mod tests {
             let last_normal = crate::boot_state::read_last_boot(&mods_dir).unwrap();
             assert_eq!(last_normal.safe_mode, "off");
             assert_eq!(last_normal.loaded_mods, vec!["blocked_by_safe_mode"]);
+            let _ = shutdown_runtime();
+        });
+    }
+
+    /// `[dev] live_link` opens the game for the author's tools, and nothing else does.
+    #[test]
+    fn the_live_link_is_off_unless_asked_for() {
+        run_isolated("live_link_boot", || {
+            use fablex_scene::live_link::{LiveClient, LiveInfo};
+            for runtime in ["fablex", "sledgehammer"] {
+                let tmp = tempdir().unwrap();
+                let mods_dir = tmp.path().join("FableExtMods");
+                fs::create_dir_all(mods_dir.join("_config")).unwrap();
+                lua_mod(&mods_dir, "hero", "health = 80");
+                let boot = |more: &str| {
+                    let _ = shutdown_runtime();
+                    let text = format!(
+                        "[core]\nruntime = \"{runtime}\"\n[boot]\nstage1_fallback_seconds = 0\n{more}"
+                    );
+                    fs::write(mods_dir.join("_config/fablex.toml"), text).unwrap();
+                    boot_stage0(Some(&mods_dir)).unwrap();
+                    forzatech_bridge::frame::on_present();
+                };
+                boot("");
+                assert!(LiveInfo::load(&mods_dir).is_none(), "{runtime}");
+                boot("[dev]\nlive_link = true\n");
+                let tool = std::thread::spawn({
+                    let mods_dir = mods_dir.clone();
+                    move || {
+                        let mut game = LiveClient::connect(&mods_dir).unwrap();
+                        game.request(
+                            serde_json::json!({"op": "lua", "mod": "hero", "code": "health"}),
+                        )
+                    }
+                });
+                while !tool.is_finished() {
+                    forzatech_bridge::frame::on_present();
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                assert_eq!(tool.join().unwrap(), Ok(serde_json::json!(80)), "{runtime}");
+                let _ = shutdown_runtime();
+                assert!(LiveInfo::load(&mods_dir).is_none(), "{runtime}");
+            }
+        });
+    }
+
+    /// A native plugin whose code crashed the game is off at the next start (`FX-W432`), with the
+    /// mods that need it. Switching it on again gives it another try.
+    #[test]
+    fn a_plugin_that_crashed_the_game_is_left_out() {
+        run_isolated("plugin_crash_left_out", || {
+            use std::io::Write as _;
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[boot]\nstage1_fallback_seconds = 0\n",
+            )
+            .unwrap();
+            let manifest = |id: &str, more: serde_json::Value| {
+                let mut m = serde_json::json!({
+                    "schema_version": 1, "mod_id": id, "name": id, "version": "1.0.0",
+                    "abi_version": format!("{}.{}", fablex_abi::FABLEX_ABI_MAJOR, fablex_abi::FABLEX_ABI_MINOR),
+                });
+                m.as_object_mut()
+                    .unwrap()
+                    .extend(more.as_object().unwrap().clone());
+                fs::create_dir_all(mods_dir.join(id).join("plugins")).unwrap();
+                fs::create_dir_all(mods_dir.join(id).join("scripts")).unwrap();
+                fs::write(mods_dir.join(id).join("scripts/main.lua"), "").unwrap();
+                fs::write(mods_dir.join(id).join("manifest.json"), m.to_string()).unwrap();
+            };
+            manifest(
+                "crasher",
+                serde_json::json!({"tiers": {"plugins": ["plugins/crasher.dll"]}}),
+            );
+            manifest(
+                "needs_it",
+                serde_json::json!({"tiers": {"scripts": ["scripts/main.lua"]}, "dependencies": {"crasher": ">=1.0.0"}}),
+            );
+            manifest(
+                "other",
+                serde_json::json!({"tiers": {"scripts": ["scripts/main.lua"]}}),
+            );
+            fs::write(mods_dir.join("crasher/plugins/crasher.dll"), b"not-a-pe").unwrap();
+            let boot = || {
+                let _ = shutdown_runtime();
+                boot_stage0(Some(&mods_dir)).unwrap();
+                for _ in 0..crate::boot_state::BOOT_HEALTHY_FRAMES {
+                    forzatech_bridge::frame::on_present();
+                }
+                crate::boot_state::read_last_boot(&mods_dir).unwrap()
+            };
+
+            // The file is no real DLL, so an attempt to load it shows as FX-E406.
+            assert_eq!(boot().disabled_mods["crasher"], ["FX-E406"]);
+            let reports = mods_dir.join("_runtime/crash_reports");
+            fs::create_dir_all(&reports).unwrap();
+            let mut zip =
+                zip::ZipWriter::new(fs::File::create(reports.join("crash_report_1.zip")).unwrap());
+            zip.start_file("attribution.json", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(br#"{"code":"FX-E405","owner":"crasher","site":"on_tick"}"#)
+                .unwrap();
+            zip.finish().unwrap();
+
+            let off = boot();
+            assert_eq!(off.disabled_mods["crasher"], ["FX-W432"]);
+            assert_eq!(off.disabled_mods["needs_it"], ["FX-E102"]);
+            assert_eq!(off.loaded_mods, ["other"]);
+            assert!(off.disabled_reasons["crasher"].contains("on_tick"));
+
+            use fablex_scene::plugin_crashes::PluginCrashes;
+            assert!(PluginCrashes::forgive(&mods_dir, "crasher").unwrap());
+            assert_eq!(boot().disabled_mods["crasher"], ["FX-E406"]);
             let _ = shutdown_runtime();
         });
     }

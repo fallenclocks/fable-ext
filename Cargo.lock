@@ -604,6 +604,7 @@ dependencies = [
  "fablex-scene",
  "fablex-script",
  "fablex-sdk",
+ "fablex-stage",
  "gltf",
  "jsonschema",
  "lzxc",

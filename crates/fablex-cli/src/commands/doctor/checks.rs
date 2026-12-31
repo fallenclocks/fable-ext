@@ -1666,6 +1666,32 @@ pub(super) fn check_asset_strikes(mods_dir: &Path, reset: bool) -> Option<Doctor
     )
 }
 
+/// Mods that stay off because their plugin crashed the game (`FX-W432`).
+pub(super) fn check_plugin_crashes(mods_dir: &Path) -> Option<DoctorCheck> {
+    use fablex_scene::plugin_crashes::{PluginCrashes, PLUGIN_CRASHES_CODE};
+    let off = PluginCrashes::load(mods_dir).set_aside;
+    let first = off.keys().next()?.clone();
+    let mut c = DoctorCheck::new(
+        "plugin_crashes",
+        Status::Warn,
+        format!(
+            "{} mod(s) are off because their plugin crashed the game",
+            off.len()
+        ),
+    )
+    .code(PLUGIN_CRASHES_CODE);
+    for (mod_id, crash) in &off {
+        c = c.detail(format!(
+            "{mod_id}: crashed in {}, see _runtime/crash_reports/{}",
+            crash.site, crash.report
+        ));
+    }
+    Some(
+        c.fix("Update the mod and send its author the crash report. It loads again when its files change.")
+            .fix(format!("Or try it as it is: fablex mods enable {first}")),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
