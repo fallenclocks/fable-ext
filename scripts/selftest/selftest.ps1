@@ -1431,7 +1431,8 @@ function Get-ScenarioRows($scenario, $launches, $ctx) {
     if ($Runtime -eq 'sledgehammer' -and $scenario -ne 'gamepass') {
         # The run only counts for the runtime that ships if FableExt really booted on it:
         # FX-I001 names the runtime, FX-W004 means it fell back to its own plumbing.
-        $log = Join-Path $last.Dir 'logs\fablex.jsonl'
+        # The crash scenario's own start is its first; the game may not start again after it.
+        $log = Join-Path $(if ($scenario -eq 'crash') { $launches[0].Dir } else { $last.Dir }) 'logs\fablex.jsonl'
         $text = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
         $onSh = $text -match [regex]::Escape('"runtime":"sledgehammer"')
         $fellBack = $text -match 'FX-W004'
