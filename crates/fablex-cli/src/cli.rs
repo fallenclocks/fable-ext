@@ -1015,8 +1015,8 @@ pub struct CheckArgs {
     /// Active Fable game build version or Steam BuildID (checks `FX-E103` and `when.build_gte`).
     #[arg(long, value_name = "VER")]
     pub game_build: Option<String>,
-    /// The game folder (the one with the game's .exe). Compares patches with the game's own
-    /// files, as the game would at start-up (`FX-W217`, `FX-W218`). Changes nothing there.
+    /// The game folder (the one with the game's .exe). Compares patches and files in
+    /// `assets/` with the game's own files (`FX-W217`, `FX-W218`, `FX-W219`). Changes nothing there.
     #[arg(long, value_name = "GAME_DIR", conflicts_with = "explain_template")]
     pub game: Option<PathBuf>,
     /// Promote warnings (such as `FX-E210`) to non-zero exit failures.

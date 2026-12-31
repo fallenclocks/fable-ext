@@ -32,6 +32,7 @@ LOCKED_FX_ERROR_CODES: tuple[str, ...] = (
     "FX-E214",
     "FX-E215",
     "FX-E216",
+    "FX-W219",
     # FX-E22x-E23x (mesh lint)
     "FX-E220",
     "FX-E221",

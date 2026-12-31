@@ -33,7 +33,7 @@ The exit code is `1` when there is an error, and the JSON is complete either way
 
 When a mod is in two folders, FableExt uses the newer version and reports `FX-E101` as a warning. The message names the folder it uses, and `how_to_fix` names the ones to delete.
 
-To find patches that a game update broke, add `--game <game folder>`. Each one gets an `FX-W217` or `FX-W218` warning, and `game_files.found` lists the game's files that were compared. This reads the game's folder, so it can take longer on a slow disk. See [`fablex check`](/reference/cli/#fablex-check).
+To find patches that a game update broke, add `--game <game folder>`. Each one gets an `FX-W217` or `FX-W218` warning, and `game_files.found` lists the game's files that were compared. A replacement file whose path is not in the game gets `FX-W219`. This reads the game's folder, so it can take longer on a slow disk. See [`fablex check`](/reference/cli/#fablex-check).
 
 ## Which mods change the same things: `fablex conflicts --json`
 

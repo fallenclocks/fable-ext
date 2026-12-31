@@ -17,7 +17,7 @@
 //! The runtime and `fablex check --game` both use this, so they agree on which file a patch
 //! changes. Nothing here writes to the game's own files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Error, Read};
 use std::path::{Path, PathBuf};
@@ -43,6 +43,8 @@ pub struct GameFiles {
     options: GameFilesOptions,
     /// See [`Self::with_extensions`].
     extra: Vec<&'static str>,
+    /// See [`Self::with_all_names`].
+    all_names: bool,
     survey: OnceLock<Survey>,
     /// Where each target was found, so that later passes do not search again.
     found: Mutex<BTreeMap<VPath, Place>>,
@@ -67,6 +69,22 @@ pub struct GameFile {
     place: Place,
 }
 
+/// What [`GameFiles::look_up_name`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameMatch {
+    /// The game has a file at this path.
+    Found,
+    /// None of the names that can be read fits.
+    Missing {
+        /// Up to three of the game's files with the same name elsewhere.
+        same_name: Vec<String>,
+        /// An archive of a kind that holds no file names, if the game has one.
+        nameless: Option<String>,
+    },
+    /// The check cannot tell. The text says why.
+    Unknown(String),
+}
+
 /// Where the original of a patch target is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Place {
@@ -85,6 +103,35 @@ struct Survey {
     archived: BTreeMap<String, Vec<Member>>,
     /// The search stopped at this [`GameFilesOptions::search_limit`].
     cut_short: Option<Duration>,
+    /// Filled with [`GameFiles::with_all_names`].
+    names: Option<Names>,
+}
+
+/// The names of all of the game's files, to look up those that mods replace.
+#[derive(Debug, Default)]
+struct Names {
+    /// The game's files by their folded name, each with the paths that the game could know it
+    /// by. The last one is the fullest.
+    by_file: BTreeMap<String, Vec<Vec<String>>>,
+    extensions: BTreeSet<String>,
+    /// A `.minizip`, which holds no file names.
+    nameless: Option<String>,
+    /// A `.zip` that cannot be read.
+    unreadable: Option<String>,
+}
+
+impl Names {
+    fn add(&mut self, paths: Vec<String>) {
+        let Some(path) = paths.last() else { return };
+        let file = path.rsplit('/').next().unwrap_or(path);
+        if let Some((_, extension)) = file.rsplit_once('.') {
+            if !self.extensions.contains(extension) {
+                self.extensions.insert(extension.to_owned());
+            }
+        }
+        let file = file.to_owned();
+        self.by_file.entry(file).or_default().push(paths);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +176,7 @@ impl GameFiles {
             roots,
             options,
             extra: Vec::new(),
+            all_names: false,
             survey: OnceLock::new(),
             found: Mutex::new(BTreeMap::new()),
         }
@@ -142,6 +190,14 @@ impl GameFiles {
         self
     }
 
+    /// Also collects the names of files that patches cannot change, for [`Self::look_up_name`].
+    /// The kept archive list is not used then, because it lacks them.
+    #[must_use]
+    pub fn with_all_names(mut self) -> Self {
+        self.all_names = true;
+        self
+    }
+
     /// Whether an earlier [`GameOriginals::read`] found a file for `target`.
     #[must_use]
     pub fn has_found(&self, target: &VPath) -> bool {
@@ -151,8 +207,8 @@ impl GameFiles {
         )
     }
 
-    /// Every patchable file of the game and those of [`Self::with_extensions`], sorted by path. The second value is `false` when the
-    /// search took too long to see every folder.
+    /// Every patchable file of the game and those of [`Self::with_extensions`], sorted by path. The second
+    /// value is `false` when the search took too long to see every folder.
     #[must_use]
     pub fn list(&self) -> (Vec<GameFile>, bool) {
         let survey = self.survey();
@@ -195,9 +251,25 @@ impl GameFiles {
         read_place(file.place.clone())
     }
 
+    /// Whether the game has a file that a mod's `target` replaces. As in the running game, the
+    /// end of the game's path decides, and letter case does not matter. Archived files count
+    /// even when they are encrypted. Needs
+    /// [`Self::with_all_names`].
+    #[must_use]
+    pub fn look_up_name(&self, target: &VPath) -> NameMatch {
+        if self
+            .roots
+            .iter()
+            .any(|root| root.join(target.as_str()).is_file())
+        {
+            return NameMatch::Found;
+        }
+        self.survey().look_up_name(target)
+    }
+
     fn survey(&self) -> &Survey {
         self.survey
-            .get_or_init(|| Survey::take(&self.roots, &self.options, &self.extra))
+            .get_or_init(|| Survey::take(&self.roots, &self.options, self.all_names, &self.extra))
     }
 
     fn place(&self, target: &VPath) -> Place {
@@ -254,10 +326,18 @@ fn read_place(place: Place) -> GameOriginal {
 }
 
 impl Survey {
-    fn take(roots: &[PathBuf], options: &GameFilesOptions, extra: &[&str]) -> Self {
+    fn take(
+        roots: &[PathBuf],
+        options: &GameFilesOptions,
+        all_names: bool,
+        extra: &[&str],
+    ) -> Self {
         let limit = options.search_limit;
         let started = Instant::now();
-        let mut survey = Self::default();
+        let mut survey = Self {
+            names: all_names.then(Names::default),
+            ..Self::default()
+        };
         let mut archives = Vec::new();
         for (i, root) in roots.iter().enumerate() {
             // A folder inside an earlier one was already searched.
@@ -294,11 +374,12 @@ impl Survey {
         let cache = options
             .archive_index
             .as_deref()
-            .filter(|_| extra.is_empty());
+            .filter(|_| !all_names && extra.is_empty());
         let index = cache
             .and_then(|path| load_index(path, &archives))
             .unwrap_or_else(|| {
-                let (index, complete) = build_index(archives, started, limit, extra);
+                let (index, complete) =
+                    build_index(archives, survey.names.as_mut(), started, limit, extra);
                 if !complete {
                     survey.cut_short = Some(limit);
                 }
@@ -335,6 +416,13 @@ impl Survey {
             return;
         };
         let relative = fold(relative);
+        if let Some(names) = &mut self.names {
+            names.add(vec![relative.clone()]);
+            // This kind of archive holds no file names.
+            if relative.ends_with(".minizip") {
+                names.nameless = Some(file_name(&path));
+            }
+        }
         if wants(&relative, extra) {
             self.loose.push((relative, path));
         } else if relative.ends_with(".zip") {
@@ -349,6 +437,40 @@ impl Survey {
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)),
             });
+        }
+    }
+
+    fn look_up_name(&self, target: &VPath) -> NameMatch {
+        let Some(names) = &self.names else {
+            return NameMatch::Unknown("the game's file names were not collected".to_owned());
+        };
+        let key = fold(target.as_str());
+        let file = key.rsplit('/').next().unwrap_or(&key);
+        let same_name = names.by_file.get(file).map_or(&[][..], Vec::as_slice);
+        if same_name.iter().flatten().any(|path| {
+            path.strip_suffix(key.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
+        }) {
+            return NameMatch::Found;
+        }
+        if let Some(limit) = self.cut_short {
+            return NameMatch::Unknown(took_too_long(limit));
+        }
+        if let Some(archive) = &names.unreadable {
+            return NameMatch::Unknown(format!(
+                "it is not among the names that can be read, and {archive} cannot be read"
+            ));
+        }
+        let extension = file.rsplit_once('.').map_or("", |(_, e)| e);
+        if !names.extensions.contains(extension) {
+            return NameMatch::Unknown(format!(
+                "the check sees no .{extension} file at all in the game's folder"
+            ));
+        }
+        let elsewhere: BTreeSet<&String> = same_name.iter().filter_map(|p| p.last()).collect();
+        NameMatch::Missing {
+            same_name: elsewhere.into_iter().take(3).cloned().collect(),
+            nameless: names.nameless.clone(),
         }
     }
 
@@ -395,14 +517,18 @@ impl Survey {
                     ))
                 }
             }
-            _ => self.cut_short.map_or(Place::Nowhere, |limit| {
-                Place::Unclear(format!(
-                    "the search of the game's folder took longer than {} seconds",
-                    limit.as_secs()
-                ))
-            }),
+            _ => self
+                .cut_short
+                .map_or(Place::Nowhere, |limit| Place::Unclear(took_too_long(limit))),
         }
     }
+}
+
+fn took_too_long(limit: Duration) -> String {
+    format!(
+        "the search of the game's folder took longer than {} seconds",
+        limit.as_secs()
+    )
 }
 
 /// Reads a loose file, up to the size one archive member may have.
@@ -440,6 +566,7 @@ fn member_paths(archive: &str, member: &str) -> Vec<String> {
 /// Reads the archives' file lists. The second value is `false` when time ran out.
 fn build_index(
     archives: Vec<ArchiveStamp>,
+    mut names: Option<&mut Names>,
     started: Instant,
     limit: Duration,
     extra: &[&str],
@@ -453,6 +580,11 @@ fn build_index(
         }
         match list_zip_members(&archive.path) {
             Ok(list) => {
+                if let Some(names) = names.as_deref_mut() {
+                    for member in &list {
+                        names.add(member_paths(&archive.relative, &member.name));
+                    }
+                }
                 members.extend(list.into_iter().filter(|m| wants(&m.name, extra)).map(|m| {
                     IndexedMember {
                         archive: i,
@@ -460,9 +592,14 @@ fn build_index(
                         crc32: m.crc32,
                         size: m.uncompressed_size,
                     }
-                }))
+                }));
             }
-            Err(e) => warn!("cannot list {}: {e}", archive.path.display()),
+            Err(e) => {
+                warn!("cannot list {}: {e}", archive.path.display());
+                if let Some(names) = names.as_deref_mut() {
+                    names.unreadable = Some(file_name(&archive.path));
+                }
+            }
         }
     }
     let index = ArchiveIndex {
@@ -739,6 +876,7 @@ mod tests {
                 search_limit: Duration::ZERO,
                 ..game.options()
             },
+            false,
             &[],
         );
         assert!(matches!(
@@ -746,5 +884,78 @@ mod tests {
             Place::Unclear(why) if why.contains("took longer")
         ));
         assert!(!game.mods.join("_runtime").exists(), "no partial list kept");
+    }
+
+    /// Looks `target` up as `fablex check --game` does.
+    fn look_up(game: &Game, target: &str) -> NameMatch {
+        GameFiles::new(vec![game.dir.clone()], game.options())
+            .with_all_names()
+            .look_up_name(&VPath::new(target).unwrap())
+    }
+
+    fn missing(same_name: &[&str], nameless: Option<&str>) -> NameMatch {
+        NameMatch::Missing {
+            same_name: same_name.iter().map(|&s| s.to_owned()).collect(),
+            nameless: nameless.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_name_is_matched_the_way_the_running_game_matches_it() {
+        let game = Game::new();
+        put(&game.dir.join("Content/Media/Hero/Coat.swatchbin"), b"1");
+        zip(
+            &game.dir.join("Media/Cars.zip"),
+            &[("Shop/Sign.swatchbin", b"2")],
+            Some("Shop/Sign.swatchbin"),
+        );
+        for path in [
+            "Content/Media/Hero/Coat.swatchbin",
+            "media/hero/coat.swatchbin",
+            "Media/Shop/Sign.swatchbin",
+            "Shop/Sign.swatchbin",
+        ] {
+            assert_eq!(look_up(&game, path), NameMatch::Found, "{path}");
+        }
+        assert_eq!(
+            look_up(&game, "Media/Villain/Coat.swatchbin"),
+            missing(&["content/media/hero/coat.swatchbin"], None)
+        );
+        assert_eq!(
+            look_up(&game, "Media/Hero/Goat.swatchbin"),
+            missing(&[], None)
+        );
+        // `Oat` is only the end of a name.
+        assert_eq!(look_up(&game, "oat.swatchbin"), missing(&[], None));
+    }
+
+    #[test]
+    fn an_incomplete_list_of_names_calls_nothing_missing() {
+        let game = Game::new();
+        put(&game.dir.join("Media/Coat.swatchbin"), b"1");
+        let unknown = |target| match look_up(&game, target) {
+            NameMatch::Unknown(why) => why,
+            other => panic!("{other:?}"),
+        };
+        assert!(unknown("Media/Hero.modelbin").contains(".modelbin"));
+
+        put(&game.dir.join("Broken.zip"), b"no names");
+        assert!(unknown("Media/Hat.swatchbin").contains("Broken.zip"));
+        assert_eq!(look_up(&game, "Media/Coat.swatchbin"), NameMatch::Found);
+    }
+
+    #[test]
+    fn a_missing_name_comes_with_one_full_path_and_any_archive_without_names() {
+        let game = Game::new();
+        zip(
+            &game.dir.join("Media/UI.zip"),
+            &[("Icons/Arrow.swatchbin", b"1")],
+            None,
+        );
+        put(&game.dir.join("Tracks/Geo.minizip"), b"no names");
+        assert_eq!(
+            look_up(&game, "Media/Wrong/Arrow.swatchbin"),
+            missing(&["media/ui/icons/arrow.swatchbin"], Some("Geo.minizip"))
+        );
     }
 }

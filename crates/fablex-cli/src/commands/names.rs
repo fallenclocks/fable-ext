@@ -22,7 +22,7 @@ use fablex_scene::check::GameOriginal;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::NamesArgs;
-use crate::commands::check::open_game_files_and;
+use crate::commands::check::game_files;
 use crate::commands::sync_sdk::{write_lf, write_lua_types};
 
 /// Schema of the JSON reports.
@@ -265,7 +265,7 @@ fn for_each_file(
     fits: &dyn Fn(&str) -> bool,
     read: &mut ReadFile<'_>,
 ) -> Result<Vec<Problem>, String> {
-    let files = open_game_files_and(game, mod_dir, vec!["slt"])?;
+    let files = game_files(game, mod_dir)?.with_extensions(vec!["slt"]);
     let (list, complete) = files.list();
     let mut problems = Vec::new();
     if !complete {
