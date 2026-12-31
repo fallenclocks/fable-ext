@@ -24,6 +24,8 @@ health and checks that writing it remains unavailable.
 
 Success ends with **Synthetic patch rehearsal passed**. A failed command, skipped
 test or mismatch returns a nonzero exit code. Temporary samples and tables are
-removed on exit. Cargo keeps its build cache, including `target/pinned-sledgehammer`.
+removed on exit. The exporter reuses compiled crates only for the same verified
+revision under `target/pinned-sledgehammer/<commit>`. Updating the pin starts a
+fresh exporter build, even when the old checkout is still cached.
 No game installation, live table, MCP server or player data is required. This drill
 does not establish compatibility with any released game build.

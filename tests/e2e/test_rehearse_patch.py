@@ -38,8 +38,26 @@ def test_checkout_requires_clean_sources(tmp_path, status):
                 drill.checkout(tmp_path)
             assert "source.rs" not in str(exc.value)
         else:
-            assert drill.checkout(tmp_path) == tmp_path.resolve()
+            assert drill.checkout(tmp_path) == (tmp_path.resolve(), pin)
         assert "--untracked-files=all" in run.call_args.args
+
+
+def test_patch_exporter_reuses_only_the_same_revision(tmp_path):
+    cli = tmp_path / "fablex"
+    cli.touch()
+    targets = []
+    for revision in ("a" * 40, "a" * 39 + "b", "a" * 40):
+        with (
+            patch.object(drill, "checkout", return_value=(tmp_path, revision)),
+            patch.object(drill, "exact_test") as exact,
+            patch.object(drill, "previews"),
+        ):
+            drill.rehearse(tmp_path, cli)
+        args = exact.call_args_list[0].args
+        assert args[0] == drill.EXPORT
+        targets.append(args[args.index("--target-dir") + 1])
+    assert targets[0] == targets[2]
+    assert targets[0] != targets[1]
 
 
 def test_zero_successful_tests_is_not_a_pass():
