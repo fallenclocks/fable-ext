@@ -185,7 +185,7 @@ fn tool_definitions() -> Value {
                     "mods_dir": { "type": "string", "description": "Path to FableExtMods/ directory" },
                     "load_order": { "type": "string", "description": "Optional path to fablex_load_order.json" },
                     "game_build": { "type": "string", "description": "Optional SemVer game build for compatibility checks" },
-                    "game": { "type": "string", "description": "Optional path to the installed game. Compares patches with the game's own files (FX-W217, FX-W218)" }
+                    "game": { "type": "string", "description": "Optional path to the installed game. Compares patches and files in assets/ with the game's own files (FX-W217, FX-W218, FX-W219)" }
                 },
                 "required": ["mods_dir"]
             }
