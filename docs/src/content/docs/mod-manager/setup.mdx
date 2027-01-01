@@ -1,0 +1,94 @@
+---
+title: Set up Fable Mod Manager and add mods
+description: Find your game, install FableExt, add your first mod and play Fable (2027) with Fable Mod Manager.
+---
+
+import { Image } from 'astro:assets';
+import controller from '../../../assets/mod-manager/controller.png';
+import pickOptions from '../../../assets/mod-manager/pick-options.png';
+
+:::caution[Early test build]
+[Fable Mod Manager](/mod-manager/) is a pre-alpha that has never run with the real game. Expect problems, and expect details on this page to change.
+:::
+
+## Download and open the app
+
+1. Download `fable-mod-manager.exe` from the newest [release on GitHub](https://github.com/fallenclocks/fable-mod-manager/releases). It is under **Assets**.
+2. Move it to a folder of your choice. It needs no other files, and there is no installer.
+3. Open it.
+
+The zip on the same page has the same app with its licenses. You don't need it.
+
+The app isn't code-signed, so Windows may warn you that the publisher is unknown. Only continue if you got the file from the link above. To check it, compare its SHA-256 hash with the `fable-mod-manager.exe.sha256` file next to it on GitHub. [Verifying downloads](/getting-started/verifying-downloads/#check-an-archive-before-extracting) shows how to get a hash.
+
+## First start
+
+Close the game, then open the app. **Home** shows a checklist with these steps:
+
+1. **Find your game.** Pick the copy the app found, or choose the folder with `Fable.exe` in it. In Steam, right-click the game, then choose **Manage > Browse local files** to open that folder.
+2. **Install FableExt.** Mods need it to run. The app can download it from GitHub, or use a runtime zip you already have. It shows which files it will add or replace before you confirm.
+3. **Add a mod.** See below.
+4. **Play.** Choose **Play with mods**. **Play without mods** starts the game without them.
+
+If you don't have the game yet, choose **Open practice library** to try the app with four example mods.
+
+## Add a mod
+
+1. Download the mod, for example from its Nexus Mods page.
+2. Choose **Add mod**, or drop the file onto the window.
+3. Read the preview, then choose **Install**.
+
+For a mod on GitHub, you can use **Add mod > Downloads** instead and paste the link of the release. The app shows the same preview before it installs the mod.
+
+The app opens `.zip`, `.7z` and `.rar` files, and folders you have already unpacked.
+
+A few files need unpacking first, for example with 7-Zip. The app tells you when that happens. Unpack the file, then add the folder. This applies to:
+
+- files with a password
+- archives split into several parts
+- some older `.rar` files and some less common kinds of `.7z`
+
+### Mods with options
+
+Some mods let you choose which parts to install (mod authors call this FOMOD). The app shows the author's options, with their pictures if there are any, and fills in the ones the author suggests.
+
+<Image src={pickOptions} width={544} densities={[1, 2]} alt="Picking the options of a mod called Guild HUD: a choice between two themes, one of them with a picture, and extras to tick." />
+
+1. Pick what you want. Choose **Next** if there are more pages, then **Continue**.
+2. The preview lists what you picked. Choose **Install**.
+
+The app remembers your choices and fills them in again when you update the mod. It forgets them when you remove the mod.
+
+### Check what a mod can do
+
+The preview shows what a mod has access to. A mod with **Full access** contains a DLL that FableExt loads, and it can do anything on your PC that the game can, so only install those from authors you trust. The preview also names other program files in a mod. The [player FAQ](/getting-started/faq/) explains the kinds of mods.
+
+## Switch, order and change mods
+
+- **Switches** turn a mod on or off without removing it.
+- **Load order** is automatic, and the number beside each mod shows its place. If two mods change the same thing, drag them to choose the order: the later mod wins. [File conflicts](/mod-manager/fix-a-problem/#two-mods-change-the-same-thing) lists such mods.
+- **Mod settings** are beside the list when you select a mod.
+
+Changes apply the next time you start the game. Close the game before you install, update or remove a mod.
+
+## Change the in-game menu
+
+FableExt has a [menu in the game](/reference/settings-menu/) where you can change the settings of your mods while you play. It opens with **F10**, or with **LB**, **RB** and **View** together on a controller. To change that:
+
+1. Open **Settings > In-game menu**.
+2. For the keyboard, click a key under **Keys and size**, then press the new one. For a controller, open **Controller** and click the buttons you want to press together. You need at least two.
+3. Choose **Save**. The change shows the next time you start the game.
+
+<Image src={controller} width={780} densities={[1, 2]} alt="The Controller page of the in-game menu settings: a drawing of an Xbox controller with LB, RB and View chosen, and the buttons that are pressed now lit up." />
+
+**Controller** also names the controller that is connected, and the drawing lights up the buttons you press. With a PS4 or PS5 controller it shows the PlayStation buttons. If another app, such as HidHide or DS4Windows, keeps your controller hidden, the page says so.
+
+FableExt only reads Xbox controllers and those that work like one. To open the menu with another one, such as a PlayStation, Nintendo or Steam Controller, turn on Steam Input for *Fable* in Steam. The buttons of a Steam Controller or Steam Deck don't light up in the app.
+
+Under **Keys and size** you can also change the text and menu size, change or switch off the keys for the console and the object explorer, or switch off the menu.
+
+## Update or go back
+
+**Settings > Updates** has updates for the app and FableExt. A test build of the app also offers you newer test builds. Updating FableExt keeps your mods, settings and saves, and the app can go back to the previous FableExt version.
+
+If *Fable* itself was updated, see [Fable was updated](/mod-manager/fix-a-problem/#fable-was-updated).

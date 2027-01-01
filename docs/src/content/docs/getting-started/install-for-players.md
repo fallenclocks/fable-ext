@@ -25,8 +25,8 @@ After a game update, we may publish a new **ID table** (`fablex-ids-<game build>
 The app is a pre-alpha that has never run with the real game. Expect problems, and back up your saves and mods first. It isn't code-signed, so Windows may warn you that the publisher is unknown.
 :::
 
-1. [Download the app from GitHub](https://github.com/fallenclocks/fable-mod-manager/releases): the file that ends in `-win64.zip`. Extract it into a folder of your choice.
-2. Close the game and open `fable-mod-manager.exe`. On **Home**, pick the copy of the game it found, or choose the folder with `Fable.exe` in it.
+1. [Download the app from GitHub](https://github.com/fallenclocks/fable-mod-manager/releases): `fable-mod-manager.exe`, under **Assets** of the newest release. Move it to a folder of your choice.
+2. Close the game and open the app. On **Home**, pick the copy of the game it found, or choose the folder with `Fable.exe` in it.
 3. Choose **Install FableExt**. The app downloads FableExt from GitHub and checks it against the published hash. Before you confirm, it shows which files it will add or replace, and it tells you if another mod already uses `version.dll`.
 4. Add your mods with **Add mod**, then choose **Play with mods**.
 
@@ -34,7 +34,7 @@ The app is a pre-alpha that has never run with the real game. Expect problems, a
 
 **Updating FableExt (Fable Mod Manager):** close the game and open **Settings > Updates**. Your mods, settings and saves are kept, and you can go back to the previous version.
 
-After a game update, add the new ID table zip with **Add mod**, the same way as a mod.
+After a game update, choose **Get game support…** when the app offers it. It finds and installs [the new ID table](/mod-manager/fix-a-problem/#fable-was-updated).
 
 If you already use Mod Organizer 2 or Vortex for Fable, keep using it. Don't let two managers manage the same game folder.
 

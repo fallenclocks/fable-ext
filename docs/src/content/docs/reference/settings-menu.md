@@ -24,7 +24,7 @@ FableExt has an optional in-game **Mod Settings** menu, similar to Skyrim's MCM.
 
 ### Options
 
-In `FableExtMods/_config/fablex.toml`:
+[Fable Mod Manager](/mod-manager/setup/#change-the-in-game-menu) can change the key, controller buttons and size for you. By hand, in `FableExtMods/_config/fablex.toml`:
 
 ```toml
 [settings_menu]

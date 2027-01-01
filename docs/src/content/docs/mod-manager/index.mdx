@@ -15,7 +15,7 @@ It is the recommended way to install FableExt, but so far it is only an early te
 
 <LinkCard
   title="Download the pre-alpha"
-  description="Opens the releases on GitHub. Under Assets of the newest one, pick the file that ends in -win64.zip."
+  description="Opens the releases on GitHub. Under Assets of the newest one, pick fable-mod-manager.exe."
   href="https://github.com/fallenclocks/fable-mod-manager/releases"
 />
 
@@ -38,13 +38,23 @@ It is the recommended way to install FableExt, but so far it is only an early te
   </Card>
   <Card title="Shows a mod before installing it" icon="magnifier">
     You see the version, any problems and any program files in the mod before anything is copied.
+    If the mod has options, you pick the parts you want.
   </Card>
   <Card title="Keeps sets of mods" icon="list-format">
     A loadout saves which mods are on, their order and their settings. You can switch between
     loadouts or [share one](/mod-manager/loadouts/).
   </Card>
   <Card title="Helps when something breaks" icon="warning">
-    It checks your setup and can [find the mod that crashes the game](/mod-manager/fix-a-problem/).
+    It checks your setup, says [why a mod didn't load](/mod-manager/fix-a-problem/#a-mod-didnt-load)
+    and can [find the mod that crashes the game](/mod-manager/fix-a-problem/#the-game-crashes).
+  </Card>
+  <Card title="Helps after a game update" icon="random">
+    It gets [support for the new game version](/mod-manager/fix-a-problem/#fable-was-updated) and
+    lists the mods that no longer fit.
+  </Card>
+  <Card title="Sets up the in-game menu" icon="setting">
+    You can change the [keys, controller buttons and size](/mod-manager/setup/#change-the-in-game-menu)
+    of FableExt's menu.
   </Card>
 </CardGrid>
 
@@ -59,13 +69,13 @@ No, but it is the easiest way. You can also install FableExt with Mod Organizer 
 
 ## What it sends over the internet
 
-The app contacts GitHub to look for new versions of itself and FableExt and to download them. It also downloads a mod from GitHub, or looks for a newer version of it, when you ask for that. It asks you before it checks for app updates at startup, and you can change your answer in **Settings**. It opens a mod's web page only when you choose to.
+The app contacts GitHub to look for new versions of itself and FableExt and to download them. When you ask for it, it also downloads a mod from GitHub, looks for a newer version of that mod, or looks for support for a new version of the game. It asks you before it checks for app updates at startup, and you can change your answer in **Settings**. It opens a mod's web page only when you choose to.
 
 ## Next steps
 
 <CardGrid>
   <LinkCard title="Set up and add mods" description="From the first start to playing with mods." href="/mod-manager/setup/" />
   <LinkCard title="Save and share loadouts" description="Keep several sets of mods, or send one to a friend." href="/mod-manager/loadouts/" />
-  <LinkCard title="Fix a problem" description="Check your setup, find a crashing mod and protect saves." href="/mod-manager/fix-a-problem/" />
+  <LinkCard title="Fix a problem" description="See why a mod didn't load, find a crashing mod and get help after a game update." href="/mod-manager/fix-a-problem/" />
   <LinkCard title="Make a mod" description="Mods for FableExt work in the app without extra steps." href="/tutorials/" />
 </CardGrid>
