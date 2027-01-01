@@ -29,7 +29,28 @@ const VARIANT: ProxyVariant = if cfg!(feature = "proxy-winhttp") {
 };
 
 /// This DLL's configuration: fable-ext's layout with the selected variant.
-pub const CONFIG: ProxyConfig = ProxyConfig::FABLEX.with_variant(VARIANT);
+pub const CONFIG: ProxyConfig = ProxyConfig {
+    extra_denied_host_exes: HELPER_EXES,
+    ..ProxyConfig::FABLEX.with_variant(VARIANT)
+};
+
+/// Programs that only get forwarded exports, besides the ones Sledgehammer knows. In these
+/// `fablex_core.dll` is never loaded and `proxy_boot.txt` stays the game's. The names have to
+/// match as a whole here; the core also refuses a crash reporter with a name that is not listed
+/// (`is_helper_exe` in `fablex-stage`).
+const HELPER_EXES: &[&str] = &[
+    "fablex-crashwatch.exe",
+    // Cyberpunk 2077 starts it about a second after the game.
+    "redengineerrorreporter.exe",
+    "bssndrpt64.exe",
+    "crashreport.exe",
+    "crashreporter.exe",
+    "crashhandler.exe",
+    "crashhandler64.exe",
+    "crashsender.exe",
+    "errorreporter.exe",
+    "bugreporter.exe",
+];
 
 sledgehammer_proxy::proxy_dll!(CONFIG);
 
@@ -48,6 +69,23 @@ mod tests {
         assert_eq!(CONFIG.boot_path_env, "FABLEX_PROXY_BOOT");
         assert_eq!(CONFIG.force_fallback_env, "FABLEX_PROXY_FORCE_FALLBACK");
         assert_eq!(CONFIG.variant, VARIANT);
+    }
+
+    #[test]
+    fn helpers_get_no_runtime_and_games_do() {
+        use sledgehammer_proxy::chain::{classify_host_exe, HostVerdict};
+        let verdict = |exe| classify_host_exe(exe, CONFIG.extra_denied_host_exes);
+        for exe in ProxyConfig::FABLEX
+            .extra_denied_host_exes
+            .iter()
+            .chain(HELPER_EXES)
+            .chain(&[r"C:\Games\Cyberpunk 2077\bin\x64\REDEngineErrorReporter.exe"])
+        {
+            assert!(matches!(verdict(exe), HostVerdict::Passthrough(_)), "{exe}");
+        }
+        for exe in [r"C:\Games\Fable\Fable.exe", "Cyberpunk2077.exe", "RDR2.exe"] {
+            assert_eq!(verdict(exe), HostVerdict::Candidate, "{exe}");
+        }
     }
 
     #[test]

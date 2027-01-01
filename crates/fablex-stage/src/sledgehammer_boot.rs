@@ -37,7 +37,7 @@ use sledgehammer_rt::{
 };
 use tracing::{error, info, warn};
 
-use crate::boot::{BootConfig, BUILTIN_DENIED_EXES};
+use crate::boot::{current_exe_file_name, is_helper_exe, BootConfig, BUILTIN_DENIED_EXES};
 use crate::core_runtime::{RuntimeSelection, SledgehammerPart};
 use crate::runtime::{self, ArmedStage0};
 use crate::safety_gate::{
@@ -213,6 +213,10 @@ pub(crate) fn shutdown() {
 
 fn boot_options(mods_dir: &Path) -> BootOptions {
     let boot_cfg = BootConfig::load(mods_dir);
+    // Sledgehammer compares whole names, so a crash reporter that FableExt knows by part of its
+    // name goes on the list under its full one.
+    let exe_name = current_exe_file_name();
+    let this_helper = is_helper_exe(&exe_name).then_some(exe_name);
     BootOptions {
         gate: gate_profile(mods_dir),
         exe_filter: ExeFilter {
@@ -220,6 +224,7 @@ fn boot_options(mods_dir: &Path) -> BootOptions {
             extra_denied: BUILTIN_DENIED_EXES
                 .iter()
                 .map(|s| (*s).to_owned())
+                .chain(this_helper)
                 .collect(),
         },
         stage1_fallback: (boot_cfg.stage1_fallback_seconds > 0)

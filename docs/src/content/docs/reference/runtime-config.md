@@ -188,7 +188,7 @@ plan = "_selftest/plan.json"
 
 Both `[lua]` times accept 0 to 100 ms. See [Keep frames smooth](/cookbook/tier2-lua-scripting/#keep-frames-smooth) for what mod authors should do.
 
-The executable name for Fable is not confirmed until Early Access, so the shipped config leaves `allowed_exes` unset (any executable except the built-in deny list).
+The executable name for Fable is not confirmed until Early Access, so the shipped config leaves `allowed_exes` unset (any executable except the built-in deny list). FableExt also stays off in any program whose name says that it is a crash or error reporter, such as `REDEngineErrorReporter.exe`, because games start those next to the game itself. If you set `allowed_exes`, only that list counts.
 
 ## Co-saves
 

@@ -611,7 +611,10 @@ fn exe_candidates(dir: &Path) -> Vec<PathBuf> {
         .into_iter()
         .filter(|p| {
             let n = file_name_lower(p);
-            p.is_file() && n.ends_with(".exe") && !HELPER_EXES.contains(&n.as_str())
+            p.is_file()
+                && n.ends_with(".exe")
+                && !HELPER_EXES.contains(&n.as_str())
+                && !fablex_scene::safety_config::is_crash_reporter_exe(&n)
         })
         .collect()
 }

@@ -1131,11 +1131,16 @@ pub(super) fn check_boot_status(
     (Some(check), proxy_val, last_val)
 }
 
+/// `fablex_bootstrap`'s answer in a program that is not the game (`ErrNotFound`).
+const RC_NOT_THE_GAME: &str = "-2";
+
 pub(super) fn build_boot_status_check(
     mods_dir: &Path,
     proxy_bc: Option<&ParsedProxyBreadcrumb>,
     last_boot: Option<&DoctorLastBoot>,
 ) -> Option<DoctorCheck> {
+    // A crash reporter that FableExt stayed out of says nothing about the game's start.
+    let proxy_bc = proxy_bc.filter(|bc| bc.bootstrap_rc != RC_NOT_THE_GAME);
     if proxy_bc.is_none() && last_boot.is_none() {
         return None;
     }

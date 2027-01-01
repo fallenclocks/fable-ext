@@ -216,5 +216,8 @@ test('explains proxy_boot.txt, the only file left when the core cannot load', ()
   assert.match(readProxyBoot(boot(4551, 0, 'none')).message, /Smart App Control/);
   assert.match(readProxyBoot(boot(0, 1, 'running')).message, /closed or crashed/);
   assert.equal(readProxyBoot(boot(0, 1, '0')).ok, true);
+  assert.equal(readProxyBoot(boot(0, 1, '-2')).ok, true);
+  assert.match(readProxyBoot(boot(0, 1, '-2')).message, /crash reporter/);
+  assert.equal(readProxyBoot(boot(0, 1, '-100')).ok, false);
   assert.equal(readProxyBoot('{"code":"FX-I001"}'), null);
 });

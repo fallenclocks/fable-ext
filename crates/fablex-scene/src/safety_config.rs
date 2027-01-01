@@ -56,6 +56,35 @@ impl SafetySwitches {
     }
 }
 
+/// Parts of a program name that only crash and error reporters have, compared without case,
+/// spaces or punctuation.
+const CRASH_REPORTER_NAME_PARTS: [&str; 7] = [
+    "crashreport",
+    "crashhandler",
+    "crashpad",
+    "crashsender",
+    "crashuploader",
+    "errorreport",
+    "bugreport",
+];
+
+/// `true` when `exe_file_name` is the name of a crash reporter, such as
+/// `REDEngineErrorReporter.exe`.
+///
+/// Games ship one next to their own program and start it with the game, so it loads FableExt's
+/// proxy DLL too. Most have a name of their own that no fixed list can hold.
+#[must_use]
+pub fn is_crash_reporter_exe(exe_file_name: &str) -> bool {
+    let name: String = exe_file_name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    CRASH_REPORTER_NAME_PARTS
+        .iter()
+        .any(|part| name.contains(part))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +171,37 @@ mod tests {
         assert!(SafetySwitches::from_toml_str(ok).allow_store_build);
         let broken = format!("{ok}[ui\n");
         assert!(!SafetySwitches::from_toml_str(&broken).allow_store_build);
+    }
+
+    #[test]
+    fn crash_reporters_are_told_from_games_by_name() {
+        for exe in [
+            "REDEngineErrorReporter.exe",
+            "redengineerrorreporter.EXE",
+            "CrashReportClient.exe",
+            "Fable_Crash_Reporter.exe",
+            "crash-handler.exe",
+            "crashpad_handler.exe",
+            "UnityCrashHandler64.exe",
+            "BugReporter.exe",
+        ] {
+            assert!(is_crash_reporter_exe(exe), "{exe}");
+        }
+        for exe in [
+            "Fable.exe",
+            "Fable-Win64-Shipping.exe",
+            "FableGame_Steam.exe",
+            "Albion.exe",
+            "Launcher.exe",
+            "gamelaunchhelper.exe",
+            "Cyberpunk2077.exe",
+            "RDR2.exe",
+            "forzahorizon6.exe",
+            "CrashBandicoot.exe",
+            "dummy-dx12-host.exe",
+            "",
+        ] {
+            assert!(!is_crash_reporter_exe(exe), "{exe}");
+        }
     }
 }

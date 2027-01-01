@@ -727,6 +727,35 @@ jobs:
             Pop-Location
           }
 
+          # A game's crash reporter loads version.dll from the same folder. The proxy knows the
+          # first name and never loads the core. The core refuses the second one itself. The same
+          # program under the game's name has to start as usual.
+          foreach ($exe in @("REDEngineErrorReporter.exe", "FableCrashReporter.exe", "Fable.exe")) {
+            $nameRun = Join-Path $stageRoot "run_as_$exe"
+            $nameMods = Join-Path $nameRun "FableExtMods"
+            New-Item -ItemType Directory -Force -Path "$nameMods/_bin" | Out-Null
+            Copy-Item "$stageRoot/dummy-dx12-host.exe" "$nameRun/$exe" -Force
+            Copy-Item "$stageRoot/version.dll" "$nameRun/version.dll" -Force
+            Copy-Item "$stageRoot/FableExtMods/_bin/*" "$nameMods/_bin/" -Force
+            Push-Location $nameRun
+            try {
+              & "$nameRun/$exe" --mode hdr-resize --mods-dir $nameMods
+              $started = $LASTEXITCODE -eq 0
+            } finally {
+              Pop-Location
+            }
+            $log = Test-Path "$nameMods/_runtime/logs/fablex.jsonl"
+            $proxyBoot = Get-Content -Raw "$nameMods/_runtime/logs/proxy_boot.txt" -ErrorAction SilentlyContinue
+            $ok = switch ($exe) {
+              "Fable.exe" { $started -and $log -and $proxyBoot -match "bootstrap_rc=0 " }
+              "FableCrashReporter.exe" { -not $started -and -not $log -and $proxyBoot -match "bootstrap_rc=-2 " }
+              default { -not $started -and -not $log -and -not $proxyBoot }
+            }
+            if (-not $ok) {
+              throw "$exe with version.dll next to it: started=$started, log written=$log, proxy_boot.txt: $proxyBoot"
+            }
+          }
+
           # Once per runtime, each through its own proxy: Stage 0 from the proxy (IAT hook, then
           # the forced fallback thread), the safety gate, Stage 1 at the first Present, and the
           # same FableExt log lines. The Sledgehammer runs have no `[core] runtime`, so they
