@@ -474,6 +474,13 @@ export function readProxyBoot(text) {
   if (m[3] === 'running') {
     return { ok: false, message: 'FableExt was starting when the game closed or crashed. Look for a newer crash_report_*.zip.' };
   }
+  if (m[3] === '-2') {
+    return {
+      ok: true,
+      message:
+        "A helper program, such as the game's crash reporter, wrote this line. FableExt stays off there. fablex.jsonl in the same folder is about the game.",
+    };
+  }
   if (m[3] !== '0') {
     return { ok: false, message: 'FableExt was loaded but stopped while it started. fablex.jsonl in the same folder says why.' };
   }

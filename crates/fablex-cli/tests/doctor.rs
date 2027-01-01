@@ -1028,7 +1028,7 @@ fn proxy_still_carries_the_marker_strings() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../fablex-proxy-sledgehammer/src/lib.rs"),
     )
     .unwrap();
-    assert!(shipped.contains("ProxyConfig = ProxyConfig::FABLEX.with_variant(VARIANT);"));
+    assert!(shipped.contains("..ProxyConfig::FABLEX.with_variant(VARIANT)"));
     assert!(shipped.contains("CONFIG.boot_path_env, \"FABLEX_PROXY_BOOT\""));
     assert!(shipped.contains("CONFIG.core_dll, \"FableExtMods/_bin/fablex_core.dll\""));
 }
@@ -1139,6 +1139,30 @@ fn doctor_reports_proxy_load_error_126_in_plain_words() {
     assert!(details.contains("126"), "{details}");
     assert!(details.contains("missing"), "{details}");
     assert!(details.contains("fablex_core.dll"), "{details}");
+}
+
+#[test]
+fn a_crash_reporter_is_neither_the_game_nor_a_failed_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    // Bigger than the game's .exe, and with the game's name in it.
+    let mut reporter = fs::read(game.join("Fable.exe")).unwrap();
+    reporter.resize(reporter.len() + 4096, 0);
+    fs::rename(game.join("Fable.exe"), game.join("FableGame.exe")).unwrap();
+    fs::write(game.join("FableCrashReporter.exe"), reporter).unwrap();
+    let logs = game.join("FableExtMods/_runtime/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(
+        logs.join("proxy_boot.txt"),
+        "ts_unix=1765980500 boot_path=iat load_err=0 bootstrap_found=1 bootstrap_rc=-2 core_path=C:\\Games\\Fable\\FableExtMods\\_bin\\fablex_core.dll\n",
+    )
+    .unwrap();
+
+    let report = doctor(&game);
+    assert!(!report.checks.iter().any(|c| c.id == "boot_status"));
+    let text = serde_json::to_string(&report).unwrap();
+    assert!(text.contains("FableGame.exe"), "{text}");
+    assert!(!text.contains("FableCrashReporter.exe"), "{text}");
 }
 
 #[test]

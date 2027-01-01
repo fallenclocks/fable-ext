@@ -3863,11 +3863,23 @@ pub extern "C" fn fablex_bootstrap() -> i32 {
             FablexStatus::Ok.as_i32()
         }
         Err(err) => {
+            if in_refused_helper() {
+                return FablexStatus::ErrNotFound.as_i32();
+            }
             error!("{err}");
             crate::player_message::show_waiting();
             FablexStatus::ErrInternal.as_i32()
         }
     })
+}
+
+/// `true` when FableExt stays off because this program is a helper, not the game. The proxy
+/// writes the returned status to `proxy_boot.txt`, and the doctor skips that line instead of
+/// calling it a failed start.
+fn in_refused_helper() -> bool {
+    let exe = current_exe_file_name();
+    crate::boot::is_helper_exe(&exe)
+        && exe_allowed(&exe, &BootConfig::load(&resolve_mods_dir(None))).is_err()
 }
 
 /// C ABI per-frame tick for hosts that drive frames themselves (`dt_seconds` frame delta).

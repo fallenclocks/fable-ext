@@ -1875,6 +1875,73 @@ mod tests {
         });
     }
 
+    const EXE_NAME_CHILD_ENV: &str = "FABLEX_TEST_EXE_NAME_MODS_DIR";
+
+    /// Runs inside the renamed copy that [`crash_reporters_stay_passive_and_games_boot`] starts.
+    #[test]
+    fn exe_name_child() {
+        let Some(mods_dir) = std::env::var_os(EXE_NAME_CHILD_ENV) else {
+            return;
+        };
+        run_isolated("exe_name_child", move || {
+            match boot_stage0(Some(std::path::Path::new(&mods_dir))) {
+                Ok(()) => println!("RESULT booted"),
+                Err(e) => {
+                    println!("RESULT {e}");
+                    println!("STATUS {}", fablex_bootstrap());
+                }
+            }
+            let _ = shutdown_runtime();
+        });
+    }
+
+    /// A game's crash reporter loads FableExt from the game's folder while the game runs. Both
+    /// runtimes must leave it alone, and must still boot in a game whatever its name is.
+    #[test]
+    fn crash_reporters_stay_passive_and_games_boot() {
+        let tmp = tempdir().unwrap();
+        for (exe, boots) in [
+            ("REDEngineErrorReporter.exe", false),
+            ("FableCrashReporter.exe", false),
+            ("Fable.exe", true),
+            ("Albion-Win64-Shipping.exe", true),
+        ] {
+            let program = tmp.path().join(exe);
+            let this = std::env::current_exe().unwrap();
+            if fs::hard_link(&this, &program).is_err() {
+                fs::copy(&this, &program).unwrap();
+            }
+            for runtime in ["sledgehammer", "fablex"] {
+                let mods_dir = tmp.path().join(format!("{exe}-{runtime}"));
+                fs::create_dir_all(mods_dir.join("_config")).unwrap();
+                fs::write(
+                    mods_dir.join("_config/fablex.toml"),
+                    format!("[core]\nruntime = \"{runtime}\"\n"),
+                )
+                .unwrap();
+                let out = std::process::Command::new(&program)
+                    .args(["--exact", "tests::exe_name_child", "--nocapture"])
+                    .env(EXE_NAME_CHILD_ENV, &mods_dir)
+                    .output()
+                    .unwrap();
+                let text = String::from_utf8_lossy(&out.stdout);
+                let expected = if boots {
+                    "RESULT booted"
+                } else {
+                    "RESULT FX-W001"
+                };
+                assert!(text.contains(expected), "{exe} on {runtime}: {text}");
+                // The doctor knows this status as "not the game".
+                assert_eq!(text.contains("STATUS -2"), !boots, "{exe}: {text}");
+                assert_eq!(
+                    mods_dir.join("_runtime").exists(),
+                    boots,
+                    "{exe} on {runtime}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn kill_switch_file_stops_stage0_before_any_hook() {
         run_isolated("stage_kill_switch", || {

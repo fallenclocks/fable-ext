@@ -470,6 +470,35 @@ impl imgui::InputTextCallbackHandler for InputCallbackRouter<'_> {
     }
 }
 
+/// Most decimals a slider shows or sets.
+const MAX_SLIDER_DECIMALS: usize = 6;
+
+fn round_to(value: f64, decimals: usize) -> f64 {
+    let scale = 10f64.powi(decimals as i32);
+    let rounded = (value * scale).round() / scale;
+    if rounded.is_finite() {
+        rounded
+    } else {
+        value
+    }
+}
+
+/// Decimals a dragged slider value keeps: enough for about a thousand steps over its range.
+fn drag_decimals(min: f64, max: f64) -> usize {
+    (1..MAX_SLIDER_DECIMALS)
+        .find(|&d| (max - min) * 10f64.powi(d as i32) >= 900.0)
+        .unwrap_or(MAX_SLIDER_DECIMALS)
+}
+
+/// Fewest decimals that show `value` as it is, and at least one: `1.0`, `2.5`, `0.25`.
+fn shown_decimals(value: f64, min: f64, max: f64) -> usize {
+    // A value that went through a 32-bit number is off by a little: 1.1 is 1.10000002.
+    let close = (max - min).abs().max(value.abs()) * 1e-7;
+    (1..MAX_SLIDER_DECIMALS)
+        .find(|&d| (round_to(value, d) - value).abs() <= close)
+        .unwrap_or(MAX_SLIDER_DECIMALS)
+}
+
 impl WidgetUi for ImguiWidgets<'_> {
     fn text(&mut self, text: &str) {
         self.ui.text(text);
@@ -508,7 +537,19 @@ impl WidgetUi for ImguiWidgets<'_> {
         self.ui.slider(label, min, max.max(min), value)
     }
     fn slider_float(&mut self, label: &str, value: &mut f64, min: f64, max: f64) -> bool {
-        self.ui.slider(label, min, max.max(min), value)
+        let max = max.max(min);
+        // ImGui would round a dragged value to the decimals on show, which depend on the value
+        // before the drag. So it is rounded here instead.
+        let changed = self
+            .ui
+            .slider_config(label, min, max)
+            .display_format(format!("%.{}f", shown_decimals(*value, min, max)))
+            .flags(imgui::SliderFlags::NO_ROUND_TO_FORMAT)
+            .build(value);
+        if changed {
+            *value = round_to(*value, drag_decimals(min, max)).clamp(min, max);
+        }
+        changed
     }
     fn combo(&mut self, label: &str, current: &mut usize, items: &[&str]) -> bool {
         if items.is_empty() {
@@ -574,7 +615,11 @@ impl WidgetUi for ImguiWidgets<'_> {
         }
     }
     fn tooltip(&mut self, text: &str) {
-        if self.ui.is_item_hovered() {
+        // Also on a greyed-out widget: that is where a mod says why it can't be used.
+        if self
+            .ui
+            .is_item_hovered_with_flags(imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED)
+        {
             self.ui.tooltip_text(text);
         }
     }
@@ -969,6 +1014,87 @@ mod tests {
         assert!(reg.is_window_open("fablex.console"));
         // The frame is still balanced: the next one draws fine.
         assert_eq!(frame(&mut c, &reg).drawn, 1);
+    }
+
+    #[test]
+    fn slider_numbers_are_short_and_exact() {
+        for (value, min, max, shown) in [
+            (1.0, 1.0, 10.0, "1.0"),
+            (2.5, 1.0, 10.0, "2.5"),
+            (1.25, 0.0, 2.0, "1.25"),
+            (f64::from(1.1_f32), 1.0, 10.0, "1.1"),
+            (0.005, 0.0, 0.01, "0.005"),
+            (-3.0, -5.0, 5.0, "-3.0"),
+            (1500.0, 0.0, 100_000.0, "1500.0"),
+        ] {
+            let decimals = shown_decimals(value, min, max);
+            assert_eq!(format!("{value:.decimals$}"), shown);
+        }
+        assert_eq!(drag_decimals(1.0, 10.0), 2);
+        assert_eq!(drag_decimals(0.0, 1.0), 3);
+        assert_eq!(drag_decimals(0.0, 1000.0), 1);
+        assert_eq!(drag_decimals(1.0, 1.0), MAX_SLIDER_DECIMALS);
+    }
+
+    #[test]
+    fn greyed_out_widgets_show_their_tooltip_and_sliders_round() {
+        let _imgui = crate::IMGUI_CONTEXT_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut c = ctx();
+        // One frame with a widget in a window; returns the widget's corners and the number of
+        // windows drawn, which a tooltip adds one to.
+        let mut frame = |mouse: [f32; 2], down: bool, draw: &mut dyn FnMut(&mut dyn WidgetUi)| {
+            c.io_mut().mouse_pos = mouse;
+            c.io_mut().mouse_down[0] = down;
+            let ui = c.new_frame();
+            let mut corners = ([0.0; 2], [0.0; 2]);
+            ui.window("w")
+                .position([10.0, 10.0], imgui::Condition::Always)
+                .size([400.0, 200.0], imgui::Condition::Always)
+                .build(|| {
+                    draw(&mut ImguiWidgets::new(ui));
+                    corners = (ui.item_rect_min(), ui.item_rect_max());
+                });
+            (corners, c.render().draw_lists_count())
+        };
+        let away = [1000.0, 700.0];
+
+        for disabled in [true, false] {
+            let clicked = std::cell::Cell::new(false);
+            let mut heal = |ui: &mut dyn WidgetUi| {
+                ui.disabled(disabled, &mut |ui: &mut dyn WidgetUi| {
+                    clicked.set(clicked.get() | ui.button("Full heal"));
+                });
+                ui.tooltip("Load a save first.");
+            };
+            frame(away, false, &mut heal);
+            let ((min, max), without) = frame(away, false, &mut heal);
+            let over = [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0];
+            // A new tooltip window is hidden for its first frame while ImGui measures it.
+            for _ in 0..3 {
+                frame(over, false, &mut heal);
+            }
+            let (_, with) = frame(over, false, &mut heal);
+            assert_eq!(with, without + 1, "disabled: {disabled}");
+            frame(over, true, &mut heal);
+            frame(over, false, &mut heal);
+            assert_eq!(clicked.get(), !disabled, "a grey button stays dead");
+            frame(away, false, &mut heal);
+        }
+
+        let mut value = 1.0;
+        let mut slider = |ui: &mut dyn WidgetUi| {
+            ui.slider_float("Damage", &mut value, 1.0, 10.0);
+        };
+        let ((min, max), _) = frame(away, false, &mut slider);
+        let on = [min[0] + 101.0, (min[1] + max[1]) / 2.0];
+        frame(on, false, &mut slider);
+        frame(on, true, &mut slider);
+        frame(on, true, &mut slider);
+        frame(on, false, &mut slider);
+        assert!(value > 1.5 && value < 9.5, "{value}");
+        assert_eq!(value, round_to(value, 2));
     }
 
     #[test]

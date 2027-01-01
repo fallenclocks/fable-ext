@@ -161,7 +161,8 @@ impl Default for SupervisorConfig {
 pub const DEFAULT_STAGE1_FALLBACK_SECONDS: u64 = 30;
 
 /// Helper executables that can load a proxy DLL from the game folder but must never get the
-/// runtime. The proxy filters these too; this list is the second line of defence.
+/// runtime. The proxy filters these too; this list is the second line of defence. Crash
+/// reporters are also told by their name, see [`is_helper_exe`].
 pub const BUILTIN_DENIED_EXES: &[&str] = &[
     "crashreportclient.exe",
     "unitycrashhandler64.exe",
@@ -175,10 +176,24 @@ pub const BUILTIN_DENIED_EXES: &[&str] = &[
     "bssndrpt64.exe",
 ];
 
+/// `true` for a program that is never the game: one of [`BUILTIN_DENIED_EXES`], or any crash
+/// reporter. A game's own crash reporter runs at the same time as the game, so booting there
+/// would run every mod twice and replace the game's log.
+///
+/// Only names decide. "Another FableExt is already running" would also keep it out of a game
+/// that is started by its launcher.
+#[must_use]
+pub fn is_helper_exe(exe_file_name: &str) -> bool {
+    BUILTIN_DENIED_EXES
+        .iter()
+        .any(|d| d.eq_ignore_ascii_case(exe_file_name))
+        || fablex_scene::safety_config::is_crash_reporter_exe(exe_file_name)
+}
+
 /// `[boot]` and boot-related `[dev]` settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootConfig {
-    /// `boot.allowed_exes`; `None` means "any executable except [`BUILTIN_DENIED_EXES`]".
+    /// `boot.allowed_exes`; `None` means "any executable except helpers ([`is_helper_exe`])".
     pub allowed_exes: Option<Vec<String>>,
     /// `boot.stage1_fallback_seconds` (`0` disables the fallback).
     pub stage1_fallback_seconds: u64,
@@ -488,7 +503,6 @@ impl BootConfig {
 /// This is the Stage 0 gate. The store-build / anti-cheat / online safety gate adds its own
 /// verdict next to this call.
 pub fn exe_allowed(exe_file_name: &str, cfg: &BootConfig) -> Result<(), String> {
-    let lower = exe_file_name.to_ascii_lowercase();
     if let Some(ref allowed) = cfg.allowed_exes {
         if allowed
             .iter()
@@ -501,7 +515,7 @@ pub fn exe_allowed(exe_file_name: &str, cfg: &BootConfig) -> Result<(), String> 
             allowed.join(", ")
         ));
     }
-    if BUILTIN_DENIED_EXES.contains(&lower.as_str()) {
+    if is_helper_exe(exe_file_name) {
         return Err(format!(
             "'{exe_file_name}' is a helper process, not the game"
         ));
@@ -612,6 +626,7 @@ mod tests {
         assert!(exe_allowed("dummy-dx12-host.exe", &cfg).is_ok());
         assert!(exe_allowed("CrashReportClient.exe", &cfg).is_err());
         assert!(exe_allowed("RUNDLL32.EXE", &cfg).is_err());
+        assert!(exe_allowed("REDEngineErrorReporter.exe", &cfg).is_err());
     }
 
     #[test]
@@ -619,6 +634,9 @@ mod tests {
         let cfg = BootConfig::parse("[boot]\nallowed_exes = [\"Fable.exe\"]\n");
         assert!(exe_allowed("fable.EXE", &cfg).is_ok());
         assert!(exe_allowed("Launcher.exe", &cfg).is_err());
+        // The player's list wins over the name check.
+        let cfg = BootConfig::parse("[boot]\nallowed_exes = [\"CrashReporter.exe\"]\n");
+        assert!(exe_allowed("CrashReporter.exe", &cfg).is_ok());
     }
 
     #[test]
