@@ -502,7 +502,28 @@ jobs:
 
           SHA-256: \`$(cut -d' ' -f1 "$ASSET.sha256")\`
           NOTES
-          gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
-          gh release create "$TAG" "$ASSET" "$ASSET.sha256" \
-            --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "Self-test bundle (developer build, $short)" --notes-file notes.md
+          # Two pushes to main can finish close together. Publish only the commit that
+          # is still main, and retry the replace if GitHub still has the old release.
+          main_sha="$(gh api "repos/${GH_REPO}/commits/main" --jq .sha)"
+          if [ "$main_sha" != "$GITHUB_SHA" ]; then
+            echo "main is now ${main_sha}; skipping publish for ${GITHUB_SHA}"
+            exit 0
+          fi
+          published=0
+          for attempt in 1 2 3 4 5; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release delete "$TAG" --cleanup-tag --yes
+            fi
+            if gh release create "$TAG" "$ASSET" "$ASSET.sha256" \
+              --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Self-test bundle (developer build, $short)" --notes-file notes.md; then
+              published=1
+              break
+            fi
+            echo "Publish attempt ${attempt} failed; retrying"
+            sleep $((attempt * 3))
+          done
+          if [ "$published" -ne 1 ]; then
+            echo "Could not replace the ${TAG} pre-release"
+            exit 1
+          fi
