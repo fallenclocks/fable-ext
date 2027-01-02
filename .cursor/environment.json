@@ -1,0 +1,5 @@
+{
+  "platform": "windows",
+  "baseInstall": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\agent\\repos\\fable-ext\\.cursor\\base-install.ps1",
+  "install": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\agent\\repos\\fable-ext\\.cursor\\install.ps1"
+}
